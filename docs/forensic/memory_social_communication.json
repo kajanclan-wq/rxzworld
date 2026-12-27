@@ -1,0 +1,92 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "memory_social_communication.json",
+  "memoryChannels": [
+    "episodic",
+    "semantic",
+    "spatial",
+    "procedural",
+    "social",
+    "rumor"
+  ],
+  "memoryTraceSchema": {
+    "ref": "src/sim/types.ts:140-153",
+    "fields": [
+      "id",
+      "tick",
+      "channel",
+      "summary",
+      "objectiveEventId",
+      "sourceId",
+      "hopCount",
+      "confidence",
+      "emotionalCharge",
+      "salience",
+      "location",
+      "mutated"
+    ]
+  },
+  "dualRumorSystems": {
+    "legacy": {
+      "ref": "src/sim/world.ts:5473-5508",
+      "writesTo": "listener.memories",
+      "mutationFn": "mutateRumorText (rzx.ts:1026)",
+      "causalLogThrottle": "only when drifted.mutated && state.tick % 8 === 0"
+    },
+    "relational": {
+      "ref": "src/sim/relationalCommunication.ts:1245-1340,1850-1951",
+      "writesTo": "rc.rumorChains & actor.beliefs",
+      "cap": "max 2 speakers/tick, cooldown 24 ticks, range 26m, belief required + talkRoll<0.4"
+    }
+  },
+  "socialRelationDimensions": {
+    "subjectRelation": {
+      "ref": "src/sim/types.ts:155-164",
+      "fields": [
+        "familiarity",
+        "trust",
+        "reliance",
+        "wariness",
+        "obligation",
+        "sharedEvents",
+        "lastInteractionTick"
+      ]
+    },
+    "speciesMatrix": {
+      "ref": "src/sim/speciesHostility.ts:53-65",
+      "fields": [
+        "fear",
+        "hostility",
+        "disgust",
+        "trustResistance",
+        "dominanceDrive",
+        "protectiveness",
+        "coexistenceTolerance",
+        "submissionTendency",
+        "threatPerception",
+        "respect",
+        "resentment"
+      ]
+    }
+  },
+  "memeSystem": {
+    "ref": "src/sim/relationalCommunication.ts:1605-1666",
+    "states": [
+      "detected",
+      "partial",
+      "acquired",
+      "practiced",
+      "mastered",
+      "forgotten"
+    ],
+    "realRzxHook": "On transition to acquired, adds def.tokenBias into listener.rzx.tokens[tid].bias (clamped -0.5..0.5) and syncs listener.culture.memes"
+  },
+  "mirrorSystem": {
+    "ref": "src/sim/rzx.ts:788-799",
+    "writeCondition": "nearestOtherId && nearestOtherDist < 22",
+    "readConsumerInDecision": "NONE (write-only for UI/Observatory)"
+  }
+}

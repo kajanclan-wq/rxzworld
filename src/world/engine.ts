@@ -1,0 +1,2073 @@
+/**
+ * RZX WORLD — Three.js 3D Scene Engine.
+ * Decoupled from React reconciliation: mounts once in a ref container,
+ * reads/advances the pure WorldState simulation, and emits throttled HUD snapshots.
+ */
+
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { BUILDING_CATALOG } from '../sim/settlementCatalogs';
+import type { SettlementEconomyState } from '../sim/settlementEconomy';
+import {
+  buildBarn,
+  buildCastleWall,
+  buildExpeditionSite,
+  buildFencePen,
+  buildGatehouse,
+  buildGuardTower,
+  buildLanternPost,
+  buildLivestock,
+  buildLowPolyTree,
+  buildMarketTent,
+  buildMaterialPile,
+  buildBarrowMound,
+  buildBattlefieldMarker,
+  buildCemeteryMarker,
+  buildElvenSpire,
+  buildOrcCamp,
+  buildOutpostCamp,
+  buildRiverBarge,
+  buildRiverPier,
+  buildScaffoldCrane,
+  buildSignalBeacon,
+  buildSubjectFigure,
+  buildSupplyCart,
+  buildTimberCottage,
+  buildVillageWell,
+  buildWaymarkerStone,
+  buildWindmill,
+  buildWoodenBridge,
+  createMaterialPalette,
+  type MaterialPalette,
+  type SubjectRig,
+} from './assets';
+import { createProceduralTextures, type ProceduralTextureSet } from './textures';
+import {
+  riverCenterZ,
+  riverHalfWidth,
+  samplePolyline,
+  terrainHeightAt,
+  WATER_LEVEL,
+  WORLD_RADIUS,
+  PLAYABLE_WORLD_HALF,
+} from '../sim/terrain';
+import { stepWorld } from '../sim/world';
+import { updateEngineFrameMetrics } from '../sim/frequencyLab';
+import { SPECIES_BIOLOGY } from '../sim/multifaction';
+import type { PlayerState, WorldState } from '../sim/types';
+
+export interface EngineCallbacks {
+  onSelectSubject: (subjectId: string | null) => void;
+  onSelectHub: (hubId: string | null) => void;
+  onHudTick: () => void;
+  onNearestChange: (subjectId: string | null, distance: number) => void;
+}
+
+export interface WorldEngineHandle {
+  setMode: (mode: 'title' | 'playing' | 'paused') => void;
+  setCameraPreset: (preset: PlayerState['cameraPreset']) => void;
+  focusPosition: (x: number, z: number, heightOffset?: number, distance?: number) => void;
+  setSelectedSubject: (id: string | null) => void;
+  dispose: () => void;
+}
+
+const CAMERA_PRESETS: Record<
+  Exclude<PlayerState['cameraPreset'], 'free'>,
+  { pos: [number, number, number]; yaw: number; pitch: number }
+> = {
+  tower: { pos: [-5.5, terrainHeightAt(0, 0) + 15.2, 13.8], yaw: -0.62, pitch: -0.22 },
+  courtyard: { pos: [0.5, terrainHeightAt(0, 0) + 2.3, 9.5], yaw: -0.05, pitch: -0.04 },
+  valley: { pos: [21, terrainHeightAt(21, -8) + 3.2, -5.5], yaw: 1.85, pitch: -0.06 },
+  beacon: { pos: [33, terrainHeightAt(33, -10) + 4.8, -8], yaw: -0.82, pitch: -0.08 },
+  crossing: { pos: [28, terrainHeightAt(28, -14) + 8.5, -14], yaw: 0.56, pitch: -0.28 },
+  bastion: { pos: [46, terrainHeightAt(46, -46) + 9.2, -46], yaw: -0.78, pitch: -0.14 },
+};
+
+// Pre-allocated scratch math objects (zero GC in render loop)
+const _vec3 = new THREE.Vector3();
+const _forward = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _lookTarget = new THREE.Vector3();
+const _mat4 = new THREE.Matrix4();
+const _quat = new THREE.Quaternion();
+const _scale = new THREE.Vector3();
+const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _color = new THREE.Color();
+const _ndc = new THREE.Vector2();
+
+function detectSoftwareGl(): boolean {
+  try {
+    const probe = document.createElement('canvas');
+    const gl = probe.getContext('webgl2') || probe.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+export function mountWorldEngine(
+  container: HTMLElement,
+  getWorld: () => WorldState,
+  callbacks: EngineCallbacks,
+): WorldEngineHandle {
+  const isSoftwareGl = detectSoftwareGl();
+
+  const renderer = new THREE.WebGLRenderer({
+    antialias: !isSoftwareGl,
+    powerPreference: 'high-performance',
+  });
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.08;
+  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+  renderer.shadowMap.enabled = !isSoftwareGl;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
+  renderer.domElement.style.display = 'block';
+  renderer.domElement.style.width = '100%';
+  renderer.domElement.style.height = '100%';
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const fogColor = new THREE.Color('#b9c6c4');
+  scene.background = fogColor.clone();
+  const fog = new THREE.FogExp2(fogColor.getHex(), 0.0036);
+  scene.fog = fog;
+
+  // Studio environment reflections (RoomEnvironment) on every device
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environment = envTex;
+  pmrem.dispose();
+
+  const camera = new THREE.PerspectiveCamera(
+    54,
+    (container.clientWidth || 1280) / Math.max(1, container.clientHeight || 720),
+    0.5,
+    18000,
+  );
+
+  // Lighting rig: warm directional sun + cool hemisphere sky/ground + beacon point lights
+  const hemiLight = new THREE.HemisphereLight(0xb7cde0, 0x5c523c, 0.95);
+  hemiLight.position.set(0, 60, 0);
+  scene.add(hemiLight);
+
+  const sunLight = new THREE.DirectionalLight(0xffdfad, 2.05);
+  sunLight.position.set(42, 48, 28);
+  sunLight.castShadow = !isSoftwareGl;
+  sunLight.shadow.mapSize.set(1024, 1024);
+  sunLight.shadow.camera.near = 5;
+  sunLight.shadow.camera.far = 165;
+  sunLight.shadow.camera.left = -65;
+  sunLight.shadow.camera.right = 65;
+  sunLight.shadow.camera.top = 65;
+  sunLight.shadow.camera.bottom = -65;
+  sunLight.shadow.bias = -0.0006;
+  sunLight.shadow.normalBias = 0.025;
+  scene.add(sunLight);
+
+  const rimLight = new THREE.DirectionalLight(0x88a8c7, 0.45);
+  rimLight.position.set(-48, 24, -40);
+  scene.add(rimLight);
+
+  const textures: ProceduralTextureSet = createProceduralTextures(renderer.capabilities.getMaxAnisotropy());
+  const mats: MaterialPalette = createMaterialPalette(textures);
+
+  // Build 2-tier concentric terrain so the central valley stays crisp while the world spans 10x further
+  const grassLow = new THREE.Color('#6f7e50');
+  const grassMid = new THREE.Color('#5a6b41');
+  const dirtRock = new THREE.Color('#7c715c');
+  const ridgeStone = new THREE.Color('#747b78');
+
+  const buildTerrainLayer = (size: number, segs: number, yOffset: number, castShadowRecv: boolean): THREE.Mesh => {
+    const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+    geo.rotateX(-Math.PI / 2);
+    const posAttr = geo.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(posAttr.count * 3);
+
+    for (let i = 0; i < posAttr.count; i++) {
+      const x = posAttr.getX(i);
+      const z = posAttr.getZ(i);
+      const h = terrainHeightAt(x, z) + yOffset;
+      posAttr.setY(i, h);
+      const dist = Math.hypot(x, z);
+      const blendNoise = 0.5 + 0.5 * Math.sin(x * 0.11) * Math.cos(z * 0.09);
+
+      if (h > 45) {
+        _color.copy(dirtRock).lerp(ridgeStone, Math.min(1, (h - 45) / 55));
+      } else if (h > 14 || dist > 4400) {
+        _color.copy(grassMid).lerp(dirtRock, Math.min(1, Math.max(0, (h - 10) / 30)));
+      } else {
+        _color.copy(grassLow).lerp(grassMid, blendNoise * 0.65);
+      }
+      colors[i * 3] = _color.r;
+      colors[i * 3 + 1] = _color.g;
+      colors[i * 3 + 2] = _color.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.96,
+      metalness: 0.0,
+      flatShading: true,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = castShadowRecv;
+    return mesh;
+  };
+
+  // Tier 1: high-detail central valley (620x620m, ~3.8m quads) matched tightly to collision terrainHeightAt
+  const innerTerrainMesh = buildTerrainLayer(620, 160, 0, true);
+  scene.add(innerTerrainMesh);
+
+  // Tier 2: vast outer frontier plains & 5600..7600m mountain rim depressed below Tier 1 to prevent poking above collision
+  const outerTerrainMesh = buildTerrainLayer(WORLD_RADIUS * 2.2, 160, -0.95, false);
+  const oPos = outerTerrainMesh.geometry.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < oPos.count; i++) {
+    const ox = oPos.getX(i);
+    const oz = oPos.getZ(i);
+    if (Math.abs(ox) < 285 && Math.abs(oz) < 285) {
+      oPos.setY(i, oPos.getY(i) - 4.0);
+    }
+  }
+  oPos.needsUpdate = true;
+  outerTerrainMesh.geometry.computeVertexNormals();
+  scene.add(outerTerrainMesh);
+
+  // Subtle mist layer plane hovering in low valley basin for atmospheric depth
+  const valleyMistGeo = new THREE.PlaneGeometry(16500, 16500);
+  valleyMistGeo.rotateX(-Math.PI / 2);
+  const valleyMistMat = new THREE.MeshBasicMaterial({
+    color: 0xd5dfdd,
+    transparent: true,
+    opacity: 0.14,
+    depthWrite: false,
+  });
+  const valleyMist = new THREE.Mesh(valleyMistGeo, valleyMistMat);
+  valleyMist.position.y = 1.65;
+  scene.add(valleyMist);
+
+  // Winding shallow river surface following riverCenterZ(x) across the 10x expanded frontier (non-uniform sampling)
+  const riverXs: number[] = [];
+  for (let x = -5800; x < -160; x += 120) riverXs.push(x);
+  for (let x = -160; x <= 160; x += 4) riverXs.push(x);
+  for (let x = 280; x <= 5900; x += 120) riverXs.push(x);
+  if (riverXs[riverXs.length - 1] !== 5900) riverXs.push(5900);
+
+  const rVerts: number[] = [];
+  const rIndices: number[] = [];
+  for (let i = 0; i < riverXs.length; i++) {
+    const rx = riverXs[i];
+    const rz = riverCenterZ(rx);
+    const rw = riverHalfWidth(rx) + 1.4;
+    rVerts.push(rx, WATER_LEVEL, rz - rw);
+    rVerts.push(rx, WATER_LEVEL, rz + rw);
+    if (i < riverXs.length - 1) {
+      const b = i * 2;
+      rIndices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+    }
+  }
+  const riverGeo = new THREE.BufferGeometry();
+  riverGeo.setAttribute('position', new THREE.Float32BufferAttribute(rVerts, 3));
+  riverGeo.setIndex(rIndices);
+  riverGeo.computeVertexNormals();
+  const riverMesh = new THREE.Mesh(riverGeo, mats.water);
+  riverMesh.receiveShadow = true;
+  scene.add(riverMesh);
+
+  const world = getWorld();
+  const beaconVisuals: Array<{
+    hubId: string;
+    flameGroup: THREE.Group;
+    smokePuffs: THREE.Mesh[];
+    light: THREE.PointLight;
+    alertRing: THREE.Mesh;
+  }> = [];
+  const bannerMeshes: THREE.Mesh[] = [];
+  const lanternMeshes: THREE.Mesh[] = [];
+  const hubHitMeshes: THREE.Mesh[] = [];
+  const roadMeshes = new Map<string, THREE.Mesh>();
+  const livestockActors: Array<{
+    group: THREE.Group;
+    baseX: number;
+    baseZ: number;
+    phase: number;
+    radius: number;
+  }> = [];
+  const outpostVisuals = new Map<string, { group: THREE.Group; flame: THREE.Mesh }>();
+
+  // Dirt road ribbons following terrain height cleanly with polygonOffset
+  const roadMat = new THREE.MeshStandardMaterial({
+    map: textures.roadMap,
+    roughness: 0.95,
+    metalness: 0.0,
+    color: 0xffffff,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+
+  const buildRoadMesh = (road: WorldState['roads'][number]): THREE.Mesh => {
+    const samples = 22;
+    const roadWidth = road.isDynamic ? 2.6 : 3.1;
+    const vertices: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    for (let i = 0; i <= samples; i++) {
+      const t = i / samples;
+      const s = samplePolyline(road.waypoints, t);
+      const nx = Math.cos(s.heading);
+      const nz = -Math.sin(s.heading);
+      const lx = s.pos.x - nx * roadWidth * 0.5;
+      const lz = s.pos.z - nz * roadWidth * 0.5;
+      const rx = s.pos.x + nx * roadWidth * 0.5;
+      const rz = s.pos.z + nz * roadWidth * 0.5;
+      vertices.push(lx, terrainHeightAt(lx, lz) + 0.16, lz);
+      vertices.push(rx, terrainHeightAt(rx, rz) + 0.16, rz);
+      uvs.push(0, t * 5, 1, t * 5);
+      if (i < samples) {
+        const base = i * 2;
+        // CCW winding so normal points strictly +Y (upward)
+        indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+      }
+    }
+    const rGeo = new THREE.BufferGeometry();
+    rGeo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+    rGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    rGeo.setIndex(indices);
+    rGeo.computeVertexNormals();
+    const rMesh = new THREE.Mesh(rGeo, roadMat);
+    rMesh.receiveShadow = true;
+    return rMesh;
+  };
+
+  for (const road of world.roads) {
+    const rMesh = buildRoadMesh(road);
+    roadMeshes.set(road.id, rMesh);
+    scene.add(rMesh);
+  }
+
+  const createBeaconAlertRing = (): THREE.Mesh => {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(2.6, 3.3, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0xffa438,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.25;
+    return ring;
+  };
+
+  // Helper to ground any group cleanly on terrain
+  const placeOnTerrain = (obj: THREE.Object3D, x: number, z: number, rotY = 0, scale = 1): void => {
+    obj.position.set(x, terrainHeightAt(x, z), z);
+    obj.rotation.y = rotY;
+    obj.scale.setScalar(scale);
+    scene.add(obj);
+  };
+
+  // Static hub group registry so faction-typed sites (barrow/orc-camp/elf-settlement) replace defaults instead of overlapping
+  const staticHubGroups = new Map<string, THREE.Group>();
+  const getStaticHubGroup = (hubId: string): THREE.Group => {
+    let g = staticHubGroups.get(hubId);
+    if (!g) {
+      g = new THREE.Group();
+      scene.add(g);
+      staticHubGroups.set(hubId, g);
+    }
+    return g;
+  };
+  const placeInHub = (hubId: string, obj: THREE.Object3D, x: number, z: number, rotY = 0, scale = 1): void => {
+    obj.position.set(x, terrainHeightAt(x, z), z);
+    obj.rotation.y = rotY;
+    obj.scale.setScalar(scale);
+    getStaticHubGroup(hubId).add(obj);
+  };
+
+  // --- Central Castle (Цитадель Ольха) — only rendered in legacy worlds that still contain 'castle-central' ---
+  if (world.hubs.some((h) => h.id === 'castle-central')) {
+  const cY = terrainHeightAt(0, 0);
+  const castleGroup = new THREE.Group();
+  castleGroup.position.set(0, cY, 0);
+
+  // Courtyard cobblestone pad lowered slightly with polygonOffset to prevent z-fighting with walls/towers
+  const padMat = mats.stoneDark.clone();
+  padMat.polygonOffset = true;
+  padMat.polygonOffsetFactor = 1;
+  padMat.polygonOffsetUnits = 1;
+  const pad = new THREE.Mesh(new THREE.CylinderGeometry(14.4, 15.6, 0.36, 12), padMat);
+  pad.position.y = -0.06;
+  pad.receiveShadow = true;
+  castleGroup.add(pad);
+
+  // Perimeter crenellated walls sized cleanly between corner towers (no coplanar corner overlap)
+  const wallN = buildCastleWall(18.2, 5.2, mats);
+  wallN.position.set(0, 0.02, -10.5);
+  const wallW = buildCastleWall(18.2, 5.2, mats);
+  wallW.rotation.y = Math.PI / 2;
+  wallW.position.set(-10.5, 0.02, 0);
+  const wallE = buildCastleWall(18.2, 5.2, mats, true);
+  wallE.rotation.y = -Math.PI / 2;
+  wallE.position.set(10.5, 0.02, 0);
+  const gateS = buildGatehouse(mats);
+  gateS.position.set(0, 0.02, 10.5);
+  castleGroup.add(wallN, wallW, wallE, gateS);
+
+  // Main Keep Watchtower (tall silhouette landmark in initial vista)
+  const keepTower = buildGuardTower(mats, 12.0, false, true);
+  keepTower.position.set(-4.5, 0, -4.5);
+  castleGroup.add(keepTower);
+  const cornerNE = buildGuardTower(mats, 8.2, true, false);
+  cornerNE.position.set(10.2, 0, -10.2);
+  const cornerNW = buildGuardTower(mats, 7.6, true, false);
+  cornerNW.position.set(-10.2, 0, -10.2);
+  const cornerSE = buildGuardTower(mats, 7.2, false, false);
+  cornerSE.position.set(10.2, 0, 10.2);
+  const cornerSW = buildGuardTower(mats, 7.2, false, false);
+  cornerSW.position.set(-10.2, 0, 10.2);
+  castleGroup.add(cornerNE, cornerNW, cornerSE, cornerSW);
+
+  const innerHall = buildTimberCottage(mats, 'shingle');
+  innerHall.position.set(3.8, 0, -3.5);
+  innerHall.rotation.y = -0.3;
+  innerHall.scale.set(1.15, 1.15, 1.15);
+  castleGroup.add(innerHall);
+
+  const castleScaffold = buildScaffoldCrane(mats);
+  castleScaffold.position.set(6.8, 0, 4.8);
+  castleScaffold.rotation.y = -0.8;
+  castleGroup.add(castleScaffold);
+
+  const yardCrates = buildMaterialPile('crates', mats);
+  yardCrates.position.set(-4.5, 0, 4.8);
+  const yardStone = buildMaterialPile('stone', mats);
+  yardStone.position.set(-1.5, 0, -6.5);
+  const yardLogs = buildMaterialPile('timber', mats);
+  yardLogs.position.set(6.5, 0, 0.8);
+  const castleWell = buildVillageWell(mats);
+  castleWell.position.set(-1.5, 0, 2.8);
+  castleGroup.add(yardCrates, yardStone, yardLogs, castleWell);
+
+  const castleBeacon = buildSignalBeacon(mats);
+  castleBeacon.group.position.set(11.8, 0, 4.8);
+  castleBeacon.group.scale.setScalar(0.85);
+  const cLight = new THREE.PointLight(0xffa94a, 24, 34, 1.7);
+  cLight.position.set(0, 8.6, 0);
+  castleBeacon.group.add(cLight);
+  const cAlertRing = createBeaconAlertRing();
+  castleBeacon.group.add(cAlertRing);
+  castleGroup.add(castleBeacon.group);
+  beaconVisuals.push({ hubId: 'castle-central', ...castleBeacon, light: cLight, alertRing: cAlertRing });
+
+  castleGroup.traverse((c) => {
+    if ((c as THREE.Mesh).isMesh && c.name === 'banner-flag') {
+      bannerMeshes.push(c as THREE.Mesh);
+    }
+  });
+  scene.add(castleGroup);
+  staticHubGroups.set('castle-central', castleGroup);
+  }
+
+  // Invisible click proxy for each settlement hub
+  for (const hub of world.hubs) {
+    const proxy = new THREE.Mesh(
+      new THREE.CylinderGeometry(hub.radius * 0.65, hub.radius * 0.65, 6, 8),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    proxy.position.set(hub.pos.x, terrainHeightAt(hub.pos.x, hub.pos.z) + 3, hub.pos.z);
+    proxy.userData = { hubId: hub.id };
+    hubHitMeshes.push(proxy);
+    scene.add(proxy);
+  }
+
+  // --- North Fields & Mill Hamlet (Поляна Севера) ---
+  placeInHub('hamlet-north', buildBarn(mats), -27, -45, 0.5);
+  placeInHub('hamlet-north', buildTimberCottage(mats, 'thatch'), -20, -45.5, -0.4);
+  placeInHub('hamlet-north', buildTimberCottage(mats, 'thatch'), -30, -37, 0.9);
+  placeInHub('hamlet-north', buildMaterialPile('hay', mats), -32, -41, 0);
+  placeInHub('hamlet-north', buildMaterialPile('crates', mats), -15, -43.5, 0.5);
+  placeInHub('hamlet-north', buildVillageWell(mats), -23.5, -42.5, 0);
+  const windmill = buildWindmill(mats);
+  placeInHub('hamlet-north', windmill.group, -32, -47, 0.72);
+  // North livestock pen + grazing sheep
+  placeInHub('hamlet-north', buildFencePen(mats, 7.6, 6.2), -14, -47, 0.2);
+  for (let i = 0; i < 4; i++) {
+    const sheep = buildLivestock(mats, 'sheep');
+    const sx = -15.5 + (i % 2) * 2.4;
+    const sz = -48.2 + Math.floor(i / 2) * 2.1;
+    placeInHub('hamlet-north', sheep, sx, sz, i * 1.4, 0.95 + (i % 2) * 0.12);
+    livestockActors.push({ group: sheep, baseX: sx, baseZ: sz, phase: i * 1.7, radius: 0.9 });
+  }
+  // Golden grain field rows
+  const fieldMat = new THREE.MeshStandardMaterial({ color: 0xc2a458, roughness: 0.96, flatShading: true });
+  for (let i = 0; i < 4; i++) {
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.45, 1.8), fieldMat);
+    placeInHub('hamlet-north', strip, -36 + i * 0.2, -32 - i * 3.1, 0.2);
+  }
+
+  // --- East Waystation & Beacon (Восточная Застава) ---
+  placeInHub('waystation-east', buildTimberCottage(mats, 'shingle'), 44, -22, -0.8);
+  placeInHub('waystation-east', buildGuardTower(mats, 7.4, false, true), 45, -13, 0.3);
+  placeInHub('waystation-east', buildMaterialPile('crates', mats), 36, -21, 0.2);
+  placeInHub('waystation-east', buildMaterialPile('timber', mats), 34, -14, -0.4);
+  placeInHub('waystation-east', buildWaymarkerStone(mats), 31, -11, 0.4);
+  const eastBeacon = buildSignalBeacon(mats);
+  placeInHub('waystation-east', eastBeacon.group, 39, -15, 0.2);
+  const eLight = new THREE.PointLight(0xff9f40, 28, 38, 1.7);
+  eLight.position.set(0, 8.6, 0);
+  eastBeacon.group.add(eLight);
+  const eAlertRing = createBeaconAlertRing();
+  eastBeacon.group.add(eAlertRing);
+  beaconVisuals.push({ hubId: 'waystation-east', ...eastBeacon, light: eLight, alertRing: eAlertRing });
+
+  // --- River Crossing & Wooden Bridges (Речная Переправа) ---
+  const b1x = 12;
+  const b1z = riverCenterZ(b1x);
+  const bridge1 = buildWoodenBridge(mats, riverHalfWidth(b1x) * 2 + 5.2, 4.0);
+  bridge1.position.set(b1x, WATER_LEVEL + 0.92, b1z);
+  bridge1.rotation.y = Math.atan((riverCenterZ(b1x + 1) - riverCenterZ(b1x - 1)) / 2) * -0.5;
+  scene.add(bridge1);
+
+  const b2x = 27;
+  const b2z = riverCenterZ(b2x);
+  const bridge2 = buildWoodenBridge(mats, riverHalfWidth(b2x) * 2 + 4.8, 3.8);
+  bridge2.position.set(b2x, WATER_LEVEL + 0.92, b2z);
+  bridge2.rotation.y = -0.25;
+  scene.add(bridge2);
+
+  placeOnTerrain(buildTimberCottage(mats, 'shingle'), 21, -33, -0.5);
+  placeOnTerrain(buildGuardTower(mats, 6.8, true, true), 14, -33, 0.2);
+  placeOnTerrain(buildMaterialPile('crates', mats), 18, -26, 0.4);
+  placeOnTerrain(buildMaterialPile('timber', mats), 23, -27, -0.6);
+  placeOnTerrain(buildFencePen(mats, 6.6, 5.2), 25, -35, -0.3);
+  for (let i = 0; i < 3; i++) {
+    const pig = buildLivestock(mats, 'pig');
+    const px = 24.2 + i * 1.3;
+    const pz = -35.6 + (i % 2) * 1.4;
+    placeOnTerrain(pig, px, pz, i * 2.1, 0.92);
+    livestockActors.push({ group: pig, baseX: px, baseZ: pz, phase: 2 + i * 1.9, radius: 0.75 });
+  }
+  const crossBeacon = buildSignalBeacon(mats);
+  placeOnTerrain(crossBeacon.group, 15, -24, 0.1);
+  crossBeacon.group.scale.setScalar(0.82);
+  const crLight = new THREE.PointLight(0xff9e40, 22, 30, 1.7);
+  crLight.position.set(0, 8.6, 0);
+  crossBeacon.group.add(crLight);
+  const crAlertRing = createBeaconAlertRing();
+  crossBeacon.group.add(crAlertRing);
+  beaconVisuals.push({ hubId: 'river-crossing', ...crossBeacon, light: crLight, alertRing: crAlertRing });
+
+  // Wooden river pier near crossing for river barges
+  const pierX = 18;
+  const pierZ = riverCenterZ(pierX) + riverHalfWidth(pierX) - 0.5;
+  const pier = buildRiverPier(mats);
+  pier.position.set(pierX, WATER_LEVEL - 0.1, pierZ);
+  pier.rotation.y = 0.28;
+  scene.add(pier);
+
+  // Standing lantern posts at bridges & castle gatehouse
+  const lanternCoords: Array<[number, number, number]> = [
+    [b1x - 2.6, b1z + 4.4, 0.2],
+    [b1x + 2.6, b1z - 4.4, -2.9],
+    [b2x - 2.2, b2z + 4.2, 0.3],
+    [-2.8, 12.6, 0.0],
+    [2.8, 12.6, Math.PI],
+  ];
+  for (const [lx, lz, lRot] of lanternCoords) {
+    const lp = buildLanternPost(mats);
+    placeOnTerrain(lp.group, lx, lz, lRot);
+    lanternMeshes.push(lp.light);
+  }
+
+  // --- South Timber Village (Лесной Починок) ---
+  placeInHub('timber-south', buildTimberCottage(mats, 'thatch'), -27, 39, 0.3);
+  placeInHub('timber-south', buildTimberCottage(mats, 'shingle'), -19, 34, -0.6);
+  placeInHub('timber-south', buildScaffoldCrane(mats), -21, 41, 0.5);
+  placeInHub('timber-south', buildMaterialPile('timber', mats), -30, 32, 0.8);
+  placeInHub('timber-south', buildMaterialPile('timber', mats), -16, 38, -0.2);
+  placeInHub('timber-south', buildWaymarkerStone(mats), -12, 23, -0.3);
+
+  // --- Deep Woods Timber Camp (Дальний Лес) ---
+  placeInHub('deep-woods', buildTimberCottage(mats, 'thatch'), -49, 35, 0.6);
+  placeInHub('deep-woods', buildBarn(mats), -44, 28, -0.4);
+  placeInHub('deep-woods', buildScaffoldCrane(mats), -51, 29, 1.1);
+  placeInHub('deep-woods', buildMaterialPile('timber', mats), -41, 34, 0.25);
+  placeInHub('deep-woods', buildWaymarkerStone(mats), -38, 28, -0.5);
+
+  // --- West Quarry Ridge (Западный Карьер) ---
+  placeInHub('quarry-west', buildBarn(mats), -61, -13, 0.7);
+  placeInHub('quarry-west', buildMaterialPile('stone', mats), -54, -7, 0.3);
+  placeInHub('quarry-west', buildMaterialPile('stone', mats), -57, -15, -0.4);
+  placeInHub('quarry-west', buildMaterialPile('crates', mats), -51, -12, 0.2);
+  placeInHub('quarry-west', buildWaymarkerStone(mats), -38, -4, 0.1);
+
+  // --- Distant Rival Keep (Северный Бастион) visible across misty ridge ---
+  const rY = terrainHeightAt(64, -64);
+  const rivalGroup = new THREE.Group();
+  rivalGroup.position.set(64, rY, -64);
+  const rTowerMain = buildGuardTower(mats, 13.0, false, true);
+  rTowerMain.position.set(0, 0, -2);
+  const rTowerSide = buildGuardTower(mats, 8.8, true, false);
+  rTowerSide.position.set(-7.5, 0, 2);
+  const rWall = buildCastleWall(16, 4.8, mats);
+  rWall.position.set(0, 0, 5.5);
+  rivalGroup.add(rTowerMain, rTowerSide, rWall);
+  const rBeacon = buildSignalBeacon(mats);
+  rBeacon.group.position.set(7.5, 0, 4.5);
+  const rLight = new THREE.PointLight(0xff8e36, 26, 40, 1.7);
+  rLight.position.set(0, 8.6, 0);
+  rBeacon.group.add(rLight);
+  const rAlertRing = createBeaconAlertRing();
+  rBeacon.group.add(rAlertRing);
+  rivalGroup.add(rBeacon.group);
+  beaconVisuals.push({ hubId: 'rival-keep', ...rBeacon, light: rLight, alertRing: rAlertRing });
+  rivalGroup.traverse((c) => {
+    if ((c as THREE.Mesh).isMesh && c.name === 'banner-flag') {
+      bannerMeshes.push(c as THREE.Mesh);
+    }
+  });
+  scene.add(rivalGroup);
+  staticHubGroups.set('rival-keep', rivalGroup);
+
+  // --- Additional waymarkers along road crossroads ---
+  placeOnTerrain(buildWaymarkerStone(mats), 16, -5, 0.5);
+  placeOnTerrain(buildWaymarkerStone(mats), -10, -21, -0.4);
+  placeOnTerrain(buildWaymarkerStone(mats), 22, -16, 0.9);
+
+  // Keep river clear when placing trees
+  const treeCoords: Array<[number, number, number]> = [];
+  for (let i = 0; i < 72; i++) {
+    const angle = i * 2.39996;
+    const rad = 22 + (i % 7) * 11 + (Math.sin(i * 4.1) * 6);
+    const tx = Math.cos(angle) * rad;
+    const tz = Math.sin(angle) * rad;
+    const nearHub = world.hubs.some((h) => Math.hypot(tx - h.pos.x, tz - h.pos.z) < h.radius + 3.5);
+    const nearRiver = Math.abs(tz - riverCenterZ(tx)) < riverHalfWidth(tx) + 2.8;
+    if (nearHub || nearRiver) continue;
+    treeCoords.push([tx, tz, 0.8 + (i % 4) * 0.16]);
+  }
+  treeCoords.forEach(([tx, tz, sc], idx) => {
+    placeOnTerrain(buildLowPolyTree(mats, idx), tx, tz, idx * 1.1, sc);
+  });
+
+  // Outer valley conifer/pine ring using fast InstancedMesh across the expanded frontier
+  const pineCount = 260;
+  const pineTrunkGeo = new THREE.CylinderGeometry(0.18, 0.34, 2.6, 5);
+  const pineConeGeo = new THREE.ConeGeometry(1.9, 4.9, 6);
+  const pineTrunks = new THREE.InstancedMesh(pineTrunkGeo, mats.woodDark, pineCount);
+  const pineCones = new THREE.InstancedMesh(pineConeGeo, mats.pine, pineCount);
+  let pineIdx = 0;
+  for (let i = 0; i < pineCount * 2 && pineIdx < pineCount; i++) {
+    const a = i * 1.61803 * Math.PI;
+    const r = 54 + (i % 18) * 9.8;
+    const px = Math.cos(a) * r;
+    const pz = Math.sin(a) * r;
+    const nearHub = world.hubs.some((h) => Math.hypot(px - h.pos.x, pz - h.pos.z) < h.radius + 6);
+    const nearRiver = Math.abs(pz - riverCenterZ(px)) < riverHalfWidth(px) + 3.5;
+    if (nearHub || nearRiver) continue;
+    const py = terrainHeightAt(px, pz);
+    const sc = 0.85 + ((i * 19) % 7) * 0.18;
+    _vec3.set(px, py + 0.8 * sc, pz);
+    _euler.set(0, i * 0.9, 0);
+    _quat.setFromEuler(_euler);
+    _scale.setScalar(sc);
+    _mat4.compose(_vec3, _quat, _scale);
+    pineTrunks.setMatrixAt(pineIdx, _mat4);
+    _vec3.set(px, py + 3.4 * sc, pz);
+    _mat4.compose(_vec3, _quat, _scale);
+    pineCones.setMatrixAt(pineIdx, _mat4);
+    pineIdx++;
+  }
+  pineTrunks.count = pineIdx;
+  pineCones.count = pineIdx;
+  pineTrunks.instanceMatrix.needsUpdate = true;
+  pineCones.instanceMatrix.needsUpdate = true;
+  pineTrunks.computeBoundingSphere();
+  pineCones.computeBoundingSphere();
+  scene.add(pineTrunks, pineCones);
+
+  // Procedural frontier standing waymarkers marking distant colonizable meadows
+  for (let i = 0; i < 16; i++) {
+    const a = (world.seed * 0.017) + i * 0.392699;
+    const rad = 92 + (i % 5) * 21;
+    const sx = Math.cos(a) * rad;
+    const sz = Math.sin(a) * rad;
+    if (Math.abs(sz - riverCenterZ(sx)) < riverHalfWidth(sx) + 6) continue;
+    if (terrainHeightAt(sx, sz) < WATER_LEVEL + 1.0) continue;
+    placeOnTerrain(buildWaymarkerStone(mats), sx, sz, a * 0.5, 1.15);
+  }
+
+  // Instanced mossy rocks/boulders around cliffs, frontier ridges & valley slopes
+  const rockGeo = new THREE.DodecahedronGeometry(1.15, 0);
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0x76756a, roughness: 0.94, flatShading: true });
+  const rockCount = 140;
+  const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+  rockInst.receiveShadow = true;
+  for (let i = 0; i < rockCount; i++) {
+    const a = i * 1.71;
+    const r = i < 30 ? 28 + (i % 7) * 9 : 72 + (i % 12) * 14.5;
+    const rx = Math.cos(a) * r;
+    let rz = Math.sin(a) * r;
+    if (Math.abs(rz - riverCenterZ(rx)) < riverHalfWidth(rx) + 5.5) {
+      rz += (rz >= riverCenterZ(rx) ? 1 : -1) * 9.5;
+    }
+    const sc = 0.7 + ((i * 37) % 10) * 0.19;
+    _vec3.set(rx, terrainHeightAt(rx, rz) + sc * 0.4, rz);
+    _euler.set(i * 0.3, i * 1.2, i * 0.2);
+    _quat.setFromEuler(_euler);
+    _scale.set(sc * 1.2, sc * 0.75, sc);
+    _mat4.compose(_vec3, _quat, _scale);
+    rockInst.setMatrixAt(i, _mat4);
+    rockInst.setColorAt(i, new THREE.Color().setHSL(0.14 + (i % 3) * 0.04, 0.08, 0.46 + (i % 4) * 0.04));
+  }
+  rockInst.instanceMatrix.needsUpdate = true;
+  if (rockInst.instanceColor) rockInst.instanceColor.needsUpdate = true;
+  rockInst.computeBoundingSphere();
+  scene.add(rockInst);
+
+  // --- Animated Supply Carts ---
+  const cartRigs = new Map<string, ReturnType<typeof buildSupplyCart>>();
+  for (const cart of world.carts) {
+    const rig = buildSupplyCart(mats);
+    scene.add(rig.group);
+    cartRigs.set(cart.id, rig);
+  }
+
+  // --- Animated River Barges gliding along winding channel ---
+  const bargeRigs = new Map<string, ReturnType<typeof buildRiverBarge>>();
+  for (const barge of world.barges ?? []) {
+    const rig = buildRiverBarge(mats);
+    scene.add(rig.group);
+    bargeRigs.set(barge.id, rig);
+  }
+
+  // --- Active expedition construction sites, seasonal market fair tents & procedural field beacons ---
+  const expeditionSiteVisuals = new Map<string, THREE.Group>();
+  const controlBondLines = new Map<string, THREE.Line>();
+  const fairVisuals = new Map<string, THREE.Group>();
+  const fieldBeaconVisuals = new Map<
+    string,
+    { group: THREE.Group; flameGroup: THREE.Group; smokePuffs: THREE.Mesh[]; light: THREE.PointLight; alertRing: THREE.Mesh }
+  >();
+  const skirmishVisuals = new Map<string, { group: THREE.Group; outer: THREE.Mesh; inner: THREE.Mesh }>();
+  const skirmishOuterGeo = new THREE.RingGeometry(1.75, 2.2, 24);
+  const skirmishInnerGeo = new THREE.RingGeometry(0.65, 1.05, 16);
+
+  // --- Dynamic 3D weather particles (rain / snow) ---
+  const weatherCount = 320;
+  const weatherPos = new Float32Array(weatherCount * 3);
+  for (let i = 0; i < weatherCount; i++) {
+    weatherPos[i * 3] = (Math.sin(i * 12.9898) * 0.5) * 92;
+    weatherPos[i * 3 + 1] = ((i * 37) % 100) * 0.34;
+    weatherPos[i * 3 + 2] = (Math.cos(i * 78.233) * 0.5) * 92;
+  }
+  const weatherGeo = new THREE.BufferGeometry();
+  weatherGeo.setAttribute('position', new THREE.BufferAttribute(weatherPos, 3));
+  const weatherMat = new THREE.PointsMaterial({
+    color: 0xdce8ef,
+    size: 0.42,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+  });
+  const weatherPoints = new THREE.Points(weatherGeo, weatherMat);
+  weatherPoints.visible = false;
+  scene.add(weatherPoints);
+
+  // --- Subtle ambient fireflies/embers floating at dusk & night ---
+  const fireflyCount = 64;
+  const fireflyPos = new Float32Array(fireflyCount * 3);
+  for (let i = 0; i < fireflyCount; i++) {
+    const a = i * 2.3999;
+    const rad = 12 + (i % 7) * 7;
+    fireflyPos[i * 3] = Math.cos(a) * rad;
+    fireflyPos[i * 3 + 1] = terrainHeightAt(Math.cos(a) * rad, Math.sin(a) * rad) + 1.2 + (i % 4) * 0.8;
+    fireflyPos[i * 3 + 2] = Math.sin(a) * rad;
+  }
+  const fireflyGeo = new THREE.BufferGeometry();
+  fireflyGeo.setAttribute('position', new THREE.BufferAttribute(fireflyPos, 3));
+  const fireflyMat = new THREE.PointsMaterial({
+    color: 0xffd27a,
+    size: 0.45,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+  });
+  const fireflyPoints = new THREE.Points(fireflyGeo, fireflyMat);
+  scene.add(fireflyPoints);
+
+  // --- Animated Subjects (44 starting + dynamically arriving settlers) ---
+  const subjectRigs = new Map<string, SubjectRig>();
+  const subjectHitMeshes: THREE.Mesh[] = [];
+  const spawnSubjectRig = (subj: WorldState['subjects'][number]): SubjectRig => {
+    const wNow = getWorld();
+    const fac = subj.factionId ? wNow.factions?.find((f) => f.id === subj.factionId) : undefined;
+    const effSpecies = subj.species ?? fac?.primarySpecies ?? 'human';
+    const rigKey = `${effSpecies}:${subj.undeadForm ?? ''}`;
+    const rig = buildSubjectFigure(subj.silhouette, mats, effSpecies, subj.undeadForm);
+    rig.group.userData = { subjectId: subj.id, rigKey };
+    scene.add(rig.group);
+    subjectRigs.set(subj.id, rig);
+
+    const hit = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.75, 0.75, 2.2, 6),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    hit.position.y = 1.1;
+    hit.userData = { subjectId: subj.id };
+    rig.group.add(hit);
+    subjectHitMeshes.push(hit);
+    return rig;
+  };
+  for (const subj of world.subjects) {
+    spawnSubjectRig(subj);
+  }
+
+  // --- Roadblock barricade visual (toggled by counterfactual eastRoadBlocked) ---
+  const roadBlockGroup = new THREE.Group();
+  const rb1 = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.9, 0.45), mats.woodDark);
+  rb1.position.y = 0.65;
+  const rb2 = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.35, 3.6, 6), mats.wood);
+  rb2.rotation.z = Math.PI / 2;
+  rb2.position.y = 1.25;
+  roadBlockGroup.add(rb1, rb2);
+  placeOnTerrain(roadBlockGroup, 25, -10.5, -0.45);
+  roadBlockGroup.visible = false;
+
+  // --- Input & Camera state ---
+  let mode: 'title' | 'playing' | 'paused' = 'title';
+  let selectedSubjectId: string | null = null;
+  let dragging = false;
+  let dragMoved = false;
+  let lastPointerX = 0;
+  let lastPointerY = 0;
+  const keys = new Set<string>();
+  const raycaster = new THREE.Raycaster();
+
+  let targetCamPos = new THREE.Vector3(...CAMERA_PRESETS.tower.pos);
+  let targetYaw = CAMERA_PRESETS.tower.yaw;
+  let targetPitch = CAMERA_PRESETS.tower.pitch;
+  let transitionActive = false;
+
+  const setCameraPreset = (preset: PlayerState['cameraPreset']) => {
+    const w = getWorld();
+    w.player.cameraPreset = preset;
+    if (preset !== 'free') {
+      const p = CAMERA_PRESETS[preset];
+      targetCamPos.set(...p.pos);
+      targetYaw = p.yaw;
+      targetPitch = p.pitch;
+      transitionActive = true;
+    }
+  };
+
+  const focusPosition = (x: number, z: number, heightOffset = 6.5, distance = 14) => {
+    const w = getWorld();
+    const clampedX = THREE.MathUtils.clamp(x, -PLAYABLE_WORLD_HALF, PLAYABLE_WORLD_HALF);
+    const clampedZ = THREE.MathUtils.clamp(z, -PLAYABLE_WORLD_HALF, PLAYABLE_WORLD_HALF);
+    const camX = THREE.MathUtils.clamp(clampedX + distance * 0.72, -PLAYABLE_WORLD_HALF, PLAYABLE_WORLD_HALF);
+    const camZ = THREE.MathUtils.clamp(clampedZ + distance * 0.72, -PLAYABLE_WORLD_HALF, PLAYABLE_WORLD_HALF);
+    const camY = Math.max(terrainHeightAt(camX, camZ) + 2.4, terrainHeightAt(clampedX, clampedZ) + heightOffset);
+    w.player.cameraPreset = 'free';
+    targetCamPos.set(camX, camY, camZ);
+    targetYaw = Math.atan2(camX - clampedX, camZ - clampedZ);
+    targetPitch = -Math.atan2(heightOffset - 1.2, Math.max(0.1, Math.hypot(camX - clampedX, camZ - clampedZ)));
+    // For far cross-map jumps (>250m), leap near target immediately so transition arrives smoothly
+    if (Math.hypot(w.player.pos.x - camX, w.player.pos.z - camZ) > 250) {
+      w.player.pos.x = camX;
+      w.player.pos.z = camZ;
+      w.player.y = camY;
+      w.player.yaw = targetYaw;
+      w.player.pitch = targetPitch;
+      transitionActive = false;
+    } else {
+      transitionActive = true;
+    }
+  };
+
+  // Sync camera immediately to Tower preset on start
+  camera.position.set(...CAMERA_PRESETS.tower.pos);
+  camera.rotation.order = 'YXZ';
+  camera.rotation.set(CAMERA_PRESETS.tower.pitch, CAMERA_PRESETS.tower.yaw, 0);
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+      return;
+    }
+    const k = e.key.toLowerCase();
+    keys.add(k);
+    if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'q', 'e'].includes(k)) {
+      transitionActive = false;
+    }
+  };
+  const onKeyUp = (e: KeyboardEvent) => {
+    keys.delete(e.key.toLowerCase());
+  };
+  const onBlur = () => {
+    keys.clear();
+    dragging = false;
+  };
+
+  const onPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0 || mode !== 'playing') return;
+    dragging = true;
+    dragMoved = false;
+    lastPointerX = e.clientX;
+    lastPointerY = e.clientY;
+  };
+  const onPointerMove = (e: PointerEvent) => {
+    if (!dragging || mode !== 'playing') return;
+    const dx = e.clientX - lastPointerX;
+    const dy = e.clientY - lastPointerY;
+    if (Math.hypot(dx, dy) > 2) dragMoved = true;
+    lastPointerX = e.clientX;
+    lastPointerY = e.clientY;
+    const w = getWorld();
+    w.player.yaw -= dx * 0.0042;
+    w.player.pitch = THREE.MathUtils.clamp(w.player.pitch - dy * 0.0036, -0.85, 0.72);
+    w.player.cameraPreset = 'free';
+    transitionActive = false;
+  };
+  const onPointerUp = (e: PointerEvent) => {
+    if (!dragging) return;
+    dragging = false;
+    if (!dragMoved && mode === 'playing') {
+      const rect = renderer.domElement.getBoundingClientRect();
+      _ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      _ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(_ndc, camera);
+      const hits = raycaster.intersectObjects(subjectHitMeshes, false);
+      if (hits.length > 0) {
+        const sId = hits[0].object.userData.subjectId as string;
+        selectedSubjectId = sId;
+        callbacks.onSelectSubject(sId);
+        return;
+      }
+      const hHits = raycaster.intersectObjects(hubHitMeshes, false);
+      if (hHits.length > 0) {
+        callbacks.onSelectHub(hHits[0].object.userData.hubId as string);
+      }
+    }
+  };
+
+  const onResize = () => {
+    const w = container.clientWidth || window.innerWidth;
+    const h = Math.max(1, container.clientHeight || window.innerHeight);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+  };
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', onBlur);
+  window.addEventListener('resize', onResize);
+  renderer.domElement.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', onPointerUp);
+
+  if (!isSoftwareGl) {
+    renderer.compile(scene, camera);
+  }
+
+  let frameId = 0;
+  let disposed = false;
+  let lastNow = performance.now();
+  let hudAccum = 0;
+  let titleTourTime = 0;
+  let lastNearestId: string | null = null;
+
+  // Dynamic sky & fog colors mapped across 24-hour cycle
+  const dawnSky = new THREE.Color('#c2cdc6');
+  const noonSky = new THREE.Color('#a8bcc4');
+  const duskSky = new THREE.Color('#b68b67');
+  const nightSky = new THREE.Color('#1a222d');
+  const curSky = new THREE.Color();
+
+  function updateAtmosphere(w: WorldState): void {
+    const h = w.hourOfDay;
+    let sunIntensity = 2.0;
+    if (h >= 5 && h < 9) {
+      const t = (h - 5) / 4;
+      curSky.copy(nightSky).lerp(dawnSky, t);
+      sunIntensity = 0.4 + t * 1.65;
+    } else if (h >= 9 && h < 17) {
+      curSky.copy(dawnSky).lerp(noonSky, Math.sin(((h - 9) / 8) * Math.PI));
+      sunIntensity = 2.05;
+    } else if (h >= 17 && h < 20.5) {
+      const t = (h - 17) / 3.5;
+      curSky.copy(noonSky).lerp(duskSky, Math.sin(t * Math.PI * 0.8));
+      if (t > 0.6) curSky.lerp(nightSky, (t - 0.6) / 0.4);
+      sunIntensity = Math.max(0.25, 1.85 * (1 - t * 0.82));
+    } else {
+      curSky.copy(nightSky);
+      sunIntensity = 0.25;
+    }
+
+    const rainTint = new THREE.Color('#7c8b90');
+    const snowTint = new THREE.Color('#cfd8dc');
+    if (w.weather === 'rain') curSky.lerp(rainTint, 0.55);
+    else if (w.weather === 'snow') curSky.lerp(snowTint, 0.55);
+
+    (scene.background as THREE.Color).copy(curSky);
+    fog.color.copy(curSky);
+    const weatherFogBoost = w.weather === 'rain' ? 0.0028 : w.weather === 'snow' ? 0.0036 : 0;
+    const altAboveGround = Math.max(0, camera.position.y - terrainHeightAt(camera.position.x, camera.position.z));
+    const altFogScale = Math.max(0.28, 1 - altAboveGround / 280);
+    fog.density = (0.0036 + w.ablation.mistDensity * 0.0056 + weatherFogBoost) * altFogScale;
+    valleyMistMat.opacity = Math.min(0.28, 0.06 + w.ablation.mistDensity * 0.12);
+    valleyMistMat.color.copy(curSky).lerp(dawnSky, 0.4);
+
+    // Subtle seasonal foliage tinting
+    mats.foliageA.color.setHex(
+      w.season === 'autumn' ? 0x8a743b : w.season === 'winter' ? 0x8e9a92 : w.season === 'summer' ? 0x527239 : 0x5f7443,
+    );
+    mats.foliageB.color.setHex(
+      w.season === 'autumn' ? 0x73532d : w.season === 'winter' ? 0x78857d : w.season === 'summer' ? 0x3f5e2f : 0x485c37,
+    );
+
+    const sunAngle = ((h - 6) / 12) * Math.PI;
+    const camCx = w.player.pos.x;
+    const camCz = w.player.pos.z;
+    sunLight.position.set(camCx + Math.cos(sunAngle) * 58, Math.max(10, Math.sin(sunAngle) * 56), camCz + 28);
+    if (!sunLight.target.parent) scene.add(sunLight.target);
+    sunLight.target.position.set(camCx, terrainHeightAt(camCx, camCz), camCz);
+    sunLight.intensity = sunIntensity * (w.weather === 'rain' ? 0.65 : w.weather === 'snow' ? 0.85 : 1);
+    hemiLight.intensity = 0.35 + sunIntensity * 0.34;
+    sunLight.color.setHex(h > 16.5 && h < 20 ? 0xffbb7a : h < 8 ? 0xffdfb0 : 0xfff0d4);
+  }
+
+  function updateVisualActors(w: WorldState, animTime: number): void {
+    // Dynamic road ribbon spawning when new emergent outposts connect back to valley
+    for (const road of w.roads) {
+      if (!roadMeshes.has(road.id)) {
+        const rm = buildRoadMesh(road);
+        roadMeshes.set(road.id, rm);
+        scene.add(rm);
+      }
+    }
+
+    // Carts (spawn dynamic rigs if new outpost carts were added at runtime)
+    for (const cart of w.carts) {
+      let rig = cartRigs.get(cart.id);
+      if (!rig) {
+        rig = buildSupplyCart(mats);
+        scene.add(rig.group);
+        cartRigs.set(cart.id, rig);
+      }
+      const y = terrainHeightAt(cart.pos.x, cart.pos.z);
+      rig.group.position.set(cart.pos.x, y, cart.pos.z);
+      rig.group.rotation.y = cart.heading;
+      for (const wheel of rig.wheels) {
+        wheel.rotation.x = cart.wheelPhase;
+      }
+      rig.cargoGrain.visible = cart.cargo.grain > 0;
+      rig.cargoTimber.visible = cart.cargo.timber > 0;
+      rig.cargoStone.visible = cart.cargo.stone > 0;
+    }
+
+    // River flood level surge (smooth vertical rise with zero geometry rebuild)
+    const floodOffset = w.riverFloodLevel ?? 0;
+    riverMesh.position.y = floodOffset;
+
+    // River Barges gliding smoothly along the carved water channel
+    for (const barge of w.barges ?? []) {
+      let rig = bargeRigs.get(barge.id);
+      if (!rig) {
+        rig = buildRiverBarge(mats);
+        scene.add(rig.group);
+        bargeRigs.set(barge.id, rig);
+      }
+      const bz = riverCenterZ(barge.x);
+      const slopeZ = (riverCenterZ(barge.x + 1.2) - riverCenterZ(barge.x - 1.2)) / 2.4;
+      const heading = Math.atan2(-slopeZ * barge.direction, barge.direction);
+      rig.group.position.set(
+        barge.x,
+        WATER_LEVEL + floodOffset + 0.08 + Math.sin(animTime * 2.1 + barge.x * 0.2) * 0.05,
+        bz,
+      );
+      rig.group.rotation.y = heading;
+      rig.group.rotation.z = Math.sin(animTime * 1.6 + barge.x) * 0.035;
+      rig.cargoGrain.visible = barge.cargo.grain > 0;
+      rig.cargoTimber.visible = barge.cargo.timber > 0;
+    }
+
+    // Dynamic 3D rain / snow particles centered around player camera
+    const isRain = w.weather === 'rain';
+    const isSnow = w.weather === 'snow';
+    weatherPoints.visible = isRain || isSnow;
+    if (weatherPoints.visible) {
+      weatherMat.size = isSnow ? 0.56 : 0.28;
+      weatherMat.color.setHex(isSnow ? 0xf2f6f8 : 0xa6c1cc);
+      weatherMat.opacity = isSnow ? 0.85 : 0.58;
+      const fallSpeed = isSnow ? 3.2 : 16.5;
+      const attr = weatherGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < weatherCount; i++) {
+        let py = attr.getY(i) - fallSpeed * 0.016;
+        if (py < 0) py = 32;
+        attr.setY(i, py);
+        if (isSnow) {
+          attr.setX(i, attr.getX(i) + Math.sin(animTime * 1.3 + i) * 0.025);
+        }
+      }
+      attr.needsUpdate = true;
+      weatherPoints.position.set(w.player.pos.x, Math.max(0, w.player.y - 12), w.player.pos.z);
+    }
+
+    // Roadblock visual
+    roadBlockGroup.visible = w.ablation.eastRoadBlocked;
+
+    // Subjects
+    let nearestId: string | null = null;
+    let nearestDist = 999;
+
+    for (const subj of w.subjects) {
+      const facNow = subj.factionId ? w.factions?.find((f) => f.id === subj.factionId) : undefined;
+      const effSpecies = subj.species ?? facNow?.primarySpecies ?? 'human';
+      const wantKey = `${effSpecies}:${subj.undeadForm ?? ''}`;
+      let rig = subjectRigs.get(subj.id);
+      if (rig && rig.group.userData?.rigKey !== wantKey) {
+        scene.remove(rig.group);
+        rig = undefined;
+      }
+      if (!rig) {
+        rig = spawnSubjectRig(subj);
+      }
+      rig.group.visible = subj.alive;
+      if (!subj.alive) continue;
+
+      const y = terrainHeightAt(subj.pos.x, subj.pos.z);
+      rig.group.position.set(subj.pos.x, y, subj.pos.z);
+      rig.group.rotation.y = subj.heading;
+
+      const speedMag = Math.hypot(subj.vel.x, subj.vel.z);
+      const swing = speedMag > 0.2 ? Math.sin(subj.gaitPhase) * 0.42 : 0;
+      rig.legL.rotation.x = swing;
+      rig.legR.rotation.x = -swing;
+      rig.armR.rotation.x = -swing * 0.45 + (subj.talkPulse > 0.15 ? -0.35 : 0);
+      rig.group.rotation.x = 0;
+
+      // Active RZX card activation animation pose (LOD: full motion within 180m of camera)
+      const camDist = Math.hypot(subj.pos.x - w.player.pos.x, subj.pos.z - w.player.pos.z);
+      if (camDist <= 180) {
+        const anim = w.activeNpcAnimations?.find((a) => a.actorId === subj.id && a.expiresTick > w.tick && a.outcome !== 'interrupted');
+        if (anim) {
+          const pulse = Math.sin(animTime * 9.0 + subj.gaitPhase);
+          switch (anim.tag) {
+            case 'alarm_wave':
+            case 'rally_arms':
+              rig.armR.rotation.x = -2.1 + pulse * 0.35;
+              rig.group.rotation.x = -0.05;
+              break;
+            case 'necro_channel':
+              rig.armR.rotation.x = -1.55 + pulse * 0.2;
+              rig.group.rotation.x = 0.08 * pulse;
+              break;
+            case 'threat_lunge':
+            case 'chase_lean':
+              rig.group.rotation.x = 0.24;
+              rig.armR.rotation.x = -1.2 + pulse * 0.4;
+              break;
+            case 'retreat_step':
+              rig.group.rotation.x = -0.14;
+              rig.armR.rotation.x = -0.7;
+              break;
+            case 'ward_stance':
+            case 'guard_block':
+              rig.armR.rotation.x = -0.85;
+              break;
+            case 'proclaim_decree':
+              rig.armR.rotation.x = -1.75;
+              break;
+            case 'refuse_shake':
+              rig.group.rotation.y += Math.sin(animTime * 14) * 0.25;
+              break;
+            case 'steal_swipe':
+              rig.group.rotation.x = 0.2;
+              rig.armR.rotation.x = -0.6 + pulse * 0.5;
+              break;
+            case 'council_talk':
+              rig.armR.rotation.x = -0.7 + pulse * 0.22;
+              break;
+            default:
+              break;
+          }
+        }
+      }
+
+      // Visual talk ring & selected ring
+      const tMat = rig.talkRing.material as THREE.MeshBasicMaterial;
+      tMat.opacity = subj.talkPulse * 0.72;
+      const sScale = 1 + (1 - subj.talkPulse) * 0.45;
+      rig.talkRing.scale.setScalar(subj.talkPulse > 0.05 ? sScale : 1);
+
+      const selMat = rig.selectRing.material as THREE.MeshBasicMaterial;
+      if (subj.id === selectedSubjectId) {
+        selMat.color.setHex(0xede3c8);
+        selMat.opacity = 0.9;
+      } else {
+        const fac = subj.factionId ? w.factions?.find((f) => f.id === subj.factionId) : undefined;
+        const isLeader = w.hubs.some((h) => h.leaderId === subj.id);
+        if (fac && fac.control === 'autonomous') {
+          selMat.color.set(fac.color);
+          selMat.opacity = isLeader ? 0.72 : 0.48;
+        } else if (isLeader) {
+          selMat.color.setHex(0xd9b56a);
+          selMat.opacity = 0.46;
+        } else {
+          selMat.opacity = 0;
+        }
+      }
+
+      // Amber diamond floating softly above couriers carrying messages
+      rig.courierMarker.visible = subj.carriedMessageIds.length > 0;
+      if (rig.courierMarker.visible) {
+        rig.courierMarker.position.y = 2.32 + Math.sin(animTime * 4.2 + subj.gaitPhase) * 0.1;
+        rig.courierMarker.rotation.y = animTime * 2.2;
+      }
+
+      const dPlayer = Math.hypot(subj.pos.x - w.player.pos.x, subj.pos.z - w.player.pos.z);
+      if (dPlayer < nearestDist) {
+        nearestDist = dPlayer;
+        nearestId = subj.id;
+      }
+    }
+
+    // Dynamic faction-typed outpost/barrow/orc-camp/elf-spire spawning: REPLACES static human hub mesh when species differs!
+    for (const hub of w.hubs) {
+      const fac = hub.factionId ? w.factions?.find((f) => f.id === hub.factionId) : undefined;
+      const effSpecies = hub.foundingSpecies ?? fac?.primarySpecies ?? 'human';
+      const isNonHumanSite =
+        hub.siteType === 'barrow' ||
+        hub.siteType === 'orc-camp' ||
+        hub.siteType === 'elf-settlement' ||
+        effSpecies !== 'human';
+      const staticGroup = staticHubGroups.get(hub.id);
+      if (staticGroup && isNonHumanSite) {
+        staticGroup.visible = false;
+      }
+      if ((hub.isEmergent || hub.kind === 'outpost' || isNonHumanSite) && !outpostVisuals.has(hub.id)) {
+        const visualType =
+          hub.siteType === 'barrow' || effSpecies === 'undead'
+            ? 'barrow'
+            : hub.siteType === 'orc-camp' || effSpecies === 'orc'
+              ? 'orc-camp'
+              : hub.siteType === 'elf-settlement' || effSpecies === 'elf'
+                ? 'elf-settlement'
+                : 'outpost';
+        const camp =
+          visualType === 'barrow'
+            ? buildBarrowMound(mats)
+            : visualType === 'orc-camp'
+              ? buildOrcCamp(mats)
+              : visualType === 'elf-settlement'
+                ? buildElvenSpire(mats)
+                : buildOutpostCamp(mats);
+        placeOnTerrain(camp.group, hub.pos.x, hub.pos.z, hub.pos.x * 0.1);
+        camp.group.traverse((c) => {
+          if ((c as THREE.Mesh).isMesh && c.name === 'banner-flag') {
+            const mesh = c as THREE.Mesh;
+            if (effSpecies && mesh.material instanceof THREE.MeshStandardMaterial) {
+              const tinted = mesh.material.clone();
+              tinted.color.set(SPECIES_BIOLOGY[effSpecies].tintHex);
+              mesh.material = tinted;
+            }
+            bannerMeshes.push(mesh);
+          }
+        });
+        outpostVisuals.set(hub.id, camp);
+
+        const proxy = new THREE.Mesh(
+          new THREE.CylinderGeometry(hub.radius * 0.65, hub.radius * 0.65, 6, 8),
+          new THREE.MeshBasicMaterial({ visible: false }),
+        );
+        proxy.position.set(hub.pos.x, terrainHeightAt(hub.pos.x, hub.pos.z) + 3, hub.pos.z);
+        proxy.userData = { hubId: hub.id };
+        hubHitMeshes.push(proxy);
+        scene.add(proxy);
+      }
+      const existingOutpost = outpostVisuals.get(hub.id);
+      if (existingOutpost && (hub.degradationLevel ?? 0) > 0.25) {
+        const deg = Math.min(1, hub.degradationLevel ?? 0);
+        existingOutpost.group.scale.y = Math.max(0.55, 1 - deg * 0.38);
+        existingOutpost.group.rotation.z = deg * 0.12;
+      }
+    }
+    for (const camp of outpostVisuals.values()) {
+      camp.flame.scale.set(1, 0.88 + Math.sin(animTime * 10.5) * 0.16, 1);
+    }
+
+    // Dynamic cemetery & battlefield 3D markers
+    for (const cem of w.cemeteries ?? []) {
+      const key = `cem:${cem.id}`;
+      if (!expeditionSiteVisuals.has(key)) {
+        const m = buildCemeteryMarker(mats);
+        placeOnTerrain(m, cem.pos.x, cem.pos.z, 0.15);
+        expeditionSiteVisuals.set(key, m);
+      }
+    }
+    for (const bf of w.battlefields ?? []) {
+      const key = `bf:${bf.id}`;
+      if (!expeditionSiteVisuals.has(key)) {
+        const m = buildBattlefieldMarker(mats);
+        placeOnTerrain(m, bf.pos.x, bf.pos.z, 0.1);
+        expeditionSiteVisuals.set(key, m);
+      }
+    }
+
+    // Physical necromantic objects (barrows, bone altars, curse stones)
+    for (const obj of w.necromanticObjects ?? []) {
+      const key = `necro:${obj.id}`;
+      let grp = expeditionSiteVisuals.get(key);
+      if (obj.status === 'destroyed' || obj.status === 'cleansed') {
+        if (grp) {
+          scene.remove(grp);
+          expeditionSiteVisuals.delete(key);
+        }
+        continue;
+      }
+      if (!grp) {
+        grp = new THREE.Group();
+        const pillar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.45, 0.85, 3.8, 6),
+          new THREE.MeshStandardMaterial({ color: 0x262930, roughness: 0.72, emissive: 0x2f1948, emissiveIntensity: 0.55 }),
+        );
+        pillar.position.y = 1.9;
+        const auraRing = new THREE.Mesh(
+          new THREE.RingGeometry(1.8, 2.3, 24),
+          new THREE.MeshBasicMaterial({ color: 0x7c4dff, transparent: true, opacity: 0.48, side: THREE.DoubleSide }),
+        );
+        auraRing.rotation.x = -Math.PI / 2;
+        auraRing.position.y = 0.18;
+        grp.add(pillar, auraRing);
+        placeOnTerrain(grp, obj.pos.x, obj.pos.z, 0);
+        expeditionSiteVisuals.set(key, grp);
+        scene.add(grp);
+      }
+      const scale = 0.55 + obj.integrity * 0.45;
+      grp.scale.set(1, scale, 1);
+    }
+
+    // Segregated zone rings inside mixed hubs
+    for (const zone of w.segregatedZones ?? []) {
+      const key = `seg:${zone.id}`;
+      let grp = expeditionSiteVisuals.get(key);
+      const hub = w.hubs.find((h) => h.id === zone.hubId);
+      if (!hub || zone.status === 'lifted') {
+        if (grp) {
+          scene.remove(grp);
+          expeditionSiteVisuals.delete(key);
+        }
+        continue;
+      }
+      if (!grp) {
+        grp = new THREE.Group();
+        const ringColor = zone.kind === 'burial' ? 0xb8b29b : zone.kind === 'border' ? 0x6ea66e : 0xc46b4b;
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(Math.max(4, zone.radius * 0.55 - 0.35), Math.max(4.4, zone.radius * 0.55), 32),
+          new THREE.MeshBasicMaterial({ color: ringColor, transparent: true, opacity: 0.34, side: THREE.DoubleSide }),
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.24;
+        grp.add(ring);
+        placeOnTerrain(grp, hub.pos.x + zone.centerOffset.x, hub.pos.z + zone.centerOffset.z, 0);
+        expeditionSiteVisuals.set(key, grp);
+        scene.add(grp);
+      }
+    }
+
+    // Physical Resource Economy Rebuild: live 3D FieldPlots (6 stages), TreeEntities (5 states),
+    // RockEntities (4 states), Quarries, and moving ResourceTransferTasks across ALL regions (including far settlements!)
+    if (w.physicalEconomy) {
+      const camX = camera.position.x;
+      const camZ = camera.position.z;
+      const visPhysKeys = new Set<string>();
+      const lodRadius = 320;
+      const pe = w.physicalEconomy;
+
+      // 1. Field plots (distinct soil & crop visuals per growth state)
+      for (const field of pe.fields) {
+        if (Math.hypot(field.pos.x - camX, field.pos.z - camZ) > lodRadius) continue;
+        for (const plot of field.plots) {
+          const key = `pplot:${plot.id}`;
+          visPhysKeys.add(key);
+          let grp = expeditionSiteVisuals.get(key);
+          if (!grp) {
+            grp = new THREE.Group();
+            const soil = new THREE.Mesh(
+              new THREE.BoxGeometry(3.2, 0.22, 2.6),
+              new THREE.MeshStandardMaterial({ color: 0x5c4732, roughness: 0.96 }),
+            );
+            soil.name = 'soil';
+            grp.add(soil);
+            const crop = new THREE.Mesh(
+              new THREE.BoxGeometry(2.7, 0.95, 2.1),
+              new THREE.MeshStandardMaterial({ color: 0xc2a840, roughness: 0.85 }),
+            );
+            crop.name = 'crop';
+            crop.position.y = 0.52;
+            grp.add(crop);
+            placeOnTerrain(grp, plot.pos.x, plot.pos.z, 0.08);
+            expeditionSiteVisuals.set(key, grp);
+            scene.add(grp);
+          }
+          const soilMesh = grp.getObjectByName('soil') as THREE.Mesh | undefined;
+          const cropMesh = grp.getObjectByName('crop') as THREE.Mesh | undefined;
+          if (soilMesh) {
+            const mat = soilMesh.material as THREE.MeshStandardMaterial;
+            if (plot.state === 'prepared') mat.color.setHex(0x4a331d);
+            else if (plot.state === 'harvested') mat.color.setHex(0x7c6844);
+            else if (plot.state === 'fallow') mat.color.setHex(0x6b604a);
+            else mat.color.setHex(0x523b24);
+          }
+          if (cropMesh) {
+            const mat = cropMesh.material as THREE.MeshStandardMaterial;
+            if (plot.state === 'mature') {
+              cropMesh.visible = true;
+              cropMesh.scale.set(1, 1.15, 1);
+              cropMesh.position.y = 0.62;
+              mat.color.setHex(0xd6b843);
+            } else if (plot.state === 'growing') {
+              cropMesh.visible = true;
+              const h = 0.35 + plot.growthProgress * 0.65;
+              cropMesh.scale.set(0.92, h, 0.92);
+              cropMesh.position.y = 0.14 + h * 0.44;
+              mat.color.setHex(0x628c3a);
+            } else if (plot.state === 'sown') {
+              cropMesh.visible = true;
+              cropMesh.scale.set(0.84, 0.16, 0.84);
+              cropMesh.position.y = 0.16;
+              mat.color.setHex(0x789948);
+            } else if (plot.state === 'harvested') {
+              cropMesh.visible = true;
+              cropMesh.scale.set(0.9, 0.1, 0.9);
+              cropMesh.position.y = 0.13;
+              mat.color.setHex(0xa68e4d);
+            } else {
+              cropMesh.visible = false;
+            }
+          }
+        }
+      }
+
+      // 2. Physical TreeEntities (healthy / damaged / partially_felled / felled stump / regrowing sapling)
+      for (const tree of pe.trees) {
+        if (Math.hypot(tree.pos.x - camX, tree.pos.z - camZ) > lodRadius) continue;
+        const key = `ptree:${tree.id}`;
+        visPhysKeys.add(key);
+        let grp = expeditionSiteVisuals.get(key);
+        if (!grp) {
+          grp = new THREE.Group();
+          const trunk = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.24, 0.34, 2.2, 6),
+            new THREE.MeshStandardMaterial({ color: 0x5c4028, roughness: 0.94 }),
+          );
+          trunk.name = 'trunk';
+          trunk.position.y = 1.1;
+          grp.add(trunk);
+          const crown = new THREE.Mesh(
+            new THREE.ConeGeometry(1.55, 4.1, 7),
+            new THREE.MeshStandardMaterial({
+              color: tree.species === 'birch' ? 0x678a47 : tree.species === 'oak' ? 0x3f6b32 : 0x2f5232,
+              roughness: 0.9,
+            }),
+          );
+          crown.name = 'crown';
+          crown.position.y = 3.5;
+          grp.add(crown);
+          grp.rotation.y = tree.rotation;
+          placeOnTerrain(grp, tree.pos.x, tree.pos.z, 0);
+          expeditionSiteVisuals.set(key, grp);
+          scene.add(grp);
+        }
+        const trunk = grp.getObjectByName('trunk') as THREE.Mesh | undefined;
+        const crown = grp.getObjectByName('crown') as THREE.Mesh | undefined;
+        if (tree.state === 'felled') {
+          if (trunk) {
+            trunk.scale.set(1.05, 0.28, 1.05);
+            trunk.position.y = 0.28;
+            trunk.rotation.z = 0;
+          }
+          if (crown) crown.visible = false;
+        } else if (tree.state === 'regrowing') {
+          const s = 0.22 + tree.regrowthProgress * 0.78;
+          if (trunk) {
+            trunk.scale.set(s * 0.7, s, s * 0.7);
+            trunk.position.y = 1.1 * s;
+            trunk.rotation.z = 0;
+          }
+          if (crown) {
+            crown.visible = true;
+            crown.scale.set(s, s, s);
+            crown.position.y = 3.3 * s;
+            (crown.material as THREE.MeshStandardMaterial).color.setHex(0x6da34e);
+          }
+        } else if (tree.state === 'partially_felled' || tree.state === 'damaged') {
+          const lean = tree.state === 'partially_felled' ? 0.42 : 0.14;
+          const sc = tree.scale * (tree.state === 'partially_felled' ? 0.85 : 0.94);
+          if (trunk) {
+            trunk.scale.set(sc, sc, sc);
+            trunk.position.y = 1.05 * sc;
+            trunk.rotation.z = lean;
+          }
+          if (crown) {
+            crown.visible = true;
+            crown.scale.set(sc * 0.88, sc * 0.9, sc * 0.88);
+            crown.position.y = 3.25 * sc;
+            crown.rotation.z = lean;
+            (crown.material as THREE.MeshStandardMaterial).color.setHex(0x6b7038);
+          }
+        } else {
+          const sc = tree.scale;
+          if (trunk) {
+            trunk.scale.set(sc, sc, sc);
+            trunk.position.y = 1.1 * sc;
+            trunk.rotation.z = 0;
+          }
+          if (crown) {
+            crown.visible = true;
+            crown.scale.set(sc, sc, sc);
+            crown.position.y = 3.5 * sc;
+            crown.rotation.z = 0;
+            (crown.material as THREE.MeshStandardMaterial).color.setHex(
+              tree.species === 'birch' ? 0x678a47 : tree.species === 'oak' ? 0x3f6b32 : 0x2f5232,
+            );
+          }
+        }
+      }
+
+      // 3. Physical RockEntities (intact / chipped / quarried / depleted rubble)
+      for (const rock of pe.rocks) {
+        if (Math.hypot(rock.pos.x - camX, rock.pos.z - camZ) > lodRadius) continue;
+        const key = `prock:${rock.id}`;
+        visPhysKeys.add(key);
+        let grp = expeditionSiteVisuals.get(key);
+        if (!grp) {
+          grp = new THREE.Group();
+          const mesh = new THREE.Mesh(
+            new THREE.DodecahedronGeometry(1.5, 0),
+            new THREE.MeshStandardMaterial({ color: 0x82807a, roughness: 0.92 }),
+          );
+          mesh.name = 'rock';
+          mesh.position.y = 0.85;
+          grp.add(mesh);
+          grp.rotation.y = rock.rotation;
+          placeOnTerrain(grp, rock.pos.x, rock.pos.z, 0);
+          expeditionSiteVisuals.set(key, grp);
+          scene.add(grp);
+        }
+        const mesh = grp.getObjectByName('rock') as THREE.Mesh | undefined;
+        if (mesh) {
+          const rem = rock.maxStoneStock > 0 ? Math.max(0.18, rock.stoneStock / rock.maxStoneStock) : 0.18;
+          const sc = rock.scale * rem;
+          mesh.scale.set(sc * 1.15, Math.max(0.2, sc * 0.85), sc);
+          mesh.position.y = Math.max(0.16, sc * 0.68);
+          (mesh.material as THREE.MeshStandardMaterial).color.setHex(
+            rock.state === 'depleted' ? 0x5d5b55 : rock.state === 'quarried' ? 0x706d67 : rock.state === 'chipped' ? 0x7b7871 : 0x8c8a82,
+          );
+        }
+      }
+
+      // 4. Moving physical ResourceTransferTasks (grain/timber/stone crates en route to hubs)
+      for (const tr of pe.transfers) {
+        if (tr.status !== 'in_transit') continue;
+        if (Math.hypot(tr.currentPos.x - camX, tr.currentPos.z - camZ) > lodRadius) continue;
+        const key = `pxfer:${tr.id}`;
+        visPhysKeys.add(key);
+        let grp = expeditionSiteVisuals.get(key);
+        if (!grp) {
+          grp = new THREE.Group();
+          const color = tr.material === 'grain' ? 0xd9b84a : tr.material === 'timber' ? 0x8a5b32 : 0x999892;
+          const crate = new THREE.Mesh(
+            new THREE.BoxGeometry(1.1, 0.75, 0.85),
+            new THREE.MeshStandardMaterial({ color, roughness: 0.82 }),
+          );
+          crate.position.y = 0.55;
+          grp.add(crate);
+          expeditionSiteVisuals.set(key, grp);
+          scene.add(grp);
+        }
+        placeOnTerrain(grp, tr.currentPos.x, tr.currentPos.z, 0.1);
+      }
+
+      for (const [k, g] of expeditionSiteVisuals.entries()) {
+        if (
+          (k.startsWith('pplot:') ||
+            k.startsWith('ptree:') ||
+            k.startsWith('prock:') ||
+            k.startsWith('pxfer:') ||
+            k.startsWith('ecofield:') ||
+            k.startsWith('ecodep:')) &&
+          !visPhysKeys.has(k)
+        ) {
+          scene.remove(g);
+          expeditionSiteVisuals.delete(k);
+        }
+      }
+    }
+
+    // Autonomous Settlement Economy: live 3D ConstructionProject buildings across ALL hubs (including far settlements!)
+    if (w.settlementEconomy) {
+      const se = w.settlementEconomy as unknown as SettlementEconomyState;
+      const camX = camera.position.x;
+      const camZ = camera.position.z;
+      const visBuildKeys = new Set<string>();
+      for (const proj of se.projects ?? []) {
+        if (proj.status === 'abandoned' || proj.status === 'rejected' || proj.status === 'ruined') continue;
+        if (Math.hypot(proj.location.x - camX, proj.location.z - camZ) > 340) continue;
+        const key = `sbuild:${proj.projectId}`;
+        visBuildKeys.add(key);
+        const def = BUILDING_CATALOG[proj.buildingType];
+        const targetH = Math.max(0.5, def?.visualHeight ?? 4.0);
+        const baseColor = def?.visualColorHex ? parseInt(def.visualColorHex.replace('#', ''), 16) : 0x8a7558;
+        let grp = expeditionSiteVisuals.get(key);
+        if (!grp) {
+          grp = new THREE.Group();
+          const body = new THREE.Mesh(
+            new THREE.BoxGeometry(4.2, targetH, 3.6),
+            new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.9 }),
+          );
+          body.name = 'body';
+          body.position.y = targetH / 2;
+          grp.add(body);
+          const roof = new THREE.Mesh(
+            new THREE.ConeGeometry(3.2, 1.5, 4),
+            new THREE.MeshStandardMaterial({ color: 0x5c3c24, roughness: 0.92 }),
+          );
+          roof.name = 'roof';
+          roof.rotation.y = Math.PI / 4;
+          roof.position.y = targetH + 0.72;
+          grp.add(roof);
+          placeOnTerrain(grp, proj.location.x, proj.location.z, 0);
+          expeditionSiteVisuals.set(key, grp);
+          scene.add(grp);
+        }
+        const body = grp.getObjectByName('body') as THREE.Mesh | undefined;
+        const roof = grp.getObjectByName('roof') as THREE.Mesh | undefined;
+        const isDone = proj.status === 'operational' || proj.status === 'completed';
+        const pScale = isDone ? 1 : Math.max(0.16, proj.progress);
+        if (body) {
+          body.scale.set(1, pScale, 1);
+          body.position.y = (targetH * pScale) / 2;
+          (body.material as THREE.MeshStandardMaterial).opacity = isDone ? 1 : 0.78;
+          (body.material as THREE.MeshStandardMaterial).transparent = !isDone;
+        }
+        if (roof) roof.visible = isDone && targetH >= 3.0;
+      }
+      for (const [k, g] of expeditionSiteVisuals.entries()) {
+        if (k.startsWith('sbuild:') && !visBuildKeys.has(k)) {
+          scene.remove(g);
+          expeditionSiteVisuals.delete(k);
+        }
+      }
+    }
+
+    // Active undead control tether beams
+    const activeBondIds = new Set<string>();
+    for (const bond of w.undeadControlBonds ?? []) {
+      if (bond.status !== 'active' && bond.status !== 'unstable') continue;
+      const ctrl = w.subjects.find((s) => s.id === bond.controllerId && s.alive);
+      const und = w.subjects.find((s) => s.id === bond.undeadId && s.alive);
+      if (!ctrl || !und) continue;
+      activeBondIds.add(bond.id);
+      let line = controlBondLines.get(bond.id);
+      const pts = [
+        new THREE.Vector3(ctrl.pos.x, terrainHeightAt(ctrl.pos.x, ctrl.pos.z) + 1.5, ctrl.pos.z),
+        new THREE.Vector3(und.pos.x, terrainHeightAt(und.pos.x, und.pos.z) + 1.4, und.pos.z),
+      ];
+      if (!line) {
+        const geo = new THREE.BufferGeometry().setFromPoints(pts);
+        const mat = new THREE.LineBasicMaterial({ color: bond.status === 'active' ? 0xa36bff : 0xff7b4b, transparent: true, opacity: 0.72 });
+        line = new THREE.Line(geo, mat);
+        controlBondLines.set(bond.id, line);
+        scene.add(line);
+      } else {
+        line.geometry.setFromPoints(pts);
+      }
+    }
+    for (const [id, line] of controlBondLines.entries()) {
+      if (!activeBondIds.has(id)) {
+        scene.remove(line);
+        line.geometry.dispose();
+        (line.material as THREE.Material).dispose();
+        controlBondLines.delete(id);
+      }
+    }
+
+    // Dynamic construction site stakes/banners for expeditions currently building
+    for (const exp of w.expeditions) {
+      const existing = expeditionSiteVisuals.get(exp.id);
+      if (exp.status === 'building' && !existing) {
+        const site = buildExpeditionSite(mats);
+        placeOnTerrain(site, exp.targetPos.x, exp.targetPos.z, 0.25);
+        expeditionSiteVisuals.set(exp.id, site);
+      } else if (exp.status !== 'building' && existing) {
+        scene.remove(existing);
+        expeditionSiteVisuals.delete(exp.id);
+      }
+    }
+
+    // Dynamic seasonal market fair pavilions placed on procedural meadows (fair.pos)
+    const activeFairIds = new Set((w.activeFairs ?? []).filter((f) => f.endsTick > w.tick).map((f) => f.id));
+    for (const fair of w.activeFairs ?? []) {
+      if (fair.endsTick > w.tick && !fairVisuals.has(fair.id)) {
+        const hub = w.hubs.find((h) => h.id === fair.hubId);
+        const tent = buildMarketTent(mats);
+        if (fair.pos) {
+          placeOnTerrain(tent, fair.pos.x, fair.pos.z, 0.25);
+        } else if (hub) {
+          const ox = hub.id === 'castle-central' ? 1.4 : 2.5;
+          const oz = hub.id === 'castle-central' ? 5.6 : 2.5;
+          placeOnTerrain(tent, hub.pos.x + ox, hub.pos.z + oz, hub.id === 'castle-central' ? 0.2 : 0.35);
+        }
+        fairVisuals.set(fair.id, tent);
+      }
+    }
+    for (const [id, mesh] of fairVisuals.entries()) {
+      if (!activeFairIds.has(id)) {
+        scene.remove(mesh);
+        fairVisuals.delete(id);
+      }
+    }
+
+    // Dynamic standalone procedural field beacons built on frontier ridges
+    for (const fb of w.fieldBeacons ?? []) {
+      let vis = fieldBeaconVisuals.get(fb.id);
+      if (!vis) {
+        const built = buildSignalBeacon(mats);
+        const light = new THREE.PointLight(0xffa94a, 24, 36, 1.7);
+        light.position.set(0, 8.6, 0);
+        built.group.add(light);
+        const alertRing = createBeaconAlertRing();
+        built.group.add(alertRing);
+        placeOnTerrain(built.group, fb.pos.x, fb.pos.z, 0.2, 0.92);
+        const entry = { ...built, light, alertRing };
+        fieldBeaconVisuals.set(fb.id, entry);
+        vis = entry;
+      }
+      vis.flameGroup.visible = fb.lit && fb.fuel > 0.05;
+      const alert = fb.alert ?? 0;
+      const pulse = 1 + Math.sin(animTime * (5 + alert * 6) + fb.pos.x) * (0.14 + alert * 0.22);
+      vis.flameGroup.scale.setScalar((0.85 + fb.fuel * 0.4 + alert * 0.65) * pulse);
+      vis.light.intensity = vis.flameGroup.visible ? (12 + alert * 18) * pulse : 0;
+      const rMat = vis.alertRing.material as THREE.MeshBasicMaterial;
+      rMat.opacity = alert > 0.12 ? alert * 0.65 : 0;
+      vis.alertRing.scale.setScalar(1 + Math.sin(animTime * 4) * 0.15 + alert * 0.8);
+      vis.smokePuffs.forEach((p, idx) => {
+        const t = ((animTime * 0.45 + idx * 0.35) % 1);
+        p.position.y = 7.2 + t * 5.2;
+        p.position.x = Math.sin(animTime + idx) * 0.5 + t * 1.4;
+        p.scale.setScalar(0.6 + t * 1.3);
+        (p.material as THREE.MeshBasicMaterial).opacity = vis.flameGroup.visible ? (1 - t) * 0.34 : 0;
+      });
+    }
+
+    // Dynamic pulsing battle/clash markers for active interfaction & intrafaction skirmishes
+    const activeSkirmishIds = new Set((w.skirmishes ?? []).filter((k) => k.endsTick > w.tick).map((k) => k.id));
+    for (const sk of w.skirmishes ?? []) {
+      if (sk.endsTick <= w.tick) continue;
+      let vis = skirmishVisuals.get(sk.id);
+      if (!vis) {
+        const colorHex = sk.kind === 'intrafaction' ? 0xe08f3c : 0xd94b43;
+        const g = new THREE.Group();
+        const outer = new THREE.Mesh(
+          skirmishOuterGeo,
+          new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.72, depthWrite: false }),
+        );
+        outer.rotation.x = -Math.PI / 2;
+        outer.position.y = 0.22;
+        const inner = new THREE.Mesh(
+          skirmishInnerGeo,
+          new THREE.MeshBasicMaterial({ color: 0xffd27a, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthWrite: false }),
+        );
+        inner.rotation.x = -Math.PI / 2;
+        inner.position.y = 0.26;
+        g.add(outer, inner);
+        placeOnTerrain(g, sk.location.x, sk.location.z, 0);
+        vis = { group: g, outer, inner };
+        skirmishVisuals.set(sk.id, vis);
+      }
+      const pulse = (animTime * 1.4 + sk.startedTick * 0.27) % 1;
+      vis.outer.scale.setScalar(0.85 + pulse * 1.65);
+      (vis.outer.material as THREE.MeshBasicMaterial).opacity = (1 - pulse) * 0.82;
+      vis.inner.scale.setScalar(0.9 + Math.sin(animTime * 7.5 + sk.startedTick) * 0.18);
+    }
+    for (const [id, vis] of skirmishVisuals.entries()) {
+      if (!activeSkirmishIds.has(id)) {
+        scene.remove(vis.group);
+        (vis.outer.material as THREE.MeshBasicMaterial).dispose();
+        (vis.inner.material as THREE.MeshBasicMaterial).dispose();
+        skirmishVisuals.delete(id);
+      }
+    }
+
+    // Windmill sails rotation + grazing livestock gentle movement + water shimmer
+    windmill.sails.rotation.z = -animTime * 0.42;
+    mats.water.opacity = 0.76 + Math.sin(animTime * 1.4) * 0.04;
+    for (const la of livestockActors) {
+      const ang = animTime * 0.25 + la.phase;
+      const lx = la.baseX + Math.sin(ang) * la.radius;
+      const lz = la.baseZ + Math.cos(ang * 0.7) * la.radius * 0.75;
+      la.group.position.set(lx, terrainHeightAt(lx, lz), lz);
+      la.group.rotation.y = Math.atan2(Math.cos(ang), -Math.sin(ang * 0.7) * 0.75);
+    }
+
+    if (nearestId !== lastNearestId || hudAccum > 0.28) {
+      lastNearestId = nearestId;
+      callbacks.onNearestChange(nearestId, nearestDist);
+    }
+
+    // Ambient fireflies & lantern pulse during dusk/night
+    const duskNightFactor = w.hourOfDay < 6.5 || w.hourOfDay > 17.5 ? 1 : 0;
+    fireflyMat.opacity = duskNightFactor * (0.45 + Math.sin(animTime * 2.2) * 0.25);
+    fireflyPoints.visible = duskNightFactor > 0;
+    if (fireflyPoints.visible) {
+      fireflyPoints.rotation.y = animTime * 0.03;
+    }
+    for (let i = 0; i < lanternMeshes.length; i++) {
+      lanternMeshes[i].scale.setScalar(duskNightFactor ? 1.15 + Math.sin(animTime * 8 + i) * 0.14 : 0.72);
+    }
+
+    // Beacons: flame flicker, optical alert flare rings & drifting smoke puffs
+    const nightBoost = w.hourOfDay < 6.5 || w.hourOfDay > 18.5 ? 1.85 : 0.75;
+    for (const bv of beaconVisuals) {
+      const hub = w.hubs.find((h) => h.id === bv.hubId);
+      const lit = hub?.beaconLit ?? true;
+      const alert = hub?.beaconAlert ?? 0;
+      bv.flameGroup.visible = lit;
+      bv.light.intensity = lit ? (22 + alert * 28 + Math.sin(animTime * 9.3) * 4) * nightBoost : 0;
+      if (lit) {
+        const s = 0.92 + alert * 0.95 + Math.sin(animTime * 11.4 + bv.hubId.length) * 0.14;
+        bv.flameGroup.scale.set(1 + alert * 0.35, s, 1 + alert * 0.35);
+      }
+      const rMat = bv.alertRing.material as THREE.MeshBasicMaterial;
+      if (alert > 0.05) {
+        const pulse = (animTime * 0.9 + bv.hubId.length * 0.3) % 1;
+        bv.alertRing.visible = true;
+        bv.alertRing.scale.setScalar(1 + pulse * 3.8);
+        rMat.opacity = alert * (1 - pulse) * 0.72;
+      } else {
+        bv.alertRing.visible = false;
+        rMat.opacity = 0;
+      }
+      bv.smokePuffs.forEach((p, idx) => {
+        p.visible = lit;
+        const cycle = (animTime * 0.28 + idx / bv.smokePuffs.length) % 1;
+        p.position.set(cycle * 3.4 + Math.sin(animTime + idx) * 0.25, 8.8 + cycle * 9.5, -cycle * 1.4);
+        p.scale.setScalar((0.55 + alert * 0.45) + cycle * 1.25);
+      });
+    }
+
+    // Banners fluttering gently in valley breeze
+    bannerMeshes.forEach((b, i) => {
+      b.rotation.y = Math.sin(animTime * 2.4 + i) * 0.22;
+    });
+  }
+
+  function updatePlayerMovement(w: WorldState, dt: number): void {
+    if (mode === 'title') {
+      titleTourTime += dt;
+      const angle = titleTourTime * 0.08 + 0.8;
+      const rad = 36;
+      camera.position.set(Math.cos(angle) * rad, terrainHeightAt(0, 0) + 17 + Math.sin(titleTourTime * 0.2) * 1.5, Math.sin(angle) * rad);
+      _lookTarget.set(6, terrainHeightAt(0, 0) + 4.5, -6);
+      camera.lookAt(_lookTarget);
+      return;
+    }
+
+    if (mode === 'playing') {
+      if (transitionActive) {
+        const damp = 1 - Math.exp(-4.2 * dt);
+        w.player.pos.x = THREE.MathUtils.lerp(w.player.pos.x, targetCamPos.x, damp);
+        w.player.pos.z = THREE.MathUtils.lerp(w.player.pos.z, targetCamPos.z, damp);
+        w.player.y = THREE.MathUtils.lerp(w.player.y, targetCamPos.y, damp);
+        w.player.yaw = THREE.MathUtils.lerp(w.player.yaw, targetYaw, damp);
+        w.player.pitch = THREE.MathUtils.lerp(w.player.pitch, targetPitch, damp);
+        if (
+          Math.hypot(w.player.pos.x - targetCamPos.x, w.player.pos.z - targetCamPos.z) < 0.15 &&
+          Math.abs(w.player.y - targetCamPos.y) < 0.15
+        ) {
+          transitionActive = false;
+        }
+      } else {
+        const groundYHere = terrainHeightAt(w.player.pos.x, w.player.pos.z);
+        const heightBoost = Math.min(12, Math.max(1, (w.player.y - groundYHere) / 28));
+        const baseSpeed = keys.has('shift') ? 28 : 14;
+        const moveSpeed = baseSpeed * heightBoost;
+        _forward.set(-Math.sin(w.player.yaw), 0, -Math.cos(w.player.yaw));
+        _right.set(Math.cos(w.player.yaw), 0, -Math.sin(w.player.yaw));
+
+        let moved = false;
+        if (keys.has('w') || keys.has('arrowup')) {
+          w.player.pos.x += _forward.x * moveSpeed * dt;
+          w.player.pos.z += _forward.z * moveSpeed * dt;
+          moved = true;
+        }
+        if (keys.has('s') || keys.has('arrowdown')) {
+          w.player.pos.x -= _forward.x * moveSpeed * dt;
+          w.player.pos.z -= _forward.z * moveSpeed * dt;
+          moved = true;
+        }
+        if (keys.has('d') || keys.has('arrowright')) {
+          w.player.pos.x += _right.x * moveSpeed * dt;
+          w.player.pos.z += _right.z * moveSpeed * dt;
+          moved = true;
+        }
+        if (keys.has('a') || keys.has('arrowleft')) {
+          w.player.pos.x -= _right.x * moveSpeed * dt;
+          w.player.pos.z -= _right.z * moveSpeed * dt;
+          moved = true;
+        }
+        if (keys.has('e')) w.player.y += Math.max(10, moveSpeed * 0.65) * dt;
+        if (keys.has('q')) w.player.y -= Math.max(10, moveSpeed * 0.65) * dt;
+
+        w.player.pos.x = THREE.MathUtils.clamp(w.player.pos.x, -PLAYABLE_WORLD_HALF, PLAYABLE_WORLD_HALF);
+        w.player.pos.z = THREE.MathUtils.clamp(w.player.pos.z, -PLAYABLE_WORLD_HALF, PLAYABLE_WORLD_HALF);
+        const minY = terrainHeightAt(w.player.pos.x, w.player.pos.z) + 1.85;
+        if (moved && w.player.cameraPreset !== 'tower') {
+          w.player.y = THREE.MathUtils.lerp(w.player.y, Math.max(minY, w.player.y), 0.12);
+        }
+        const maxY = Math.max(420, minY + 180);
+        w.player.y = Math.max(minY, Math.min(maxY, w.player.y));
+      }
+    }
+
+    camera.position.set(w.player.pos.x, w.player.y, w.player.pos.z);
+    camera.rotation.set(w.player.pitch, w.player.yaw, 0);
+  }
+
+  function afterDraw(cb: () => void) {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    if (!gl || !gl.fenceSync) {
+      frameId = window.setTimeout(cb, 85);
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (disposed) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
+      const status = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+      if (status === gl.UNSIGNALED) {
+        frameId = window.setTimeout(poll, 6);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        frameId = window.setTimeout(cb, 80);
+      }
+    };
+    frameId = window.setTimeout(poll, 6);
+  }
+
+  function tick() {
+    if (disposed) return;
+    const now = performance.now();
+    const rawDt = Math.min(0.08, (now - lastNow) / 1000);
+    lastNow = now;
+    const animTime = now * 0.001;
+    const w = getWorld();
+
+    if (mode !== 'paused') {
+      stepWorld(w, rawDt);
+    }
+
+    updateAtmosphere(w);
+    updateVisualActors(w, animTime);
+    updatePlayerMovement(w, rawDt);
+
+    renderer.render(scene, camera);
+    updateEngineFrameMetrics(w, performance.now() - now);
+
+    hudAccum += rawDt;
+    if (hudAccum >= 0.35) {
+      hudAccum = 0;
+      callbacks.onHudTick();
+    }
+
+    if (isSoftwareGl) {
+      afterDraw(tick);
+    } else {
+      frameId = requestAnimationFrame(tick);
+    }
+  }
+
+  frameId = isSoftwareGl ? window.setTimeout(tick, 30) : requestAnimationFrame(tick);
+
+  return {
+    setMode: (m) => {
+      const prev = mode;
+      mode = m;
+      if (prev === 'title' && m === 'playing') {
+        const w = getWorld();
+        const p = CAMERA_PRESETS.tower;
+        w.player.pos.x = p.pos[0];
+        w.player.y = p.pos[1];
+        w.player.pos.z = p.pos[2];
+        w.player.yaw = p.yaw;
+        w.player.pitch = p.pitch;
+        w.player.cameraPreset = 'tower';
+        transitionActive = false;
+      }
+    },
+    setCameraPreset,
+    focusPosition,
+    setSelectedSubject: (id) => {
+      selectedSubjectId = id;
+    },
+    dispose: () => {
+      disposed = true;
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('resize', onResize);
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      envTex.dispose();
+      innerTerrainMesh.geometry.dispose();
+      (innerTerrainMesh.material as THREE.Material).dispose();
+      outerTerrainMesh.geometry.dispose();
+      (outerTerrainMesh.material as THREE.Material).dispose();
+      riverGeo.dispose();
+      pineTrunkGeo.dispose();
+      pineConeGeo.dispose();
+      roadMat.dispose();
+      valleyMistGeo.dispose();
+      valleyMistMat.dispose();
+      rockGeo.dispose();
+      rockMat.dispose();
+      weatherGeo.dispose();
+      weatherMat.dispose();
+      fireflyGeo.dispose();
+      fireflyMat.dispose();
+      skirmishOuterGeo.dispose();
+      skirmishInnerGeo.dispose();
+      for (const vis of skirmishVisuals.values()) {
+        (vis.outer.material as THREE.MeshBasicMaterial).dispose();
+        (vis.inner.material as THREE.MeshBasicMaterial).dispose();
+      }
+      textures.dispose();
+      mats.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+    },
+  };
+}

@@ -1,0 +1,258 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "rzx_schema.json",
+  "specVsRealityCheck": [
+    {
+      "symbol": "DialecticField",
+      "status": "CONTRADICTED_BY_EVIDENCE",
+      "detail": "No class/interface/function exists. Conceptual label for the 8-dim token vector pass in stepRzxCognition (src/sim/rzx.ts:685-754)."
+    },
+    {
+      "symbol": "introduce_token / add_modifier / compute_resonance_field",
+      "status": "CONTRADICTED_BY_EVIDENCE",
+      "detail": "Zero occurrences in src/."
+    },
+    {
+      "symbol": "resonance_level / amplify / collapse / echo / polarity",
+      "status": "CONTRADICTED_BY_EVIDENCE",
+      "detail": "Zero occurrences in src/."
+    },
+    {
+      "symbol": "MetaSyntaxNode",
+      "status": "CONFIRMED_IN_CODE",
+      "detail": "Exists (src/sim/types.ts:170, built in rzx.ts:341-393), but is strictly a display/graph snapshot — NOT interpreted as an executable AST."
+    },
+    {
+      "symbol": "RZX_OPERATORS (10)",
+      "status": "CONFIRMED_IN_CODE",
+      "detail": "All 10 operators are genuinely implemented mathematically in applyRzxOperator (src/sim/rzx.ts:208-300)."
+    }
+  ],
+  "tokenCount": 8,
+  "tokens": [
+    {
+      "id": "αορατη-πυκνωση-επικοινωνιας",
+      "gloss": "невидимая плотность коммуникации",
+      "fields": [
+        "id",
+        "activation (0..1)",
+        "bias (-0.5..0.5)",
+        "contextTags"
+      ]
+    },
+    {
+      "id": "προλεκτικη-κοινοτητα-υφης",
+      "gloss": "доязыковая тканевая общность",
+      "fields": [
+        "id",
+        "activation (0..1)",
+        "bias (-0.5..0.5)",
+        "contextTags"
+      ]
+    },
+    {
+      "id": "ελασματικη-συνυφανση-καθρεπτισμου",
+      "gloss": "пластинчатое переплетение отражения",
+      "fields": [
+        "id",
+        "activation (0..1)",
+        "bias (-0.5..0.5)",
+        "contextTags"
+      ]
+    },
+    {
+      "id": "ενσυναισθητικη-ασαφεια-ενεργοποιησης",
+      "gloss": "эмпатическая неясность активации",
+      "fields": [
+        "id",
+        "activation (0..1)",
+        "bias (-0.5..0.5)",
+        "contextTags"
+      ]
+    },
+    {
+      "id": "εντροπικη-πληροφορικοτητα-καθρεπτισμου",
+      "gloss": "энтропийная информативность отражения",
+      "fields": [
+        "id",
+        "activation (0..1)",
+        "bias (-0.5..0.5)",
+        "contextTags"
+      ]
+    },
+    {
+      "id": "ανασταλτικη-συνενοηση",
+      "gloss": "тормозящая коммуникация",
+      "fields": [
+        "id",
+        "activation (0..1)",
+        "bias (-0.5..0.5)",
+        "contextTags"
+      ]
+    },
+    {
+      "id": "πολυεστιακη-ημιφωτιση",
+      "gloss": "многофокусная полутень",
+      "fields": [
+        "id",
+        "activation (0..1)",
+        "bias (-0.5..0.5)",
+        "contextTags"
+      ]
+    },
+    {
+      "id": "μεταδιαλεκτικος-συναισθητικος-συντονισμος",
+      "gloss": "метадиалектический эмпатический резонанс",
+      "fields": [
+        "id",
+        "activation (0..1)",
+        "bias (-0.5..0.5)",
+        "contextTags"
+      ]
+    }
+  ],
+  "modeCount": 7,
+  "modes": [
+    "perceptive-dialectics",
+    "quantum-resonance",
+    "nonverbal-reflection",
+    "translogical",
+    "polyphonic-state",
+    "meta-token-overlap",
+    "entangled-silence"
+  ],
+  "operatorCount": 10,
+  "operators": [
+    {
+      "op": "FRACTALIZE",
+      "ref": "rzx.ts:219",
+      "math": "0.5*v[i] + 0.28*v[i+1] + 0.22*v[i+3]",
+      "trigger": "threat<=0.55 && visibility<0.52"
+    },
+    {
+      "op": "NOISE",
+      "ref": "rzx.ts:226",
+      "math": "clamp01(v[i] + (detNoise(seed+tick*0.17+i*19.3)-0.5)*0.34)",
+      "trigger": "fatigue<=0.65 && noiseLevel>0.5 (NOTE: deterministic pseudo-random perturbation, also adds +0.12 to rzxDrive in world.ts:2812!)"
+    },
+    {
+      "op": "RHYTHM",
+      "ref": "rzx.ts:233",
+      "math": "0.78*v[i] + 0.22*(0.5 + 0.3*sin(tick*0.18+i*0.9+seed*0.02)*(0.6+0.4*wave))",
+      "trigger": "default first op"
+    },
+    {
+      "op": "RESONATE",
+      "ref": "rzx.ts:241",
+      "math": "v[i] + (v[i] - mean) * 0.48",
+      "trigger": "threat<=0.55 && visibility>=0.52 && nearestOtherTrust>0.58"
+    },
+    {
+      "op": "GLITCH",
+      "ref": "rzx.ts:249",
+      "math": "swap/invert idxA and (idxA+3)%8",
+      "trigger": "detNoise>0.78 fallback (also adds +0.12 to rzxDrive in world.ts:2812!)"
+    },
+    {
+      "op": "DEPTH",
+      "ref": "rzx.ts:258",
+      "math": "clamp01(v[i]^1.35 * 1.08)",
+      "trigger": "threat > 0.55"
+    },
+    {
+      "op": "VOID",
+      "ref": "rzx.ts:265",
+      "math": "clamp01(v[i]*0.62 + 0.04)",
+      "trigger": "fatigue > 0.65"
+    },
+    {
+      "op": "FLOW",
+      "ref": "rzx.ts:272",
+      "math": "0.6*v[i] + 0.4*v[i-1]",
+      "trigger": "pendingMandateText present"
+    },
+    {
+      "op": "SEED",
+      "ref": "rzx.ts:279",
+      "math": "if v[i]<0.35 then +0.24 else *0.95",
+      "trigger": "default second op"
+    },
+    {
+      "op": "MUTATE",
+      "ref": "rzx.ts:286",
+      "math": "swap adjacent pivot/next with drift + perturb pivot+4",
+      "trigger": "noiseLevel>0.34 && detNoise>0.68"
+    }
+  ],
+  "stateFields": [
+    {
+      "field": "mode",
+      "type": "RzxMode (7 values)",
+      "consumer": "evaluateUnifiedNpcCardScore (weight 0.28), selectRzxMode, produceUtterance",
+      "persistence": "saved"
+    },
+    {
+      "field": "activeOperators",
+      "type": "RzxOperator[] (2 per tick)",
+      "consumer": "applyRzxOperator, stepCombatAndRaids rzxDrive (+0.12 for NOISE/GLITCH at world.ts:2812)",
+      "persistence": "saved"
+    },
+    {
+      "field": "tokens",
+      "type": "Record<ResonantTokenId, ResonantTokenState>",
+      "consumer": "stepRzxCognition action scores, evaluateUnifiedNpcCardScore (0.48/8 each), PFC inhibition, applyFeedbackLoop",
+      "persistence": "saved"
+    },
+    {
+      "field": "metaSyntax",
+      "type": "MetaSyntaxNode[]",
+      "consumer": "UI MetaSyntaxGraph only (NOT read by scorers)",
+      "persistence": "saved"
+    },
+    {
+      "field": "limbic",
+      "type": "{valence, arousal, threat, opportunity}",
+      "consumer": "selectRzxMode, stepCombatAndRaids rzxDrive, card necessity (+0.16 when threat>0.6)",
+      "persistence": "saved"
+    },
+    {
+      "field": "prefrontal",
+      "type": "{focus, inhibition, horizon, conflictLoad}",
+      "consumer": "focus/conflictLoad used in action scores & relationalCommunication card proposal check; horizon has NO action-scoring consumer in stepRzxCognition",
+      "persistence": "saved"
+    },
+    {
+      "field": "leftChannel",
+      "type": "{semanticCoherence, activeConcepts, vocabStyle}",
+      "consumer": "activeConcepts used in memeHit (+0.08 in card significance) & produceUtterance",
+      "persistence": "saved"
+    },
+    {
+      "field": "rightChannel",
+      "type": "{spatialClarity, affordanceScore, motorReadiness}",
+      "consumer": "UI/inspector only — NOT read by pathfinding or action scoring",
+      "persistence": "saved"
+    },
+    {
+      "field": "mirror",
+      "type": "Record<string, MirrorEstimate>",
+      "consumer": "Written at rzx.ts:789-799 when nearestOtherDist<22; NO downstream read consumer in action or card scoring",
+      "persistence": "saved"
+    },
+    {
+      "field": "sharedIntent",
+      "type": "SharedIntent",
+      "consumer": "world.ts movement/arrival execution, utterance, recentActions",
+      "persistence": "saved"
+    },
+    {
+      "field": "lastFeedback",
+      "type": "FeedbackRecord[] (max 8)",
+      "consumer": "recentFail penalty at rzx.ts:837-842",
+      "persistence": "saved"
+    }
+  ]
+}

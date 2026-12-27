@@ -1,0 +1,127 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "parameter_registry.json",
+  "freqPresets": {
+    "high_fidelity": {
+      "fullCognitiveInterval": 3,
+      "cardEvalFrequency": 4,
+      "cardDecisionBudget": 24
+    },
+    "balanced": {
+      "fullCognitiveInterval": 16,
+      "cardEvalFrequency": 8,
+      "cardDecisionBudget": 10
+    },
+    "high_population": {
+      "fullCognitiveInterval": 36,
+      "cardEvalFrequency": 16,
+      "cardDecisionBudget": 8
+    },
+    "extreme_optimization": {
+      "fullCognitiveInterval": 72,
+      "cardEvalFrequency": 28,
+      "cardDecisionBudget": 4
+    }
+  },
+  "highLeverageParameters": [
+    {
+      "id": "aggression.hungerDriveWeight",
+      "value": 0.72,
+      "ref": "src/sim/world.ts:2816",
+      "directEffect": "Raises s.aggression linearly as energy falls below 0.72 for non-undead",
+      "indirectEffect": "Triggers raids (world.ts:2830), skirmishes, hostility memory, military card urgency",
+      "suppressionRisk": "HIGH — hunger turns peaceful NPCs into raiders"
+    },
+    {
+      "id": "raid.energyThreshold",
+      "value": 0.78,
+      "ref": "src/sim/world.ts:2830",
+      "directEffect": "Allows autonomous raid when aggression>=0.40 && energy<0.78",
+      "indirectEffect": "Mild hunger (22% deficit) unlocks raids on carts, barges, hubs",
+      "suppressionRisk": "HIGH — drastically lowers peace window"
+    },
+    {
+      "id": "raid.aggressionThreshold",
+      "value": 0.4,
+      "ref": "src/sim/world.ts:2830",
+      "directEffect": "Threshold for non-war raiding",
+      "indirectEffect": "Orcs (floor 0.48) and uncontrolled undead (0.84) exceed this ALWAYS",
+      "suppressionRisk": "HIGH"
+    },
+    {
+      "id": "forage.lowGrainFloorBonus",
+      "value": 0.34,
+      "ref": "src/sim/rzx.ts:813",
+      "directEffect": "Adds +0.34 to forage action score whenever localGrain < 65",
+      "indirectEffect": "Suppresses converse/observe/patrol/build under normal stockpiles",
+      "suppressionRisk": "HIGH"
+    },
+    {
+      "id": "repertoire.targetCount",
+      "value": 18,
+      "ref": "src/sim/actionCards.ts:576",
+      "directEffect": "Caps initial NPC repertoire to 18 of 672 cards",
+      "indirectEffect": "Structurally hides ~97% of the card catalog from any individual NPC per tick",
+      "suppressionRisk": "CRITICAL for card diversity"
+    },
+    {
+      "id": "card.necessityWeight",
+      "value": 0.46,
+      "ref": "src/sim/governance.ts:1800",
+      "directEffect": "Dominant weight in finalWeight",
+      "indirectEffect": "Amplifies food/rest/material deficits over RZX resonance (0.36) and variety (0.18)",
+      "suppressionRisk": "MEDIUM-HIGH"
+    },
+    {
+      "id": "card.significanceWeight",
+      "value": 0.36,
+      "ref": "src/sim/governance.ts:1800",
+      "directEffect": "RZX token (0.48) + mode (0.28) + roleFit (0.18) + memeHit (0.08)",
+      "indirectEffect": "Does NOT include operatorAffinity",
+      "suppressionRisk": "MEDIUM"
+    },
+    {
+      "id": "card.varietyWeight",
+      "value": 0.18,
+      "ref": "src/sim/governance.ts:1800",
+      "directEffect": "Anti-repeat penalty (0.14 vs 0.66) + cooldown factor + jitter",
+      "indirectEffect": "Relatively weak against necessity spikes (+0.44)",
+      "suppressionRisk": "MEDIUM"
+    },
+    {
+      "id": "rc.maxUtterancesPerTick",
+      "value": 2,
+      "ref": "src/sim/relationalCommunication.ts:1854",
+      "directEffect": "Hard cap of 2 autonomous speakers per social tick world-wide",
+      "indirectEffect": "At 1008 NPCs only 0.2% speak per tick -> starves belief/rumor spread",
+      "suppressionRisk": "HIGH for rumors/culture"
+    },
+    {
+      "id": "rc.speakCooldownTicks",
+      "value": 24,
+      "ref": "src/sim/relationalCommunication.ts:1857",
+      "directEffect": "Per-NPC speech cooldown",
+      "indirectEffect": "Further throttles rumor propagation",
+      "suppressionRisk": "MEDIUM"
+    },
+    {
+      "id": "ablation.autoBuildingEnabled",
+      "value": false,
+      "ref": "src/sim/world.ts:6200",
+      "directEffect": "Disables automatic building creation",
+      "indirectEffect": "Requires NPC motivation/projects to construct buildings",
+      "suppressionRisk": "Explains activeBuildings=0"
+    }
+  ],
+  "speciesFloorsInCombat": {
+    "human": 0.2,
+    "elf": 0.16,
+    "orc": 0.48,
+    "undeadUncontrolled": 0.84,
+    "undeadControlled": 0.25,
+    "ref": "src/sim/world.ts:2814-2815"
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "historical_changes.json",
+  "gitRepositoryAvailable": false,
+  "humanHostilityInvestigation": {
+    "status": "UNKNOWN_GIT_HISTORY_CONFIRMED_CURRENT_CODE",
+    "currentHumanBaseHostility": {
+      "human": {
+        "fear": 0.06,
+        "hostility": 0.08,
+        "disgust": 0.04,
+        "trustResistance": 0.16,
+        "dominanceDrive": 0.22,
+        "protectiveness": 0.72,
+        "coexistenceTolerance": 0.88,
+        "submissionTendency": 0.18,
+        "threatPerception": 0.08,
+        "respect": 0.56,
+        "resentment": 0.08
+      },
+      "undead": {
+        "fear": 0.92,
+        "hostility": 0.9,
+        "disgust": 0.94,
+        "trustResistance": 0.97,
+        "dominanceDrive": 0.42,
+        "protectiveness": 0.88,
+        "coexistenceTolerance": 0.04,
+        "submissionTendency": 0.08,
+        "threatPerception": 0.96,
+        "respect": 0.02,
+        "resentment": 0.85
+      },
+      "orc": {
+        "fear": 0.66,
+        "hostility": 0.68,
+        "disgust": 0.54,
+        "trustResistance": 0.76,
+        "dominanceDrive": 0.38,
+        "protectiveness": 0.72,
+        "coexistenceTolerance": 0.28,
+        "submissionTendency": 0.18,
+        "threatPerception": 0.74,
+        "respect": 0.18,
+        "resentment": 0.64
+      },
+      "elf": {
+        "fear": 0.18,
+        "hostility": 0.28,
+        "disgust": 0.14,
+        "trustResistance": 0.48,
+        "dominanceDrive": 0.46,
+        "protectiveness": 0.34,
+        "coexistenceTolerance": 0.58,
+        "submissionTendency": 0.24,
+        "threatPerception": 0.36,
+        "respect": 0.74,
+        "resentment": 0.62
+      }
+    },
+    "currentHumanCombatFloor": 0.2,
+    "currentInitialAggressionInWorld": {
+      "human": 0.24,
+      "elf": 0.2,
+      "orc": "0.56-0.58",
+      "undead": 0.86,
+      "ref": "src/sim/world.ts:1116,1163"
+    },
+    "globalAggressionFormula": "clamp01(Math.max(speciesFloor, rzxDrive * 0.58 + (sp === \"undead\" ? 0 : hungerDrive * 0.72) + scarcityDrive)) (world.ts:2816)",
+    "findings": "Without .git history we cannot verify an exact historical commit diff for the earlier human-conflict request. However, code forensics show human baseline hostility toward elf=0.28 (respect=0.74, resentment=0.62), orc=0.68, undead=0.90 — and more importantly, the GLOBAL living-species formula drives aggression strongly from hunger (0.72) and scarcity (up to 0.44), enabling autonomous raids once aggression>=0.40 && energy<0.78."
+  }
+}

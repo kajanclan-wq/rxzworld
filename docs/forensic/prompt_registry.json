@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "prompt_registry.json",
+  "externalLlmCallsInRuntime": false,
+  "note": "Zero runtime LLM prompts exist. All speech/utterances are deterministic procedural Russian templates (produceUtterance in src/sim/rzx.ts:444-598).",
+  "declarativeRuleSources": [
+    {
+      "id": "ACTION_CONCEPT_LEXICON",
+      "ref": "src/sim/rzx.ts:82-103",
+      "runtimeUsed": true
+    },
+    {
+      "id": "BASE_SPECIES_MATRIX",
+      "ref": "src/sim/speciesHostility.ts:72-265",
+      "runtimeUsed": true
+    },
+    {
+      "id": "NPC_ACTION_CARDS (672)",
+      "ref": "src/sim/actionCards.ts:531-541",
+      "runtimeUsed": true
+    },
+    {
+      "id": "RZX_ADVISOR_RULES",
+      "ref": "src/sim/advisor.ts",
+      "runtimeUsed": true
+    }
+  ]
+}

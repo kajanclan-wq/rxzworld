@@ -1,0 +1,213 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "architecture.json",
+  "status": "CONFIRMED_IN_CODE",
+  "totalSourceLinesApprox": 62588,
+  "directories": {
+    "src/sim": "Чистое детерминированное ядро симуляции (50 файлов, не зависит от DOM/Three.js)",
+    "src/world": "3D-рендеринг Three.js, текстуры, процедурные ассеты (engine.ts 2073L, assets.ts 1316L, textures.ts 239L)",
+    "src/components": "React UI-оверлеи, инспекторы, Observatory, FrequencyLab, DecreeCardModal, WorldMapModal",
+    "src/audio": "Локальный TTS адаптер (localTts.ts 271L, ручной вызов из инспектора)"
+  },
+  "coreModules": [
+    {
+      "path": "src/sim/world.ts",
+      "lines": 6300,
+      "role": "Главный оркестратор init/step/save/load, физика, метаболизм, боевой регулятор, логистика, scheduler",
+      "entryPoints": [
+        "createInitialWorld:311",
+        "stepWorld:4413",
+        "stepCombatAndRaids:2781",
+        "serializeWorld:6099",
+        "deserializeWorld:6103"
+      ],
+      "riskIfDisabled": "Мир полностью останавливается",
+      "tests": [
+        "src/sim/sim.test.ts",
+        "src/sim/lodRestriction.test.ts"
+      ],
+      "status": "CONFIRMED_IN_CODE"
+    },
+    {
+      "path": "src/sim/rzx.ts",
+      "lines": 1173,
+      "role": "Когнитивное ядро NPC: 8 резонансных токенов, 7 режимов, 10 математических операторов, limbic, PFC, mirror, action scoring, feedback loop",
+      "entryPoints": [
+        "createInitialRzxState:125",
+        "applyRzxOperator:208",
+        "selectRzxMode:305",
+        "stepRzxCognition:605",
+        "applyFeedbackLoop:971",
+        "mutateRumorText:1026"
+      ],
+      "riskIfDisabled": "Откат на примитивный рефлекс forage/rest/haul/deliver (src/sim/rzx.ts:616-646)",
+      "tests": [
+        "src/sim/sim.test.ts"
+      ],
+      "status": "CONFIRMED_IN_CODE"
+    },
+    {
+      "path": "src/sim/governance.ts",
+      "lines": 2771,
+      "role": "Указы, курьеры, стража, единый скоринг карточек и автономный цикл выбора NPC Action Cards",
+      "entryPoints": [
+        "evaluateUnifiedNpcCardScore:1699",
+        "stepNpcActionCards:1815"
+      ],
+      "riskIfDisabled": "Выключаются все 672 карточки действий и указы",
+      "tests": [
+        "src/sim/cardCalibration.test.ts"
+      ],
+      "status": "CONFIRMED_IN_CODE"
+    },
+    {
+      "path": "src/sim/actionCards.ts",
+      "lines": 617,
+      "role": "Единый реестр NPC_ACTION_CARDS (672 карты из 9 источников) и генератор репертуара seedActionRepertoire",
+      "entryPoints": [
+        "NPC_ACTION_CARDS:531",
+        "getNpcActionCardById:545",
+        "seedActionRepertoire:553"
+      ],
+      "riskIfDisabled": "NPC остаются без карточек",
+      "tests": [
+        "src/sim/cardCalibration.test.ts",
+        "src/sim/observatory.test.ts"
+      ],
+      "status": "CONFIRMED_IN_CODE"
+    },
+    {
+      "path": "src/sim/relationalCommunication.ts",
+      "lines": 2057,
+      "role": "Локальная речь, акустика, beliefs, rumorChains, lies, jointPlans, multi-dim relations, CORE_MEMES",
+      "entryPoints": [
+        "emitSemanticMessage:1147",
+        "joinOrCreateJointPlan:1571",
+        "exposeLie:1668",
+        "retellBelief:1712",
+        "stepRelationalCommunication:1815"
+      ],
+      "riskIfDisabled": "Пропадают семантические сообщения, цепочки слухов, ложь, совместные планы",
+      "tests": [
+        "src/sim/relationalCommunication.test.ts"
+      ],
+      "status": "CONFIRMED_IN_CODE"
+    },
+    {
+      "path": "src/sim/politicsAndArmies.ts",
+      "lines": 2002,
+      "role": "Рынки, торговые сделки, дип. предложения, дорожные проекты, фракционные армии, иерархия командования, Army LOD по дисциплине",
+      "entryPoints": [
+        "computeArmyLOD:1460",
+        "formFractionalArmy:1555",
+        "sendArmyOrder:1683",
+        "stepPoliticsAndArmies:1986"
+      ],
+      "riskIfDisabled": "Выключаются межпоселенческие рынки, сделки, предложения, армии",
+      "tests": [
+        "src/sim/politicsAndArmies.test.ts",
+        "src/sim/lodRestriction.test.ts"
+      ],
+      "status": "CONFIRMED_IN_CODE"
+    },
+    {
+      "path": "src/sim/speciesHostility.ts",
+      "lines": 1432,
+      "role": "Матрица 11-мерной межвидовой враждебности, контроль нежити, расколы, анимации карточек",
+      "entryPoints": [
+        "BASE_SPECIES_MATRIX:72",
+        "stepSpeciesHostility"
+      ],
+      "riskIfDisabled": "Пропадают межвидовые предрасположенности и бусты карточек вражды",
+      "tests": [
+        "src/sim/speciesHostility.test.ts"
+      ],
+      "status": "CONFIRMED_IN_CODE"
+    },
+    {
+      "path": "src/sim/worldAutonomyRework.ts",
+      "lines": 1854,
+      "role": "Заражение полей нежитью, старение/ремонт/снос построек, эмерджентные конфликты, патрули, эльфийские удалённые действия",
+      "entryPoints": [
+        "stepWorldAutonomyRework:1775",
+        "executeWorldAutonomyCard:1786"
+      ],
+      "riskIfDisabled": "Отключаются порча полей, износ построек и эмерджентный отклик на угрозы",
+      "tests": [
+        "src/sim/worldAutonomyRework.test.ts"
+      ],
+      "status": "CONFIRMED_IN_CODE"
+    },
+    {
+      "path": "src/sim/physicalEconomy.ts",
+      "lines": 1744,
+      "role": "Физический труд на полях/лесу/камне, перенос грузов, отключение legacy ресурс-фаусета",
+      "tests": [
+        "src/sim/physicalEconomy.test.ts"
+      ],
+      "status": "CONFIRMED_IN_CODE"
+    },
+    {
+      "path": "src/sim/settlementEconomy.ts",
+      "lines": 1434,
+      "role": "Локальные здания, производственные проекты, экономика поселений",
+      "tests": [
+        "src/sim/settlementEconomy.test.ts"
+      ],
+      "status": "CONFIRMED_IN_CODE"
+    },
+    {
+      "path": "src/sim/survivalAndCombat.ts",
+      "lines": 1625,
+      "role": "Выживание, метаболизм, лагеря экспедиций, усталость, смерть и травмы",
+      "tests": [
+        "src/sim/survivalAndCombat.test.ts"
+      ],
+      "status": "CONFIRMED_IN_CODE"
+    },
+    {
+      "path": "src/sim/frequencyLab.ts",
+      "lines": 1495,
+      "role": "Конфигурация частот тиков, пресеты (balanced/large/huge/massive), бюджеты планировщика, запрет non-military LOD",
+      "entryPoints": [
+        "FREQ_PRESETS",
+        "DEFAULT_FREQ_CONFIG:257",
+        "ensureFrequencyLabState"
+      ],
+      "tests": [
+        "src/sim/lodRestriction.test.ts"
+      ],
+      "status": "CONFIRMED_IN_CODE"
+    },
+    {
+      "path": "src/sim/eraIntegration.ts",
+      "lines": 1141,
+      "role": "Межмировая интеграция ERA × RZX и граф причинных переходов (ring buffer 260 записей)",
+      "tests": [
+        "src/sim/eraIntegration.test.ts"
+      ],
+      "status": "CONFIRMED_IN_CODE"
+    },
+    {
+      "path": "src/sim/observatory.ts",
+      "lines": 1519,
+      "role": "Read-only аудит 672 карточек, 14 подсистем, механик, разнообразия и аномалий",
+      "tests": [
+        "src/sim/observatory.test.ts"
+      ],
+      "status": "CONFIRMED_IN_CODE"
+    }
+  ],
+  "persistence": {
+    "storage": "localStorage",
+    "keyConstant": "SAVE_STORAGE_KEY",
+    "serializer": "serializeWorld (JSON.stringify) at src/sim/world.ts:6099",
+    "deserializer": "deserializeWorld at src/sim/world.ts:6103 (includes legacy non-military LOD migration -> full)",
+    "saveVersion": 4,
+    "gitHistoryAvailable": false
+  },
+  "eraRegistryCount": 12
+}

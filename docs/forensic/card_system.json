@@ -1,0 +1,96 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "card_system.json",
+  "catalog": {
+    "totalCards": 672,
+    "byCategory": {
+      "craft": 115,
+      "leisure": 28,
+      "absurd": 20,
+      "sabotage": 27,
+      "social": 228,
+      "competition": 48,
+      "risk": 103,
+      "memes": 34,
+      "initiatives": 69
+    },
+    "bySpeciesReq": {
+      "any": 441,
+      "human": 32,
+      "orc": 66,
+      "undead": 71,
+      "elf": 62
+    },
+    "controlCards": 6,
+    "hostilityCards": 62,
+    "requiresPartner": 108,
+    "requiresCart": 4,
+    "requiresGuard": 2,
+    "withCorpseAction": 18,
+    "withMissionType": 16,
+    "sources": [
+      "LEGACY_NPC_ACTION_CARDS (src/sim/actionCards.ts)",
+      "BOOSTER_NPC_CARDS (src/sim/boosterCards.ts)",
+      "SPECIES_HOSTILITY_NPC_CARDS (src/sim/speciesHostilityCards.ts)",
+      "PHYSICAL_ECONOMY_NPC_CARDS (src/sim/physicalEconomyCards.ts)",
+      "SETTLEMENT_ECONOMY_NPC_CARDS (src/sim/settlementEconomyCards.ts)",
+      "SURVIVAL_NPC_CARDS (src/sim/survivalCards.ts)",
+      "WORLD_AUTONOMY_NPC_CARDS (src/sim/worldAutonomyCards.ts)",
+      "POLITICS_AND_ARMIES_CARDS (src/sim/politicsAndArmiesCards.ts)",
+      "COMMUNICATION_NPC_CARDS (src/sim/communicationCards.ts)"
+    ]
+  },
+  "lifecycle": [
+    {
+      "stage": "1. Definition",
+      "ref": "src/sim/actionCards.ts:531-541",
+      "note": "9 source arrays merged into NPC_ACTION_CARDS"
+    },
+    {
+      "stage": "2. Repertoire Seeding",
+      "ref": "src/sim/actionCards.ts:553-605",
+      "note": "targetCount=18 (5 everyday universal + up to 10 role-matched + max 2 species-capable; excludes isControlCard)"
+    },
+    {
+      "stage": "3. Tick Gate & Scan",
+      "ref": "src/sim/governance.ts:1823-1835",
+      "note": "minGlobalGate=clamp(1..6, cardEvalFrequency); budget=cardDecisionBudget; scanLimit=max(budget*4, 16)"
+    },
+    {
+      "stage": "4. Hard Filtering",
+      "ref": "src/sim/governance.ts:1863-1907",
+      "note": "speciesReq, cooldownTicks, requiresCart(<160m), requiresPartner(same hub), requiresGuardAttention, checkBoosterCardRequirements, canAttemptUndeadControl, computeDynamicCardResonanceMultiplier"
+    },
+    {
+      "stage": "5. Scoring",
+      "ref": "src/sim/governance.ts:1699-1808",
+      "note": "finalWeight = clamp01(necessity*0.46 + significance*0.36 + variety*0.18). operatorAffinity and metadata fields (risk, disruption, absurdity, rarity) are NOT in this formula."
+    },
+    {
+      "stage": "6. Selection",
+      "ref": "src/sim/governance.ts:1942-1948",
+      "note": "Deterministic sort by finalWeight with hash tie-break"
+    },
+    {
+      "stage": "7. Audit & Execution",
+      "ref": "src/sim/governance.ts:1965+",
+      "note": "recordCardSelectionAudit + domain handler (executeWorldAutonomyCard, etc.)"
+    }
+  ],
+  "why240Evals60Selections": "Each NPC carries ~18 cards (repertoire cap), and stepNpcActionCards caps scanning per tick at scanLimit=max(budget*4, 16) and selection at cardDecisionBudget (high_fidelity=24, balanced=10, high_population=8, extreme_optimization=4). Only a tiny sliding window of NPCs and their 18-card subsets are ever scored on a given tick.",
+  "unusedMetadataInScorer": [
+    "rzxProfile.operatorAffinity",
+    "risk",
+    "disruption",
+    "absurdity",
+    "rarity",
+    "ambiguity",
+    "enforcementComplexity",
+    "institutionalLoad",
+    "socialDisruption",
+    "reversibility"
+  ]
+}

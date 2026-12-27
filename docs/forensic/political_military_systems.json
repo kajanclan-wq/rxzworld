@@ -1,0 +1,26 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "political_military_systems.json",
+  "diplomacy": {
+    "ref": "src/sim/politicsAndArmies.ts:1966-1982",
+    "cadence": "tick % 24 === 0, per-hub cooldown 96 ticks, max 10 in-transit proposals",
+    "actions": [
+      "declare_secession",
+      "contact",
+      "trade_agreement"
+    ]
+  },
+  "armies": {
+    "formFunction": "formFractionalArmy (src/sim/politicsAndArmies.ts:1555)",
+    "autonomousCallers": [],
+    "armyLodPolicy": "Discipline-driven ArmyLODLevel (individual/squad/detachment/unit/formation/army) — strictly forbidden on non-military NPCs (world.ts:5232-5255)",
+    "status": "CONFIRMED_IN_CODE — implemented & unit-tested, disconnected from autonomous world loop"
+  },
+  "secessionMechanism": {
+    "ref": "world.ts:5710-5718, politicsAndArmies.ts:1971-1975",
+    "detail": "Distance from castle-central organically reduces loyalty; settlements with immediateSuzerainId & autonomyScore<0.35 & warExhaustion<0.3 accumulate secessionIntent and send declare_secession."
+  }
+}

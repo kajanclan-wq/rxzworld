@@ -1,0 +1,39 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "mechanic_registry.json",
+  "missingOrDisconnectedDiagnostics": [
+    {
+      "mechanic": "rumorChains (relationalCommunication)",
+      "status": "CONFIRMED_IN_CODE",
+      "rootCause": "First autonomous utterances use sourceKind=direct_observation & hopCount=0 so line 1245 never starts a chain; retellBelief requires existing beliefs + talkRoll<0.4 + max 2 speakers/tick; legacy world.ts:5473 writes to s.memories instead of rc.rumorChains."
+    },
+    {
+      "mechanic": "jointPlans",
+      "status": "CONFIRMED_IN_CODE",
+      "rootCause": "joinOrCreateJointPlan (relationalCommunication.ts:1571) is ONLY reachable inside `if (canProcessContent && msg.cardRefId)` (line 1429). ZERO of the 5 autonomous emitSemanticMessage calls (lines 1873-1937) pass cardRefId."
+    },
+    {
+      "mechanic": "armies / armyMembers",
+      "status": "CONFIRMED_IN_CODE",
+      "rootCause": "formFractionalArmy (politicsAndArmies.ts:1555) has ZERO autonomous callers anywhere in src/ (only called from tests). stepAutonomousInterSettlementDecisions only spawns trade deals & diplomatic proposals."
+    },
+    {
+      "mechanic": "activeBuildings",
+      "status": "CONFIRMED_IN_CODE",
+      "rootCause": "ablation.autoBuildingEnabled defaults to false (world.ts:6200). executeWorldAutonomyCard bld_* branch (worldAutonomyRework.ts:1812) only repairs/demolishes existing non-collapsed buildings."
+    },
+    {
+      "mechanic": "mirror inference downstream effect",
+      "status": "CONFIRMED_IN_CODE",
+      "rootCause": "Populated in rzx.ts:789-799 when dist<22, checked by observatory.ts:816, but NEVER read back by action scoring or card scoring."
+    },
+    {
+      "mechanic": "pre-filter card rejection log",
+      "status": "PARTIAL",
+      "rootCause": "Only aggregate counts stored in state.cardStats.excludedByReason; per-tick per-NPC pre-filter rejection records are not retained."
+    }
+  ]
+}

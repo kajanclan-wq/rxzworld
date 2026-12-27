@@ -1,0 +1,39 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "unknowns.json",
+  "items": [
+    {
+      "id": "UNK-01",
+      "area": "Historical Diff",
+      "question": "Which exact lines changed during the earlier human-conflict request? (.git absent in container)",
+      "status": "UNKNOWN"
+    },
+    {
+      "id": "UNK-02",
+      "area": "Raw Run Exports",
+      "question": "Exact tick-level event traces of the prior 222-NPC and 1008-NPC exports are outside the workspace filesystem.",
+      "status": "UNVERIFIED"
+    },
+    {
+      "id": "UNK-03",
+      "area": "Long-Horizon Balance",
+      "question": "Exact equilibrium population/entropy trajectories under 1000-day runs were NOT executed in this read-only audit.",
+      "status": "UNVERIFIED"
+    },
+    {
+      "id": "UNK-04",
+      "area": "Candidate Calibration",
+      "question": "Whether passing cardRefId in autonomous speech or wiring formFractionalArmy creates desirable emergent dynamics vs runaway war requires controlled A/B experiments.",
+      "status": "UNKNOWN"
+    },
+    {
+      "id": "UNK-05",
+      "area": "Dead Code Consumers",
+      "question": "Whether rightChannel, prefrontal.horizon, and metaSyntax are intended solely for UI/advisor or planned for future scoring hooks.",
+      "status": "UNKNOWN"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "telemetry_quality.json",
+  "observatoryStatus": {
+    "cardCatalogDiscovery": "100% (672/672)",
+    "cardActivationProfile": "100% (672/672 read-only, real formulas from governance.ts:1699-1808)",
+    "masterExport": "Unified 19 untruncated categories, chunked download, EXPORT COMPLETENESS MANIFEST",
+    "perTickPreFilterRejections": "PARTIAL (aggregated in state.cardStats.excludedByReason)",
+    "mirrorDownstreamRead": "NOT_INSTRUMENTED (no downstream reader exists in code)",
+    "deathLogAttribution": "PARTIAL (falls back to unknown_or_combat if survivalState.deathLog empty)",
+    "localTts": "Manual trigger only, not part of simulation loop"
+  }
+}

@@ -1,0 +1,238 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "action_system.json",
+  "actionCount": 20,
+  "actionKinds": [
+    {
+      "actionKind": "forage",
+      "id": "жатвенный-сбор",
+      "label": "жатвенный сбор",
+      "words": [
+        "зерно",
+        "колос",
+        "мешок"
+      ],
+      "gloss": "добыча хлеба руками"
+    },
+    {
+      "actionKind": "fell-timber",
+      "id": "лесоповал",
+      "label": "лесоповал",
+      "words": [
+        "лес",
+        "топор",
+        "поленья"
+      ],
+      "gloss": "заготовка брёвен и дров"
+    },
+    {
+      "actionKind": "quarry-stone",
+      "id": "камнеломня",
+      "label": "камнеломня",
+      "words": [
+        "камень",
+        "кирка",
+        "кладка"
+      ],
+      "gloss": "добыча строительного камня"
+    },
+    {
+      "actionKind": "draw-water",
+      "id": "водопой",
+      "label": "водопой",
+      "words": [
+        "колодец",
+        "бадья",
+        "ключ"
+      ],
+      "gloss": "подъём воды в закрома"
+    },
+    {
+      "actionKind": "craft-tools",
+      "id": "ремесло",
+      "label": "ремесло",
+      "words": [
+        "кузня",
+        "горн",
+        "орудие"
+      ],
+      "gloss": "ковка рабочих орудий из леса и камня"
+    },
+    {
+      "actionKind": "tend-beacon",
+      "id": "смотритель-огня",
+      "label": "смотритель огня",
+      "words": [
+        "маяк",
+        "пламя",
+        "смольё"
+      ],
+      "gloss": "поддержание живого сигнального костра"
+    },
+    {
+      "actionKind": "repair-road",
+      "id": "починка-тракта",
+      "label": "починка тракта",
+      "words": [
+        "колея",
+        "гать",
+        "завал"
+      ],
+      "gloss": "выравнивание и расчистка пути"
+    },
+    {
+      "actionKind": "escort-envoy",
+      "id": "посольство",
+      "label": "посольство",
+      "words": [
+        "дар",
+        "посол",
+        "перемирие"
+      ],
+      "gloss": "личная доставка мирного дара"
+    },
+    {
+      "actionKind": "pilot-transport",
+      "id": "извоз",
+      "label": "извоз",
+      "words": [
+        "обоз",
+        "возница",
+        "баржа"
+      ],
+      "gloss": "управление телегой или речным судном"
+    },
+    {
+      "actionKind": "trade-fair",
+      "id": "торг",
+      "label": "торг",
+      "words": [
+        "ярмарка",
+        "ряд",
+        "сделка"
+      ],
+      "gloss": "живой обмен товарами и вестями"
+    },
+    {
+      "actionKind": "migrate",
+      "id": "переселение",
+      "label": "переселение",
+      "words": [
+        "переход",
+        "новый-дом",
+        "доля"
+      ],
+      "gloss": "пеший уход в более сытый кров"
+    },
+    {
+      "actionKind": "haul",
+      "id": "переноска",
+      "label": "переноска",
+      "words": [
+        "вьюк",
+        "груз",
+        "тропа"
+      ],
+      "gloss": "доставка припасов между узлами"
+    },
+    {
+      "actionKind": "build",
+      "id": "стройка",
+      "label": "стройка",
+      "words": [
+        "настил",
+        "балка",
+        "кров"
+      ],
+      "gloss": "укрепление стен и навесов"
+    },
+    {
+      "actionKind": "observe",
+      "id": "дозор",
+      "label": "дозор",
+      "words": [
+        "гребень",
+        "дым",
+        "след"
+      ],
+      "gloss": "наблюдение за дорогой и горизонтом"
+    },
+    {
+      "actionKind": "converse",
+      "id": "совет",
+      "label": "совет",
+      "words": [
+        "молва",
+        "договор",
+        "голос"
+      ],
+      "gloss": "обмен вестями и сверка доверия"
+    },
+    {
+      "actionKind": "deliver",
+      "id": "гонец",
+      "label": "гонец",
+      "words": [
+        "весть",
+        "грамота",
+        "путь"
+      ],
+      "gloss": "личная передача поручения"
+    },
+    {
+      "actionKind": "rest",
+      "id": "передышка",
+      "label": "передышка",
+      "words": [
+        "очаг",
+        "дыхание",
+        "пауза"
+      ],
+      "gloss": "восстановление сил у стены"
+    },
+    {
+      "actionKind": "patrol",
+      "id": "обход",
+      "label": "обход",
+      "words": [
+        "ворота",
+        "рубеж",
+        "стража"
+      ],
+      "gloss": "охрана подходов и границ"
+    },
+    {
+      "actionKind": "seek-shelter",
+      "id": "укрытие",
+      "label": "укрытие",
+      "words": [
+        "крыша",
+        "тепло",
+        "сырость"
+      ],
+      "gloss": "уход от холода и непогоды"
+    },
+    {
+      "actionKind": "withdraw",
+      "id": "отход",
+      "label": "отход",
+      "words": [
+        "тень",
+        "риск",
+        "бережение"
+      ],
+      "gloss": "сдержанное ожидание вне схватки"
+    }
+  ],
+  "scoringRef": "src/sim/rzx.ts:810-834",
+  "asymmetryHighlights": [
+    "forage gets +0.34 flat bonus whenever localGrain < 65 plus scarcity*0.92 + hunger*0.72 + thirst*0.28",
+    "rest gets fatigue*1.15 + (1-energy)*0.65 + inhibitionToken*0.28",
+    "converse gets only 0.38 base when nearestOtherDist < 16 else -0.4",
+    "escort-envoy (+1.8), pilot-transport (+1.9), migrate (+1.75) hard-override when flagged, else -1.0",
+    "No separate attack/raid actionKind exists in SharedIntent — raids bypass SharedIntent inside stepCombatAndRaids (world.ts:2825-2860)!"
+  ]
+}

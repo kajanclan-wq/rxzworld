@@ -1,0 +1,3371 @@
+/**
+ * Fundamental ontology and data contracts for RZX WORLD.
+ * Derived structures (clusters, roles/attire, norms) are discovered from
+ * interactions rather than hardcoded as fixed gameplay classes.
+ */
+
+export const RESONANT_TOKEN_IDS = [
+  'αορατη-πυκνωση-επικοινωνιας',
+  'προλεκτικη-κοινοτητα-υφης',
+  'ελασματικη-συνυφανση-καθρεπτισμου',
+  'ενσυναισθητικη-ασαφεια-ενεργοποιησης',
+  'εντροπικη-πληροφορικοτητα-καθρεπτισμου',
+  'ανασταλτικη-συνενοηση',
+  'πολυεστιακη-ημιφωτιση',
+  'μεταδιαλεκτικος-συναισθητικος-συντονισμος',
+] as const;
+
+export type ResonantTokenId = (typeof RESONANT_TOKEN_IDS)[number];
+
+export const RESONANT_TOKEN_GLOSS: Record<ResonantTokenId, string> = {
+  'αορατη-πυκνωση-επικοινωνιας': 'невидимая плотность коммуникации',
+  'προλεκτικη-κοινοτητα-υφης': 'доязыковая тканевая общность',
+  'ελασματικη-συνυφανση-καθρεπτισμου': 'пластинчатое переплетение отражения',
+  'ενσυναισθητικη-ασαφεια-ενεργοποιησης': 'эмпатическая неясность активации',
+  'εντροπικη-πληροφορικοτητα-καθρεπτισμου': 'энтропийная информативность отражения',
+  'ανασταλτικη-συνενοηση': 'тормозящая коммуникация',
+  'πολυεστιακη-ημιφωτιση': 'многофокусная полутень',
+  'μεταδιαλεκτικος-συναισθητικος-συντονισμος': 'метадиалектический эмпатический резонанс',
+};
+
+export const RZX_MODES = [
+  'perceptive-dialectics',
+  'quantum-resonance',
+  'nonverbal-reflection',
+  'translogical',
+  'polyphonic-state',
+  'meta-token-overlap',
+  'entangled-silence',
+] as const;
+
+export type RzxMode = (typeof RZX_MODES)[number];
+
+export const RZX_OPERATORS = [
+  'FRACTALIZE',
+  'NOISE',
+  'RHYTHM',
+  'RESONATE',
+  'GLITCH',
+  'DEPTH',
+  'VOID',
+  'FLOW',
+  'SEED',
+  'MUTATE',
+] as const;
+
+export type RzxOperator = (typeof RZX_OPERATORS)[number];
+
+export type MaterialKind = 'grain' | 'timber' | 'stone' | 'water' | 'tools';
+
+export interface MaterialBundle {
+  grain: number;
+  timber: number;
+  stone: number;
+  water: number;
+  tools: number;
+}
+
+export interface Vec2 {
+  x: number;
+  z: number;
+}
+
+export interface MetaSyntaxNode {
+  id: string;
+  label: string;
+  layer: 'perception' | 'token' | 'memory' | 'drive' | 'intent';
+  weight: number;
+  links: string[];
+}
+
+export interface ResonantTokenState {
+  id: ResonantTokenId;
+  activation: number; // 0..1 dynamic resonance
+  bias: number; // -0.5..0.5 learned drift from FeedbackLoop
+  contextTags: string[];
+}
+
+export interface MirrorEstimate {
+  subjectId: string;
+  perceivedValence: number; // -1..1 (estimated, can be wrong)
+  perceivedTrustworthiness: number; // 0..1
+  perceivedIntent: string;
+  uncertainty: number; // 0..1
+  lastUpdatedTick: number;
+}
+
+export interface SharedIntent {
+  id: string;
+  goal: string;
+  targetPos?: Vec2;
+  targetId?: string;
+  actionKind:
+    | 'forage'
+    | 'fell-timber'
+    | 'quarry-stone'
+    | 'draw-water'
+    | 'craft-tools'
+    | 'tend-beacon'
+    | 'repair-road'
+    | 'escort-envoy'
+    | 'pilot-transport'
+    | 'trade-fair'
+    | 'migrate'
+    | 'haul'
+    | 'build'
+    | 'observe'
+    | 'converse'
+    | 'deliver'
+    | 'rest'
+    | 'patrol'
+    | 'seek-shelter'
+    | 'withdraw';
+  speechDraft: string;
+  gesture: 'nod' | 'beckon' | 'point' | 'guard' | 'pause' | 'shrug' | 'lantern-raise';
+  channelAlignment: number; // 0..1 (conflicts when low)
+  confidence: number; // 0..1
+  origin: 'autonomous' | 'mandate' | 'social' | 'crisis';
+  mandateId?: string;
+}
+
+export interface FeedbackRecord {
+  tick: number;
+  expectedOutcome: number; // 0..1
+  actualOutcome: number; // 0..1
+  divergence: number; // actual - expected
+  emotionalShift: number;
+  note: string;
+}
+
+export interface MemoryTrace {
+  id: string;
+  tick: number;
+  channel: 'episodic' | 'semantic' | 'spatial' | 'procedural' | 'social' | 'rumor';
+  summary: string;
+  objectiveEventId?: string;
+  sourceId: string; // 'self' or another subject id
+  hopCount: number; // 0 = direct observation, >0 = transmitted
+  confidence: number; // 0..1 decays over time and hops
+  emotionalCharge: number; // -1..1
+  salience: number; // 0..1
+  location?: Vec2;
+  mutated: boolean;
+}
+
+export interface AsymmetricRelation {
+  targetId: string;
+  familiarity: number; // 0..1
+  trust: number; // 0..1
+  reliance: number; // 0..1
+  wariness: number; // 0..1
+  obligation: number; // -1..1 (positive = owes target)
+  sharedEvents: number;
+  lastInteractionTick: number;
+}
+
+export interface RzxState {
+  mode: RzxMode;
+  activeOperators: RzxOperator[];
+  tokens: Record<ResonantTokenId, ResonantTokenState>;
+  metaSyntax: MetaSyntaxNode[];
+  limbic: {
+    valence: number; // -1..1
+    arousal: number; // 0..1
+    threat: number; // 0..1
+    opportunity: number; // 0..1
+  };
+  prefrontal: {
+    focus: number; // 0..1
+    inhibition: number; // 0..1
+    horizon: number; // planning depth proxy 0..1
+    conflictLoad: number; // 0..1
+  };
+  leftChannel: {
+    semanticCoherence: number;
+    activeConcepts: string[];
+    vocabStyle: 'terse' | 'observant' | 'metaphorical' | 'pragmatic' | 'hesitant';
+  };
+  rightChannel: {
+    spatialClarity: number;
+    affordanceScore: number;
+    motorReadiness: number;
+  };
+  mirror: Record<string, MirrorEstimate>;
+  sharedIntent: SharedIntent;
+  lastFeedback: FeedbackRecord[];
+  lastUtterance: string;
+  lastUtteranceTick: number;
+  attentionLoad: number; // 0..1
+  voicePitch: number;
+  voiceRate: number;
+}
+
+export type SilhouetteVariant = 'scout' | 'courier' | 'advisor' | 'guard' | 'traveler';
+
+export interface Subject {
+  id: string;
+  name: string;
+  silhouette: SilhouetteVariant; // emergent appearance based on gear/habits
+  homeHubId: string;
+  pos: Vec2;
+  vel: Vec2;
+  heading: number;
+  speed: number;
+  targetHubId?: string;
+  targetPos?: Vec2;
+  // Physical organism state (causal, not decorative)
+  energy: number; // 0..1
+  hydration: number; // 0..1
+  fatigue: number; // 0..1
+  warmth: number; // 0..1
+  integrity: number; // 0..1
+  alive: boolean;
+  // Acquired practical experience (emergent from repeated actions, not RPG class)
+  experience: Record<string, number>;
+  // Physical possessions
+  pack: MaterialBundle;
+  carriedMessageIds: string[];
+  // Cognitive & historical state
+  rzx: RzxState;
+  memories: MemoryTrace[];
+  relations: Record<string, AsymmetricRelation>;
+  recentActions: string[];
+  gaitPhase: number;
+  dwellTimer: number;
+  lastConverseTick: number;
+  talkPulse: number; // 0..1 visual indicator when speaking
+  // Emergent role label computed purely from recent experience/behavior
+  observedTendency: string;
+  // Always 'full' for ordinary NPCs and non-military groups (retained strictly for save-load migration compatibility).
+  // Collective LOD is permitted EXCLUSIVELY on military ArmyEntity / CommandNode structures driven by discipline.
+  cognitionLod: 'full' | 'background' | 'abstract';
+  // Expedition linkage if participating in an active settlement expedition
+  expeditionId?: string;
+  migrations?: number;
+  arrivedTick?: number;
+  influence?: number; // emergent leadership earned strictly from real deeds (0..10+)
+  deeds?: string[]; // short personal milestone history
+  factionId?: string;
+  loyalty?: number; // 0..1 loyalty to current faction / founding domain
+  aggression?: number; // 0..1 emergent combat drive from RZX/hunger/wariness
+  kills?: number;
+  pilotingTransportId?: string; // active cart or barge currently driven by this subject
+  pendingMigrationHubId?: string; // destination hub while physically migrating (homeHubId flips ONLY on arrival)
+  pendingAidHubId?: string; // allied hub to deposit pack grain aid upon arrival
+  pendingBeaconId?: string; // hub or field beacon id being physically refueled with carried timber
+  pendingRoadId?: string; // road segment being physically repaired by this worker
+  activeConceptId?: string; // latest domain language concept articulated for current real action
+  // Governance, distributed decree knowledge, guard institution & autonomous action cards
+  isGuard?: boolean;
+  detainedUntilTick?: number;
+  escortedByGuardId?: string;
+  detainedAtHubId?: string;
+  disobedienceScore?: number; // accumulated non-compliance 0..1+ (never replaces RZX!)
+  decreeKnowledge?: Record<string, DecreeKnowledge>;
+  actionCardRepertoire?: string[]; // known NPC action card ids acquired via role/experience/memes
+  lastActionCardId?: string;
+  lastActionCardTick?: number;
+  lastActionCardCombo?: string;
+  actionCooldowns?: Record<string, number>;
+  // Multifaction layers: biology is strictly separated from culture and organization
+  species?: SpeciesId;
+  biology?: SubjectBiologyState;
+  culture?: IndividualCulturalProfile;
+  // RZX Frequency Lab: persistent deterministic scheduler, card timer & event queue
+  scheduler?: SubjectSchedulerState;
+  cardScheduler?: SubjectCardSchedulerState;
+  pendingEvents?: RzxCognitiveEvent[];
+  // Faction ecology, death identity preservation, undead forms & local knowledge
+  undeadForm?: UndeadForm;
+  reanimatedFromId?: string;
+  bodyId?: string;
+  deathInfo?: DeathRecord;
+  starvationTicks?: number;
+  knowledge?: ActorKnowledgeStore;
+}
+
+export interface SettlementHub {
+  id: string;
+  name: string;
+  kind: 'keep' | 'hamlet' | 'waystation' | 'timber-camp' | 'quarry' | 'rival-keep' | 'crossing' | 'outpost';
+  pos: Vec2;
+  radius: number;
+  stores: MaterialBundle;
+  productionRate: Partial<MaterialBundle>;
+  shelterLevel: number; // 0..1
+  beaconLit: boolean;
+  beaconFuel: number; // 0..1
+  constructionProgress: number; // 0..1
+  scaffoldingActive: boolean;
+  description: string;
+  isEmergent?: boolean;
+  foundedTick?: number;
+  beaconAlert?: number; // 0..1 active optical alert flare
+  beaconAlertTick?: number;
+  workshopLevel?: number; // 0..1 artisan tool-making capability
+  factionId?: string;
+  leaderId?: string; // elected living leader of this settlement
+  isFarRegion?: boolean; // settled in a distant frontier region (>210m from center)
+  // Multifaction settlement layers
+  foundingSpecies?: SpeciesId;
+  cultureProfile?: SettlementCulturalProfile;
+  orgProfile?: RZXOrganizationalProfile;
+  remainsPool?: UndeadRemainsPool;
+  hybridPractices?: HybridPractice[];
+  oathConsequences?: OathCulturalRecord[];
+  // Territorial ecology, lifecycle, degradation & ELVEN_CUSTODIAL_CONTROL
+  siteType?: SiteType;
+  lifecycleStatus?: SiteLifecycleStatus;
+  degradationLevel?: number; // 0 (intact) .. 1 (collapsed ruins)
+  originalFactionId?: string;
+  capturedTick?: number;
+  isFortification?: boolean;
+  canCaptureNormally?: boolean; // false for barrows — must be damaged/looted/destroyed
+  custodialControl?: ElvenCustodialControl;
+  corpseCount?: number;
+  graveCount?: number;
+  trophyMeat?: number;
+  campMobilityScore?: number;
+  lastMaintenanceTick?: number;
+}
+
+export type ExpeditionTier = 'short' | 'medium' | 'far';
+
+export type ExpeditionMissionType =
+  | 'colonization'
+  | 'recon'
+  | 'military'
+  | 'corpse_recovery'
+  | 'hunting'
+  | 'courier'
+  | 'patrol'
+  | 'diplomacy'
+  | 'supply'
+  | 'battlefield_challenge';
+
+export interface Expedition {
+  id: string;
+  name: string;
+  originHubId: string;
+  targetPos: Vec2;
+  memberIds: string[];
+  cargo: MaterialBundle;
+  status: 'traveling' | 'building' | 'completed' | 'founded' | 'abandoned' | 'returning' | 'failed';
+  progress: number; // 0..1 founding/task progress once arrived
+  createdTick: number;
+  foundedHubId?: string;
+  tier?: ExpeditionTier;
+  distance?: number;
+  missionType?: ExpeditionMissionType;
+  factionId?: string;
+  initiatorId?: string;
+  reason?: string;
+  routeKey?: string;
+  expectedOutcome?: string;
+  delayReason?: string;
+  targetHubId?: string;
+  targetCorpseClusterId?: string;
+  targetBattlefieldId?: string;
+  battleChallengeId?: string;
+  etaTicks?: number;
+  failureReason?: string;
+  isMerged?: boolean;
+  mergedTaskCount?: number;
+  intelConfidence?: number; // 0..1 knowledge confidence when launched
+  originActor?: 'player' | 'autonomous';
+}
+
+export interface SupplyCart {
+  id: string;
+  name: string;
+  fromHubId: string;
+  toHubId: string;
+  routeProgress: number; // 0..1 along road segment
+  direction: 1 | -1;
+  pos: Vec2;
+  heading: number;
+  speed: number;
+  cargo: MaterialBundle;
+  driverId?: string;
+  status: 'moving' | 'loading' | 'unloading' | 'stalled' | 'unmanned';
+  wheelPhase: number;
+  waitTimer: number;
+  ownerFactionId?: string;
+  lastRaidedTick?: number;
+}
+
+export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
+export type WeatherKind = 'clear-mist' | 'heavy-fog' | 'overcast' | 'amber-dusk' | 'rain' | 'snow';
+
+export interface HubRelation {
+  key: string; // sorted `${hubA}::${hubB}`
+  hubA: string;
+  hubB: string;
+  trust: number; // 0..1
+  friction: number; // 0..1
+  deliveries: number;
+  embargo: boolean;
+  lastUpdatedTick: number;
+}
+
+export interface RiverBarge {
+  id: string;
+  name: string;
+  x: number;
+  minX: number;
+  maxX: number;
+  direction: 1 | -1;
+  speed: number;
+  cargo: MaterialBundle;
+  fromHubId: string;
+  toHubId: string;
+  captainId?: string;
+  status?: 'moving' | 'loading' | 'unmanned';
+  ownerFactionId?: string;
+  lastRaidedTick?: number;
+}
+
+export interface RoadSegment {
+  id: string;
+  fromHubId: string;
+  toHubId: string;
+  waypoints: Vec2[];
+  blocked: boolean;
+  wear: number; // 0..1
+  isDynamic?: boolean;
+}
+
+export interface EmergentNorm {
+  id: string;
+  hubId: string;
+  label: string;
+  kind: 'hospitality' | 'hoarding' | 'vigilance' | 'mutual-aid' | 'barter';
+  strength: number; // 0..1
+  formedTick: number;
+  evidence: string;
+}
+
+export interface MarketFair {
+  id: string;
+  hubId: string;
+  label: string;
+  pos?: Vec2;
+  placeName?: string;
+  startedTick: number;
+  endsTick: number;
+  attendeeIds: string[];
+  tradesCompleted: number;
+}
+
+export interface FieldBeacon {
+  id: string;
+  name: string;
+  pos: Vec2;
+  originHubId: string;
+  builtById?: string;
+  lit: boolean;
+  fuel: number; // 0..1
+  alert: number; // 0..1 optical flare strength
+  createdTick: number;
+  alertTick?: number;
+  reason?: string;
+}
+
+export type FactionControl = 'player' | 'autonomous';
+export type DiplomaticStance = 'neutral' | 'alliance' | 'war' | 'vassal' | 'suzerain';
+
+export interface EmergentFaction {
+  id: string;
+  name: string;
+  control: FactionControl;
+  color: string;
+  leaderId?: string;
+  capitalHubId?: string;
+  hubIds: string[];
+  memberIds: string[];
+  aggression: number; // 0..1
+  cohesion: number; // 0..1
+  loyaltyToPlayer: number; // 0..1
+  grainHeld: number;
+  kills: number;
+  formedTick: number;
+  motto: string;
+  suzerainId?: string;
+  vassalIds?: string[];
+  diplomacy?: Record<string, DiplomaticStance>;
+  primarySpecies?: SpeciesId; // founding biological basis (NOT a hard cultural lock)
+  orgProfile?: RZXOrganizationalProfile;
+}
+
+export type CombatKind = 'interfaction' | 'intrafaction';
+
+export interface ActiveSkirmish {
+  id: string;
+  kind: CombatKind;
+  attackerId: string;
+  defenderId: string;
+  attackerFactionId: string;
+  defenderFactionId: string;
+  location: Vec2;
+  startedTick: number;
+  endsTick: number;
+  grainLooted: number;
+  casualties: string[];
+  summary: string;
+}
+
+export interface EmergentTreaty {
+  id: string;
+  hubA: string;
+  hubB: string;
+  kind: 'pact' | 'trade-charter' | 'rival-standoff';
+  label: string;
+  strength: number; // 0..1
+  formedTick: number;
+  evidence: string;
+}
+
+export type WorldEventKind = 'flood' | 'windfall' | 'bumper-harvest' | 'frost-snap' | 'caravan';
+
+export interface WorldEvent {
+  id: string;
+  kind: WorldEventKind;
+  label: string;
+  summary: string;
+  location: Vec2;
+  radius: number;
+  startedTick: number;
+  endsTick: number;
+  severity: number; // 0..1
+}
+
+export type MandateOutcome =
+  | 'drafted'
+  | 'in-transit'
+  | 'received'
+  | 'accepted'
+  | 'adapted'
+  | 'delegated'
+  | 'delayed'
+  | 'refused'
+  | 'expired'
+  | 'completed';
+
+export interface Mandate {
+  id: string;
+  createdTick: number;
+  issuer: 'player' | string;
+  targetSubjectId: string;
+  targetHubId?: string;
+  text: string;
+  intentKind: 'gather' | 'deliver' | 'scout' | 'build' | 'beacon' | 'report' | 'expedition';
+  channel: 'direct' | 'courier' | 'beacon-signal';
+  carrierId?: string;
+  status: MandateOutcome;
+  pos: Vec2;
+  interpretationNote: string;
+  updatedTick: number;
+  perceivedText?: string;
+  hopCount: number;
+}
+
+export interface EmergentCluster {
+  id: string;
+  label: string;
+  memberIds: string[];
+  center: Vec2;
+  cohesion: number; // 0..1
+  dominantActivity: string;
+  sharedConcepts: string[];
+  formedTick: number;
+  kind: 'circle' | 'work-group' | 'convoy' | 'council' | 'solitary-pair';
+}
+
+export interface CausalEvent {
+  id: string;
+  tick: number;
+  day: number;
+  timeLabel: string;
+  kind:
+    | 'perception'
+    | 'mandate'
+    | 'material'
+    | 'communication'
+    | 'rumor'
+    | 'feedback'
+    | 'cluster'
+    | 'environment'
+    | 'perturbation'
+    | 'conflict'
+    | 'signal'
+    | 'death';
+  actorIds: string[];
+  location: Vec2;
+  causeIds: string[];
+  objectiveSummary: string;
+  perceivedSummary: string;
+  mechanism: string;
+}
+
+export interface AblationConfig {
+  rzxEnabled: boolean;
+  memoryEnabled: boolean;
+  infoLocalityEnabled: boolean;
+  feedbackEnabled: boolean;
+  grainScarcity: boolean;
+  eastRoadBlocked: boolean;
+  mistDensity: number; // 0.2..1.6
+  timeSpeed: number; // 0 = paused, 1..8
+  manualHour: number | null; // null = auto cycle
+  manualWeather?: WeatherKind | null; // null/undefined = dynamic seasonal weather
+  // Decree system ablation flags (all default true)
+  decreeSystemEnabled?: boolean;
+  decreeRzxEnabled?: boolean;
+  decreeHistoryFeedbackEnabled?: boolean;
+  decreeDistortionEnabled?: boolean;
+  advisorRzxEnabled?: boolean;
+  // Multifaction cultural & organizational ablation flags (all default true)
+  culturalSpreadEnabled?: boolean;
+  hybridizationEnabled?: boolean;
+  orgTransformEnabled?: boolean;
+  oathCultureEnabled?: boolean;
+  culturalResistanceEnabled?: boolean;
+  npcCardAcquisitionEnabled?: boolean;
+  culturalMemoryEnabled?: boolean;
+  // Global economic geography & ecology ablation flags (all default true)
+  resourceGeographyEnabled?: boolean;
+  localResourceKnowledgeEnabled?: boolean;
+  // Physical Resource Economy Rebuild (new conserved loop ON by default, legacy faucet OFF by default)
+  physicalEconomyEnabled?: boolean;
+  legacyResourceEconomyEnabled?: boolean;
+  // Autonomous Settlement Economy & Equipment Rebuild (real items ON, legacy tool combat bonus OFF)
+  settlementEconomyEnabled?: boolean;
+  legacyWeaponBonusesEnabled?: boolean;
+  // Survival Autonomy, Field Rest & Expedition Logistics
+  survivalAutonomyEnabled?: boolean;
+  // World Autonomy Rework (undead infection, building decay, patrols, emergent combat, no auto-building)
+  worldAutonomyEnabled?: boolean;
+  autoBuildingEnabled?: boolean;
+  politicsAndArmiesEnabled?: boolean;
+  relationalCommunicationEnabled?: boolean;
+  eraIntegrationEnabled?: boolean;
+}
+
+export interface PlayerState {
+  pos: Vec2;
+  y: number;
+  yaw: number;
+  pitch: number;
+  cameraPreset: 'tower' | 'courtyard' | 'valley' | 'beacon' | 'crossing' | 'bastion' | 'free';
+}
+
+export interface PendingEnvoy {
+  id: string;
+  envoyId: string;
+  fromHubId: string;
+  toHubId: string;
+  cargo: MaterialBundle;
+  startedTick: number;
+  status: 'traveling' | 'delivered' | 'lost';
+}
+
+export interface PendingRoadRepair {
+  id: string;
+  workerId: string;
+  hubId: string;
+  roadId: string;
+  targetPos: Vec2;
+  timberCarried: number;
+  startedTick: number;
+  status: 'traveling' | 'repaired' | 'aborted';
+}
+
+export interface AutonomousActionStats {
+  expeditions: number;
+  beacons: number;
+  fairs: number;
+  repairs: number;
+  mediations: number;
+  roads?: number;
+  fieldBeacons?: number;
+  settlers?: number;
+  crafts?: number;
+  beaconTends?: number;
+  aidRuns?: number;
+}
+
+export interface WorldMetrics {
+  aliveCount: number;
+  deathsCount: number;
+  totalGrain: number;
+  totalTimber: number;
+  totalStone: number;
+  avgEnergy: number;
+  avgTrust: number;
+  cognitiveDivergence: number; // variance of token activation across subjects
+  rumorMutationRate: number; // fraction of transmitted memories that drifted
+  mandateCompliance: number; // accepted+completed / resolved
+  clusterCount: number;
+  messagesInTransit: number;
+  fullLodCount: number;
+  bgLodCount: number;
+  outpostCount: number;
+  activeExpeditions: number;
+  politicalTension: number; // 0..1 emergent wariness/friction across settlements
+  embargoCount: number;
+  tradeDeliveries: number;
+  totalTools: number;
+  normCount: number;
+  activeBeaconAlerts: number;
+  dynamicRoadCount: number;
+  activeFairsCount: number;
+  migrationsCount: number;
+  avgRoadWear: number;
+  autoActionsTotal: number;
+  treatyCount: number;
+  activeEventsCount: number;
+  topInfluence: number;
+  fieldBeaconCount: number;
+  factionCount: number;
+  autonomousFactionCount: number;
+  activeSkirmishCount: number;
+  combatCasualties: number;
+  foodRaidsCount: number;
+  schismsCount: number;
+  unmannedTransportsCount: number;
+  cargoRaidsCount: number;
+  allianceCount: number;
+  warCount: number;
+  vassalStatesCount: number;
+  activeEnvoysCount: number;
+  activeRepairsCount: number;
+  toolsCraftedCount: number;
+  beaconsTendedCount: number;
+  farRegionHubsCount: number;
+  expeditionsByTier: { short: number; medium: number; far: number };
+  // Governance & card system metrics
+  activeDecreesCount: number;
+  decreeCouriersInTransit: number;
+  decreeObligationsActive: number;
+  decreeViolationsCount: number;
+  derivedDecreesCount: number;
+  contestedKnowledgeCount: number;
+  revocationsIssuedCount: number;
+  arrestsCount: number;
+  activeDetaineesCount: number;
+  npcActionCardsExecuted: number;
+  guardsCount: number;
+  playerDecreesIssued: number;
+  npcDecreesIssued: number;
+}
+
+export type DecreeCategory =
+  | 'agriculture'
+  | 'food'
+  | 'labor'
+  | 'construction'
+  | 'trade'
+  | 'household'
+  | 'guard'
+  | 'taxation'
+  | 'roads'
+  | 'diplomacy'
+  | 'military'
+  | 'social';
+
+export type DecreeTargetScope =
+  | 'realm'
+  | 'castle'
+  | 'own-hub'
+  | 'foreign-hub'
+  | 'military'
+  | 'vassals';
+
+export type DecreeMessageKind = 'directive' | 'request' | 'proclamation';
+
+export type DecreeLifecycleStatus =
+  | 'draft'
+  | 'issued'
+  | 'in_transit'
+  | 'locally_known'
+  | 'partially_enforced'
+  | 'actively_enforced'
+  | 'contested'
+  | 'revocation_issued'
+  | 'revocation_in_transit'
+  | 'partially_revoked'
+  | 'revoked'
+  | 'superseded'
+  | 'expired';
+
+export type DecreeDeviationClass =
+  | 'direct'
+  | 'selective'
+  | 'formal'
+  | 'reinterpret'
+  | 'resist'
+  | 'conflict'
+  | 'self-interest'
+  | 'unintentional'
+  | 'collective';
+
+export interface RZXCardProfile {
+  tokenAffinity: Record<ResonantTokenId, number>;
+  modeAffinity: Record<RzxMode, number>;
+  operatorAffinity: Record<RzxOperator, number>;
+  absurdity: number; // 0..1
+  rarity: number; // 0..1 (higher = rarer)
+  ambiguity: number; // 0..1
+  enforcementComplexity: number; // 0..1
+  institutionalLoad: number; // 0..1
+  socialDisruption: number; // 0..1
+  reversibility: number; // 0..1
+}
+
+export interface DecreeEffectParams {
+  grainRateDelta?: number; // multiplier delta e.g. -0.18
+  timberRateDelta?: number;
+  stoneRateDelta?: number;
+  laborDrag?: number; // 0..0.5
+  roadLoadDelta?: number; // extra wear per tick
+  tradeFrictionDelta?: number;
+  courierSpeedMult?: number; // e.g. 0.72
+  guardStrictnessDelta?: number;
+  taxGrainPerTick?: number;
+  rumorRateDelta?: number;
+  trustDriftDelta?: number;
+  bansRainShelter?: boolean;
+  requiresWitness?: boolean;
+  freezesHarvest?: boolean;
+  restrictsFoodAccess?: boolean;
+  militaryMobilize?: boolean;
+  declaresHostility?: boolean;
+  seeksAlliance?: boolean;
+}
+
+export interface DecreeCardDefinition {
+  id: string;
+  code: number; // 1..120
+  title: string;
+  category: DecreeCategory;
+  description: string;
+  formalText: string;
+  messageKind: DecreeMessageKind;
+  durationKind: 'one-off' | 'temporary' | 'permanent' | 'conditional';
+  rzxProfile: RZXCardProfile;
+  targetTypes: DecreeTargetScope[];
+  prerequisites: string[];
+  immediateEffects: string[];
+  newObligations: string[];
+  enforcementConsequences: string[];
+  evasionConsequences: string[];
+  affectedSystems: string[];
+  implementationContract: string;
+  reversalConditions: string[];
+  historicalFeedbackTags: string[];
+  effectParams: DecreeEffectParams;
+  emblem: string; // semantic SVG motif id
+  // Optional multifaction organizational metadata (never a hard biological lock!)
+  orgTradition?: SpeciesId;
+  orgReq?: Partial<RZXOrganizationalProfile>;
+  speciesBonus?: SpeciesId;
+  hybridTags?: string[];
+  // Species Hostility & Dominance Booster leader card metadata
+  leaderCode?: string; // e.g. 'HL-01', 'OL-01', 'UL-01', 'EL-01'
+  factionProfile?: SpeciesId;
+  speciesHostilityTags?: string[];
+  animationProfile?: NpcCardAnimationProfile;
+}
+
+export interface DecreeCompatibility {
+  cardId: string;
+  rulerResonance: number;
+  targetResonance: number;
+  contextResonance: number;
+  historicalResonance: number;
+  capabilityFit: number;
+  contradictionPressure: number;
+  noveltyPressure: number;
+  effectiveRarity: number;
+  finalScore: number;
+  topTokenMatches: ResonantTokenId[];
+  reasons: string[];
+}
+
+export interface DecreeKnowledge {
+  decreeId: string;
+  rememberedNumber: number;
+  rememberedTitle: string;
+  rememberedContent: string;
+  believedStatus: 'active' | 'revoked' | 'contested' | 'unknown';
+  sourceId: string;
+  sourceType: 'document' | 'courier' | 'witness' | 'rumor' | 'observation';
+  confidence: number; // 0..1
+  comprehension: number; // 0..1
+  receivedTick: number;
+  lastReinforcedTick: number;
+  memoryIntegrity: number; // 0..1
+  distortionHistory: string[];
+  relatedRevocationId?: string;
+}
+
+export interface DecreeRecord {
+  id: string;
+  number: number; // visible sequential edict number
+  cardId: string;
+  title: string;
+  category: DecreeCategory;
+  messageKind: DecreeMessageKind;
+  durationKind: 'one-off' | 'temporary' | 'permanent' | 'conditional';
+  formalText: string;
+  issuerId: string; // 'player' or subjectId
+  issuerFactionId: string;
+  targetScope: DecreeTargetScope;
+  targetHubId?: string;
+  parentDecreeId?: string; // non-null if derived local law / legislative contagion
+  rootDecreeId: string; // tracks ultimate origin
+  status: DecreeLifecycleStatus;
+  createdTick: number;
+  expiresTick?: number;
+  revocationId?: string;
+  effectParams: DecreeEffectParams;
+  distortionNote?: string;
+  distortionSeverity: number; // 0..1
+  enforcedHubIds: string[];
+  revokedHubIds: string[];
+  obligationsCount: number;
+  violationsCount: number;
+  evasionsCount: number;
+  enforcementsCount: number;
+  derivedDecreeIds: string[];
+  revisionOfId?: string;
+  revisionKind?: 'amend' | 'clarify' | 'suspend' | 'reaffirm';
+  compatibilitySnapshot?: DecreeCompatibility;
+}
+
+export interface DecreeRevocationRecord {
+  id: string;
+  targetDecreeId: string;
+  claimedNumber: number;
+  issuerId: string;
+  reason: string;
+  createdTick: number;
+  targetScope: DecreeTargetScope;
+  targetHubId?: string;
+  urgency: number; // 0..1 (higher = faster courier)
+  misidentified?: boolean;
+}
+
+export interface DecreeTransmission {
+  id: string;
+  kind: 'directive' | 'revocation' | 'clarification' | 'reply' | 'rumor';
+  decreeId: string;
+  revocationId?: string;
+  claimedNumber: number;
+  title: string;
+  payloadText: string;
+  issuerId: string;
+  courierId?: string;
+  fromHubId: string;
+  toHubId: string;
+  pos: Vec2;
+  speed: number; // m/s scaled by road wear, weather, urgency
+  progress: number; // 0..1
+  startedTick: number;
+  etaTicks: number;
+  status: 'in_transit' | 'delivered' | 'delayed' | 'intercepted' | 'lost' | 'oral_fallback';
+  isOralFallback?: boolean;
+  claimedNumberConfusion?: boolean;
+  distortionLevel: number; // 0..1 accumulated in transit
+}
+
+export interface DecreeObligation {
+  id: string;
+  decreeId: string;
+  subjectId: string;
+  hubId: string;
+  label: string;
+  createdTick: number;
+  dueTick: number;
+  status:
+    | 'pending'
+    | 'fulfilled'
+    | 'partial'
+    | 'evaded'
+    | 'violated'
+    | 'refused'
+    | 'impossible'
+    | 'revoked';
+  deviationClass: DecreeDeviationClass;
+  reactionLabel: string;
+  reason: string;
+}
+
+export interface GuardArrestRecord {
+  id: string;
+  guardId: string;
+  suspectId: string;
+  hubId: string;
+  decreeId?: string;
+  reason: string;
+  startedTick: number;
+  resolvedTick?: number;
+  bribePaid?: number;
+  status: 'warning' | 'escorting' | 'detained' | 'escaped' | 'released' | 'bribed';
+}
+
+export type NpcActionCategory =
+  | 'craft'
+  | 'leisure'
+  | 'absurd'
+  | 'sabotage'
+  | 'social'
+  | 'competition'
+  | 'risk'
+  | 'memes'
+  | 'initiatives';
+
+export type NpcActionWorldEffect =
+  | 'craft-boost'
+  | 'work-help'
+  | 'rest-recover'
+  | 'social-gather'
+  | 'absurd-stunt'
+  | 'absurd-procession'
+  | 'cart-prank'
+  | 'tool-hide'
+  | 'noise-disrupt'
+  | 'road-obstacle'
+  | 'rumor-spread'
+  | 'faction-organize'
+  | 'rival-poach'
+  | 'risk-injury'
+  | 'illegal-trade'
+  | 'meme-tradition'
+  | 'personal-project'
+  | 'challenge-leader'
+  | 'corpse-action'
+  | 'necromancy-ritual'
+  | 'expedition-mission'
+  | 'territorial-action'
+  | 'battlefield-challenge'
+  | 'war-operation'
+  | 'custodial-action'
+  | 'hunting-prey'
+  | 'cannibalism-action'
+  | 'camp-lifecycle'
+  | 'prisoner-action'
+  | 'caravan-action'
+  | 'office-action'
+  | 'workshop-action'
+  | 'fund-action'
+  | 'stash-action'
+  | 'trophy-action'
+  | 'bone-vault-action'
+  | 'watchtower-action'
+  | 'project-action'
+  | 'herd-action'
+  | 'rumor-action'
+  | 'obligation-action'
+  | 'challenge-action'
+  | 'raid-action'
+  | 'species-hostility'
+  | 'undead-control'
+  | 'physical-resource'
+  | 'settlement-economy'
+  | 'survival-autonomy'
+  | 'world-autonomy';
+
+export interface NpcActionCardDefinition {
+  id: string;
+  code: number; // 1..248+
+  name: string;
+  category: NpcActionCategory;
+  description: string;
+  actionIntent: string;
+  rzxProfile: RZXCardProfile;
+  energyCost: number;
+  grainCost: number;
+  risk: number; // 0..1
+  disruption: number; // 0..1
+  worldEffect: NpcActionWorldEffect;
+  directEffects: string[];
+  secondaryEffects: string[];
+  memeTag: string;
+  combinableTags: string[];
+  cooldownTicks: number;
+  requiresCart?: boolean;
+  requiresPartner?: boolean;
+  requiresGuardAttention?: boolean;
+  // Optional multifaction biological / cultural metadata
+  speciesReq?: SpeciesId; // biological prerequisite (strictly for physical biology cards)
+  cultureSource?: SpeciesId; // cultural origin (transmissible across ALL species!)
+  transmissible?: boolean;
+  hybridTags?: string[];
+  undeadAction?: 'restore' | 'convert' | 'maintain';
+  // Faction ecology, corpse, expedition & warfare metadata
+  factionProfile?: SpeciesId;
+  requiresCorpse?: boolean;
+  requiresBattlefield?: boolean;
+  requiresCemetery?: boolean;
+  requiresFort?: boolean;
+  requiresCustodial?: boolean;
+  requiresHostileHub?: boolean;
+  missionType?: ExpeditionMissionType;
+  corpseAction?: CorpseActionKind;
+  undeadFormTarget?: UndeadForm;
+  warAction?: string;
+  custodialAction?: ElvenEscalationStage | 'appoint_curator' | 'establish_custody';
+  // Unified §3.1 Booster Card Schema fields (populated for all 350 cards)
+  boosterCode?: string; // e.g. 'H-01', 'O-13', 'U-14', 'E-07'
+  boosterActionKey?: string;
+  scope?: CardActionScope;
+  authorityReq?: CardAuthorityLevel;
+  knowledgeReq?: string[];
+  skillReq?: string[];
+  targetReq?: string[];
+  resourceReq?: Partial<MaterialBundle>;
+  durationType?: 'instant' | 'timed' | 'ongoing' | 'staged';
+  durationTicks?: number;
+  physicalProcesses?: string[];
+  possibleDeviations?: string[];
+  failureConditions?: string[];
+  feedbackEffects?: string[];
+  relatedEntities?: RealWorldEntityKind[];
+  causalDependencies?: string[];
+  // Species Hostility & Dominance Booster metadata
+  hostilityCode?: string; // e.g. 'HN-01', 'HO-01', 'HE-01', 'OO-01', 'ON-01', 'EN-01', 'UN-01', 'DC-01'
+  targetSpecies?: SpeciesId | 'living' | 'any';
+  isControlCard?: boolean;
+  animationProfile?: NpcCardAnimationProfile;
+}
+
+export interface NpcActionEvent {
+  id: string;
+  cardId: string;
+  comboCardId?: string;
+  actorId: string;
+  targetId?: string;
+  hubId: string;
+  tick: number;
+  label: string;
+  outcome: 'completed' | 'partial' | 'blocked' | 'guard-intervened' | 'backfired';
+  summary: string;
+}
+
+export interface GovernanceState {
+  playerRzx: RzxState;
+  playerDecreeHistory: Array<{ cardId: string; tick: number; targetScope: DecreeTargetScope; outcome: string }>;
+  playerRejectedCardIds: Record<string, number>;
+  decrees: DecreeRecord[];
+  revocations: DecreeRevocationRecord[];
+  transmissions: DecreeTransmission[];
+  obligations: DecreeObligation[];
+  arrests: GuardArrestRecord[];
+  npcActionLog: NpcActionEvent[];
+  nextDecreeNumber: number;
+  totalViolations: number;
+  totalArrests: number;
+  totalNpcActions: number;
+  playerDecreesIssued: number;
+  npcDecreesIssued: number;
+  lastNpcDecreeTick: number;
+  lastGuardTick: number;
+  lastActionCardTick: number;
+  lastHandCardIds: string[];
+  rerollCooldownTick?: number;
+  totalBribes?: number;
+  couriersLostCount?: number;
+  learnedActionCardsCount?: number;
+  comboActionCount?: number;
+  cascadeRevocationsCount?: number;
+  informalChallengesCount?: number;
+  lastRumorPropTick?: number;
+  lastInfluenceCheckTick?: number;
+  cachedHand?: {
+    scope: DecreeTargetScope;
+    targetHubId?: string;
+    tick: number;
+    items: DecreeCompatibility[];
+  };
+}
+
+export interface WorldState {
+  seed: number;
+  tick: number;
+  elapsedSeconds: number;
+  day: number;
+  hourOfDay: number; // 0..24
+  season: Season;
+  weather: WeatherKind;
+  hubs: SettlementHub[];
+  hubRelations: Record<string, HubRelation>;
+  roads: RoadSegment[];
+  subjects: Subject[];
+  carts: SupplyCart[];
+  barges: RiverBarge[];
+  mandates: Mandate[];
+  expeditions: Expedition[];
+  clusters: EmergentCluster[];
+  norms: EmergentNorm[];
+  treaties: EmergentTreaty[];
+  factions: EmergentFaction[];
+  skirmishes: ActiveSkirmish[];
+  worldEvents: WorldEvent[];
+  activeFairs: MarketFair[];
+  fieldBeacons: FieldBeacon[];
+  envoys: PendingEnvoy[];
+  pendingRepairs: PendingRoadRepair[];
+  riverFloodLevel: number; // 0..0.75 dynamic physical river surge
+  combatCasualties: number;
+  foodRaidsCount: number;
+  schismsCount: number;
+  cargoRaidsCount: number;
+  toolsCraftedCount: number;
+  beaconsTendedCount: number;
+  causalLog: CausalEvent[];
+  ablation: AblationConfig;
+  player: PlayerState;
+  nextId: number;
+  baselineMetrics: WorldMetrics | null;
+  autoStats: AutonomousActionStats;
+  governance: GovernanceState;
+  advisor?: AdvisorState;
+  genConfig?: WorldGenConfig;
+  playerSpecies?: SpeciesId;
+  globalHybridPractices?: HybridPractice[];
+  culturalHistory?: CulturalExchangeEvent[];
+  saveVersion?: number;
+  freqLab?: RzxFrequencyLabState;
+  worldAutonomy?: Record<string, unknown>;
+  politicsAndArmies?: Record<string, unknown>;
+  relationalComm?: Record<string, unknown>;
+  eraState?: Record<string, unknown>;
+  supercalibrationParams?: Record<string, unknown>;
+  // Faction ecology, corpse lifecycle, cemeteries, battlefields, challenges & 5-level local knowledge
+  corpses?: CorpseEntity[];
+  cemeteries?: CemeterySite[];
+  battlefields?: BattlefieldSite[];
+  corpseClusters?: CorpseCluster[];
+  necromanticInterests?: NecromanticInterest[];
+  corpseMissions?: CorpseRecoveryMission[];
+  battleChallenges?: BattleChallenge[];
+  knowledgeByActor?: Record<string, ActorKnowledgeStore>;
+  playerKnowledge?: ActorKnowledgeStore;
+  expeditionBudgets?: ExpeditionBudgetState;
+  suppressedDuplicateMissions?: number;
+  mergedTasksCount?: number;
+  reusedRoutesCount?: number;
+  // Booster Pack 13 real persistent world entities
+  prisoners?: PrisonerRecord[];
+  caravans?: CaravanEntity[];
+  publicOffices?: PublicOffice[];
+  workshops?: WorkshopEntity[];
+  funds?: DonationFund[];
+  stashes?: HiddenStash[];
+  trophies?: TrophyStructure[];
+  boneVaults?: BoneVault[];
+  watchtowers?: WatchtowerNode[];
+  longProjects?: LongTermProject[];
+  preyHerds?: PreyHerd[];
+  rumors?: RumorRecord[];
+  obligations?: FormalDebt[];
+  knownRoutes?: Record<string, { routeKey: string; fromHubId: string; toKey: string; distance: number; uses: number; lastUsedTick: number }>;
+  cardAuditLog?: CardSelectionAuditRecord[];
+  cardStats?: CardSelectionStats;
+  cannibalismEventsCount?: number;
+  graveyardBurialsCount?: number;
+  cremationsCount?: number;
+  reanimationsCount?: number;
+  destroyedSettlementsCount?: number;
+  barrowsBuiltCount?: number;
+  orcCampsBuiltCount?: number;
+  // Species Hostility & Dominance Booster persistent world entities
+  necromanticObjects?: NecromanticObject[];
+  segregatedZones?: SegregatedZone[];
+  schismGroups?: LocalSchismGroup[];
+  undeadControlBonds?: UndeadControlBond[];
+  activeNpcAnimations?: NpcCardAnimationState[];
+  speciesMemory?: Record<string, Partial<Record<SpeciesId, SpeciesMemoryStats>>>;
+  speciesConflictEventsCount?: number;
+  controlAttemptsCount?: number;
+  controlInterceptsCount?: number;
+  // Global Economic Geography, Biomes, Deposits, Agricultural Fields & Trade Flows
+  worldEcology?: WorldEcologyState;
+  // Physical Resource Economy Rebuild (active session map half & conserved entities)
+  activeMapHalf?: number;
+  physicalEconomy?: PhysicalEconomyState;
+  // Autonomous Settlement Economy, Construction, Inventory, Crafting & Equipment
+  settlementEconomy?: Record<string, unknown>;
+  // Survival Autonomy, Water Sources, Expedition Camps & Death Diagnostics
+  survivalState?: Record<string, unknown>;
+}
+
+export type AdvisorEventCategory =
+  | 'political'
+  | 'economic'
+  | 'military'
+  | 'social'
+  | 'personal'
+  | 'unexpected';
+
+export type AdvisorEventStatus =
+  | 'queued'
+  | 'active'
+  | 'acted'
+  | 'deferred'
+  | 'dismissed'
+  | 'failed'
+  | 'unavailable'
+  | 'auto_resolved'
+  | 'stale';
+
+export type AdvisorFrequency = 'standard' | 'reduced' | 'critical';
+export type AdvisorTimeMode = 'pause' | 'slow' | 'unchanged';
+
+export interface AdvisorSettings {
+  frequency: AdvisorFrequency;
+  timeMode: AdvisorTimeMode;
+  showResonanceExplanation: boolean;
+  autoCloseStale: boolean;
+  enableJournal: boolean;
+  selectionMode?: 'manual' | 'rzx_auto';
+}
+
+export interface AdvisorEpistemicFact {
+  text: string;
+  source: 'direct' | 'courier' | 'rumor' | 'memory' | 'unknown';
+  reliability: number; // 0..1
+  stale?: boolean;
+}
+
+export interface AdvisorEvent {
+  id: string;
+  signature: string; // dedup key for cooldown/episode merging
+  category: AdvisorEventCategory;
+  title: string;
+  narration: string;
+  detectedTick: number;
+  updatedTick: number;
+  significance: number; // 0..1
+  urgency: number; // 0..1
+  threatLevel: number; // 0..1
+  affectedHubIds: string[];
+  affectedSubjectIds: string[];
+  relatedEventIds: string[];
+  facts: AdvisorEpistemicFact[];
+  uncertainties: string[];
+  status: AdvisorEventStatus;
+  version: number; // incremented when situation materially changes
+  changedWhileOpen?: boolean;
+  staleNote?: string;
+  cooldownUntilTick?: number;
+  episodeCount: number;
+  outcomeNote?: string;
+  lastOffer?: AdvisorOffer;
+}
+
+export interface RulerCognitiveSnapshot {
+  tick: number;
+  rulerId: string;
+  mode: RzxMode;
+  activeOperators: RzxOperator[];
+  tokenActivations: Record<ResonantTokenId, number>;
+  tokenBiases: Record<ResonantTokenId, number>;
+  limbic: {
+    valence: number;
+    arousal: number;
+    threat: number;
+    opportunity: number;
+  };
+  prefrontal: {
+    focus: number;
+    inhibition: number;
+    horizon: number;
+    conflictLoad: number;
+  };
+  leftChannel: {
+    semanticCoherence: number;
+    activeConcepts: string[];
+    vocabStyle: RzxState['leftChannel']['vocabStyle'];
+  };
+  rightChannel: {
+    spatialClarity: number;
+    affordanceScore: number;
+    motorReadiness: number;
+  };
+  dialecticTension: number; // 0..1 derived from opposing token/limbic pairs
+  activeMemes: string[];
+  avgMirrorTrust: number; // 0..1
+  avgMirrorWariness: number; // 0..1
+  leftMemoryCount: number;
+  rightMemoryCount: number;
+  integratedMemoryCount: number;
+  recentFeedbackValence: number; // -1..1
+  recentCategories: Record<string, number>;
+  contradictionLoad: number; // 0..1
+  needsSummary: {
+    controlNeed: number;
+    recognitionNeed: number;
+    securityNeed: number;
+    noveltyNeed: number;
+    materialNeed: number;
+    symbolicNeed: number;
+  };
+}
+
+export interface AdvisorCardScore {
+  cardId: string;
+  title: string;
+  category: DecreeCategory;
+  resonanceScore: number; // 0..1 final ranking score
+  rzxComponent: number; // 0..1 pure RZX resonance
+  contextModifier: number; // small secondary modifier (0..0.08 when RZX on)
+  noveltyAdjust: number; // recency/repetition adjustment
+  thematicRelevance: number; // 0..1 diagnostic only (primary only when advisorRzxEnabled=false)
+  availabilityConfidence: number; // 0..1
+  available: boolean;
+  targetScope: DecreeTargetScope;
+  targetHubId?: string;
+  constraints: string[];
+  knownCosts: string[];
+  knownConsequences: string[];
+  matchedParams: string[];
+  conflictingParams: string[];
+  exclusionReason?: string;
+  selectionReason: string;
+}
+
+export interface AdvisorOffer {
+  id: string;
+  eventId: string;
+  eventVersion: number;
+  createdTick: number;
+  snapshot: RulerCognitiveSnapshot;
+  modeUsed: 'rzx' | 'thematic_ablation';
+  cards: AdvisorCardScore[]; // up to 3 selected cards
+  consideredCount: number;
+  topConsidered: AdvisorCardScore[]; // top 12 for diagnostics
+  excludedSamples: Array<{ cardId: string; title: string; reason: string }>;
+  rationaleSummary: string;
+}
+
+export interface AdvisorHistoryEntry {
+  id: string;
+  eventId: string;
+  eventTitle: string;
+  category: AdvisorEventCategory;
+  tick: number;
+  status: AdvisorEventStatus;
+  offeredCardIds: string[];
+  chosenCardId?: string;
+  chosenTitle?: string;
+  decreeId?: string;
+  outcomeNote: string;
+  modeUsed: 'rzx' | 'thematic_ablation';
+  resonanceScore?: number;
+}
+
+export interface AdvisorState {
+  queue: AdvisorEvent[];
+  activeEventId: string | null;
+  history: AdvisorHistoryEntry[];
+  settings: AdvisorSettings;
+  lastScanTick: number;
+  lastOfferedTickByCard: Record<string, number>;
+  recentOfferCountsByCard: Record<string, number>;
+  eventCooldowns: Record<string, number>;
+  totalEventsDetected: number;
+  totalOffersPresented: number;
+  totalChoicesMade: number;
+  totalDeferrals: number;
+  totalDismissals: number;
+  lastKnownGrainTotal: number;
+  lastKnownCasualties: number;
+  lastKnownSchisms: number;
+  lastKnownArrests: number;
+  lastKnownContested: number;
+  lastKnownNpcActions: number;
+  lastKnownInformalChallenges: number;
+  lastKnownRulerConflict: number;
+  lastAutoDecision?: {
+    eventId: string;
+    cardId: string;
+    cardTitle: string;
+    tick: number;
+    rzxMode: RzxMode;
+    resonanceScore: number;
+    reason: string;
+    unavailable?: boolean;
+  };
+  autoChoiceHistory?: Array<{
+    eventId: string;
+    cardId: string;
+    cardTitle: string;
+    tick: number;
+    rzxMode: RzxMode;
+    resonanceScore: number;
+    reason: string;
+  }>;
+}
+
+// ============================================================================
+// RZX MULTIFACTION SYSTEM — Biology / Culture / Organization (3 Strict Layers)
+// ============================================================================
+
+export type SpeciesId = 'human' | 'undead' | 'orc' | 'elf';
+
+export type OpponentDistributionMode =
+  | 'pure_random'
+  | 'random_repeats'
+  | 'max_diversity'
+  | 'mixed';
+
+export type MapSizePreset = 'tiny' | 'small' | 'medium' | 'large' | 'custom';
+
+export type ResourceRichnessPreset = 'scarce' | 'low' | 'standard' | 'rich' | 'very_rich' | 'custom';
+
+export type BiomeDiversityPreset = 'low' | 'standard' | 'high' | 'very_high' | 'custom';
+
+export type ResourceDistributionMode = 'uniform' | 'specialized' | 'heterogeneous' | 'procedural';
+
+export interface WorldGenConfig {
+  playerSpecies: SpeciesId | 'random';
+  opponentCount: number; // 0..8
+  distributionMode: OpponentDistributionMode;
+  seed?: number;
+  // Physical world sizing & ecological generation parameters
+  mapSizePreset?: MapSizePreset;
+  customMapHalf?: number; // 600..7600
+  resourceRichness?: ResourceRichnessPreset;
+  customResourceRichness?: number; // 0.3..2.5
+  biomeDiversity?: BiomeDiversityPreset;
+  customBiomeDiversity?: number; // 0.25..2.0
+  resourceDistribution?: ResourceDistributionMode;
+  noCentralStart?: boolean;
+}
+
+export interface SpeciesBiologyProfile {
+  id: SpeciesId;
+  nameRu: string;
+  taglineRu: string;
+  descriptionRu: string;
+  traitsRu: string[];
+  limitsRu: string[];
+  maxHp: number;
+  damage: number;
+  damageResistance: number; // 0..0.6
+  speedMult: number; // relative to human 1.0
+  foodRateMult: number; // relative to human 1.0 (0 for undead normal hunger)
+  usesRegularHunger: boolean;
+  maintenanceCostPerTick: number; // undead body/existence maintenance
+  maturityYears: number;
+  lifespanYears: number; // 0 = no natural aging
+  canAge: boolean;
+  reproCooldownYears: number; // 0 = no natural reproduction
+  canReproduceNaturally: boolean;
+  canRestoreFallen: boolean;
+  canConvertCorpse: boolean;
+  carryCapacityMult: number;
+  recoveryRateMult: number;
+  tintHex: string;
+  accentHex: string;
+}
+
+export interface SubjectBiologyState {
+  species: SpeciesId;
+  ageYears: number;
+  lifespanYears: number;
+  hp: number;
+  maxHp: number;
+  maintenance: number; // 0..1 for undead integrity/existence maintenance (1.0 for living)
+  lastReproYear: number;
+  offspringCount: number;
+  isRestored?: boolean; // true if restored from previously fallen undead (not new pop)
+  convertedFromSpecies?: SpeciesId; // if originally a living creature converted to undead
+  restorationCount?: number;
+}
+
+export type CulturalLearningStage =
+  | 'noticed'
+  | 'understood'
+  | 'acquired'
+  | 'practiced'
+  | 'mastered'
+  | 'forgotten';
+
+export interface MemeExposureRecord {
+  memeId: string;
+  sourceSpecies: SpeciesId;
+  label: string;
+  stage: CulturalLearningStage;
+  familiarity: number; // 0..1
+  adoption: number; // 0..1
+  distortion: number; // 0..1
+  exposures: number;
+  lastTick: number;
+  originHubId?: string;
+}
+
+export interface IndividualCulturalProfile {
+  weights: Record<SpeciesId, number>; // normalized cultural influence blend (sums to ~1)
+  resistance: number; // 0..1 resistance to foreign cultural drift
+  openness: number; // 0..1 willingness to borrow practices
+  memes: Record<string, MemeExposureRecord>;
+  acquiredCulturalCards: string[];
+  distortionTendency: number; // 0..1
+  lastDriftTick: number;
+}
+
+export interface SettlementCulturalProfile {
+  weights: Record<SpeciesId, number>; // aggregated from living residents
+  diversityIndex: number; // Shannon/Simpson 0..1 diversity among individuals
+  activeMemes: Array<{ memeId: string; label: string; sourceSpecies: SpeciesId; adoptionAvg: number; carriers: number }>;
+  resistanceAvg: number;
+  lastUpdatedTick: number;
+}
+
+export interface RZXOrganizationalProfile {
+  cohesion: number; // 0..1 collective solidarity & mutual coordination
+  commitmentStability: number; // 0..1 persistence of long-term obligations
+  institutionStrength: number; // 0..1 ability to maintain institutions & offices
+  internalConflict: number; // 0..1 frequency of infighting/power struggles
+  projectCapacity: number; // 0..1 ability to sustain multi-year projects
+  authorityCentralization: number; // 0..1 dispersed vs centralized rule
+  driftHistory: Array<{ tick: number; note: string; cohesion: number; conflict: number }>;
+}
+
+export interface UndeadRemainsPool {
+  fallenUndead: Array<{
+    id: string;
+    name: string;
+    previousMemoriesCount: number;
+    lostTick: number;
+    restorationCost: number;
+    sourceSubjectId: string;
+  }>;
+  livingCorpses: Array<{
+    id: string;
+    originalSpecies: SpeciesId;
+    originalName: string;
+    diedTick: number;
+    pos: Vec2;
+    conversionCost: number;
+    conversionProgress: number; // 0..1
+    decay: number; // 0..1
+  }>;
+}
+
+export interface HybridPractice {
+  id: string;
+  name: string;
+  description: string;
+  sourceMemeA: string;
+  sourceMemeB: string;
+  originSpeciesA: SpeciesId;
+  originSpeciesB: SpeciesId;
+  originHubId: string;
+  formedTick: number;
+  strength: number; // 0..1
+  carriersCount: number;
+  effectsSummary: string;
+  reinterpretable: boolean;
+}
+
+export interface OathCulturalRecord {
+  id: string;
+  hubId: string;
+  vassalFactionId: string;
+  suzerainFactionId: string;
+  vassalSpecies: SpeciesId;
+  suzerainSpecies: SpeciesId;
+  swornTick: number;
+  endedTick?: number;
+  culturalExposureAccum: number;
+  resistanceEvents: number;
+  reverseInfluenceAccum: number;
+  active: boolean;
+  summary: string;
+}
+
+export interface CulturalExchangeEvent {
+  id: string;
+  tick: number;
+  fromHubId: string;
+  toHubId: string;
+  memeId: string;
+  label: string;
+  kind: 'borrowed' | 'resisted' | 'distorted' | 'hybridized' | 'forgotten' | 'reverse' | 'org_shift';
+  summary: string;
+}
+
+// ============================================================================
+// RZX FREQUENCY LAB — Adaptive Cognitive Scheduler, Events & Telemetry
+// ============================================================================
+
+export type RzxFreqPresetId =
+  | 'high_fidelity'
+  | 'balanced'
+  | 'high_population'
+  | 'extreme_optimization'
+  | 'custom';
+
+export type RzxEventProcessingMode = 'hybrid' | 'event_first' | 'scheduled_only';
+
+export type RzxEventKind =
+  | 'critical_threat'
+  | 'damage_taken'
+  | 'attack'
+  | 'ally_death'
+  | 'decree_received'
+  | 'message_received'
+  | 'object_spotted'
+  | 'resource_changed'
+  | 'immediate_danger'
+  | 'obligation_breached'
+  | 'action_condition_changed'
+  | 'social_interaction'
+  | 'minor_observation'
+  | 'mass_incident';
+
+export type RzxCognitiveComponent =
+  | 'motivation'
+  | 'emotion'
+  | 'threat'
+  | 'intent'
+  | 'availability'
+  | 'perception'
+  | 'social'
+  | 'memory';
+
+export interface RzxCognitiveEvent {
+  id: string;
+  kind: RzxEventKind;
+  sourceId: string;
+  recipientId: string;
+  createdTick: number;
+  expiresTick: number;
+  significance: number; // 0..1
+  urgency: number; // 0..1
+  priority: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; // 1 = highest (critical threat)
+  radius: number;
+  affectedComponents: RzxCognitiveComponent[];
+  coalesceKey: string;
+  coalescedCount: number;
+  payload?: string;
+}
+
+export type NpcBehaviorState =
+  | 'routine'
+  | 'free'
+  | 'social'
+  | 'conflict'
+  | 'combat'
+  | 'background'
+  | 'abstract';
+
+export type CardDecisionStatus =
+  | 'ready'
+  | 'executing'
+  | 'waiting'
+  | 'interrupted'
+  | 'impossible'
+  | 'urgent_reaction'
+  | 'incapacitated';
+
+export interface SubjectSchedulerState {
+  phaseOffset: number; // deterministic phase derived from (subjectId, seed)
+  lastFullUpdateTick: number;
+  lastPartialUpdateTick: number;
+  lastPerceptionTick: number;
+  lastMemoryTick: number;
+  lastSocialTick: number;
+  lastCulturalTick: number;
+  lastStrategyTick: number;
+  nextFullUpdateTick: number;
+  overdueTicks: number;
+  behaviorState: NpcBehaviorState;
+  pendingUrgentReason?: string;
+  deferredCount: number;
+  lastDecisionLatencyTicks: number;
+  processedFullCount: number;
+  processedPartialCount: number;
+  processedEventsCount: number;
+}
+
+export interface SubjectCardSchedulerState {
+  status: CardDecisionStatus;
+  lastEvalTick: number;
+  lastSelectionTick: number;
+  mandatorySelectDueTick: number; // NEVER reset infinitely by RZX updates!
+  currentCardId?: string;
+  currentCardEndTick: number;
+  interruptible: boolean;
+  lastInterruptReason?: string;
+  interruptedCount: number;
+  impossibleCount: number;
+  selectionDelayTicks: number;
+}
+
+export interface AdaptiveStatePolicy {
+  routine: number;
+  free: number;
+  social: number;
+  conflict: number;
+  combat: number;
+  background: number;
+  abstract: number;
+}
+
+export interface RzxFrequencyConfig {
+  presetId: RzxFreqPresetId;
+  // 7.1 Population controls
+  targetPopulation: number;
+  maxActiveNpc: number;
+  populationDensity: number; // 0.2..3.0
+  adaptivePopThreshold: number;
+  fullLodThreshold: number; // max NPC kept in Full LOD
+  backgroundLodThreshold: number; // max NPC kept in Background LOD before Abstract
+  fullLodRadius: number; // world meters near player
+  backgroundLodRadius: number; // world meters before abstract
+  // 7.2 RZX component frequencies (in ticks)
+  fullCognitiveInterval: number;
+  partialCognitiveInterval: number;
+  perceptionUpdateInterval: number;
+  memoryIntegrationInterval: number;
+  socialUpdateInterval: number;
+  culturalAdaptationInterval: number;
+  longTermStrategyInterval: number;
+  // 7.3 Card controls
+  minCardSelectionInterval: number;
+  maxCardSelectionDelay: number;
+  cardEvalFrequency: number;
+  cardCooldownMultiplier: number;
+  actionInterruptionSensitivity: number; // 0..1
+  emergencyCardSelection: boolean;
+  // 7.4 Event controls
+  eventProcessingMode: RzxEventProcessingMode;
+  eventPrioritySensitivity: number; // 0.2..2.0
+  immediatePartialUpdate: boolean;
+  immediateFullUpdate: boolean;
+  eventQueueBudget: number;
+  maxEventQueueDelay: number; // ticks
+  eventCoalescing: boolean;
+  // 7.5 Scheduler controls
+  adaptiveScheduling: boolean;
+  staggeredScheduling: boolean;
+  backgroundCognitiveBudget: number; // tasks per tick
+  urgentCognitiveBudget: number; // tasks per tick
+  partialCognitiveBudget: number; // tasks per tick
+  cardDecisionBudget: number; // tasks per tick
+  adaptationBudget: number; // tasks per tick
+  maxBacklog: number;
+  maxCognitiveStateAge: number; // ticks
+  // Adaptive policy table
+  stateIntervals: AdaptiveStatePolicy;
+}
+
+export interface RzxSubsystemTiming {
+  physics: number;
+  perception: number;
+  memory: number;
+  limbic: number;
+  pfc: number;
+  leftChannel: number;
+  rightChannel: number;
+  mirror: number;
+  dialecticField: number;
+  feedbackLoop: number;
+  memeSystem: number;
+  socialRelations: number;
+  cardEvaluation: number;
+  cardExecution: number;
+  eventProcessing: number;
+  governance: number;
+  advisor: number;
+  biology: number;
+  totalStepMs: number;
+}
+
+export interface RzxTelemetrySample {
+  tick: number;
+  timestamp: number;
+  totalNpc: number;
+  aliveNpc: number;
+  fullLodNpc: number;
+  backgroundLodNpc: number;
+  abstractLodNpc: number;
+  rzxUpdatesPerSec: number;
+  partialUpdatesPerSec: number;
+  fullUpdatesPerSec: number;
+  cardSelectionsPerSec: number;
+  eventsProcessedPerSec: number;
+  avgCpuMsPerNpc: number;
+  stepMs: number;
+  fps: number;
+  frameTimeMs: number;
+  memoryMb: number | null;
+  backlog: number;
+  deferredTasks: number;
+  processedTasks: number;
+  maxEventDelayTicks: number;
+  avgEventDelayTicks: number;
+  avgDecisionLatencyTicks: number;
+  missedDeadlines: number;
+  interruptedActions: number;
+  // §8 LOD Restriction & Tick-Based Scheduling telemetry
+  nonLodNpcCount: number;
+  nonMilitaryLodCount: number; // Architectural invariant: MUST always be 0
+  militaryParticipantCount: number;
+  armyGroupCount: number;
+  urgentUpdates: number;
+  avgUpdateIntervalTicks: number;
+  maxCognitiveStateAgeTicks: number;
+  subsystems: RzxSubsystemTiming;
+}
+
+export interface NonMilitaryLodViolation {
+  tick: number;
+  npcId: string;
+  system: string;
+  previousLod: string;
+  reason: string;
+}
+
+export interface LodMigrationReport {
+  migratedAtTick: number;
+  migratedFromLodCount: number;
+  resetBehaviorStateCount: number;
+  incompleteHistoryWarnings: string[];
+}
+
+export interface RzxTelemetryState {
+  history: RzxTelemetrySample[];
+  latest: RzxTelemetrySample;
+  windowStartTick: number;
+  windowStartMs: number;
+  windowFullUpdates: number;
+  windowPartialUpdates: number;
+  windowUrgentUpdates: number;
+  windowCardSelections: number;
+  windowEventsProcessed: number;
+  windowDeferredTasks: number;
+  windowProcessedTasks: number;
+  windowMissedDeadlines: number;
+  windowInterruptedActions: number;
+  windowEventDelaysSum: number;
+  windowEventDelayCount: number;
+  windowMaxEventDelay: number;
+  windowDecisionLatencySum: number;
+  windowDecisionLatencyCount: number;
+  windowIntervalSum: number;
+  windowIntervalCount: number;
+  windowMaxCognitiveStateAge: number;
+  lastSubsystems: RzxSubsystemTiming;
+  lastFps: number;
+  lastFrameTimeMs: number;
+  totalEventsDropped: number;
+  totalEventsExpired: number;
+  totalEventsCoalesced: number;
+  nonMilitaryLodViolations: NonMilitaryLodViolation[];
+}
+
+export interface RzxFrequencyLabState {
+  devModeEnabled: boolean;
+  config: RzxFrequencyConfig;
+  telemetry: RzxTelemetryState;
+  lastFullLodCount: number;
+  lastBgLodCount: number;
+  lastAbstractLodCount: number;
+  lastNonMilitaryLodCount: number; // Must always be 0
+  backlogCount: number;
+  lastTickTasksProcessed: number;
+  lastTickTasksDeferred: number;
+  lastTickEventsProcessed: number;
+  lastTickCardSelections: number;
+  migrationReport?: LodMigrationReport;
+}
+
+export type RzxStressScenario =
+  | 'calm_settlement'
+  | 'social_activity'
+  | 'mass_construction'
+  | 'major_conflict'
+  | 'mass_battle'
+  | 'decree_spread'
+  | 'cultural_shift'
+  | 'mixed_factions'
+  | 'mass_death';
+
+export interface RzxStressLevelResult {
+  targetNpc: number;
+  actualNpc: number;
+  ticksRun: number;
+  avgStepMs: number;
+  peakStepMs: number;
+  estimatedFps: number;
+  avgCpuPerNpcUs: number;
+  memoryMb: number | null;
+  fullLod: number;
+  bgLod: number;
+  abstractLod: number;
+  fullUpdatesPerTick: number;
+  partialUpdatesPerTick: number;
+  eventsProcessedPerTick: number;
+  avgEventDelayTicks: number;
+  avgBacklog: number;
+  abortedSlow: boolean;
+}
+
+export interface RzxDegradationScenarioResult {
+  scenarioId: string;
+  labelRu: string;
+  baselineReactionTicks: number;
+  testReactionTicks: number;
+  deltaTicks: number;
+  baselineProtectedRate: number;
+  testProtectedRate: number;
+  uselessContinuationRate: number;
+  intentConflicts: number;
+  interruptedActions: number;
+  cardDelayTicks: number;
+  lostOrExpiredEvents: number;
+  collectiveStability: number;
+  socialQuality: number;
+  degraded: boolean;
+}
+
+export interface RzxIntervalSweepPoint {
+  interval: number;
+  eventDrivenReactionTicks: number;
+  scheduledOnlyReactionTicks: number;
+  updatesPerNpc: number;
+  cpuMs: number;
+}
+
+export interface RzxBehavioralBenchmarkResult {
+  seed: number;
+  baselinePreset: RzxFreqPresetId;
+  testPreset: RzxFreqPresetId;
+  scenarios: RzxDegradationScenarioResult[];
+  intervalSweep: RzxIntervalSweepPoint[];
+  summary: {
+    avgReactionDeltaTicks: number;
+    maxReactionDeltaTicks: number;
+    degradedScenariosCount: number;
+    totalScenarios: number;
+    avgCollectiveStability: number;
+    totalLostEvents: number;
+    verdictRu: string;
+  };
+}
+
+export interface RzxExperimentRecord {
+  id: string;
+  name: string;
+  createdAt: string;
+  scenario: string;
+  seed: number;
+  initialPopulation: number;
+  durationTicks: number;
+  config: RzxFrequencyConfig;
+  hardwareHint: string;
+  performance: {
+    avgStepMs: number;
+    fps: number;
+    memoryMb: number | null;
+    avgCpuMsPerNpc: number;
+    rzxUpdatesPerSec: number;
+    avgBacklog: number;
+    avgEventDelayTicks: number;
+    fullLod: number;
+    bgLod: number;
+    abstractLod: number;
+  };
+  behavior: {
+    avgDecisionLatencyTicks: number;
+    missedDeadlines: number;
+    interruptedActions: number;
+    collectiveStability: number;
+    socialQuality: number;
+    degradedScenariosCount?: number;
+  };
+}
+
+// === Faction Ecology, Corpse Lifecycle, Necromancy, Battlefield Challenges & 5-Level Knowledge ===
+
+export type UndeadForm = 'skeleton' | 'zombie' | 'wraith';
+
+export type CorpseBodyState =
+  | 'FRESH_CORPSE'
+  | 'DECOMPOSING'
+  | 'PARTIALLY_CONSUMED'
+  | 'BURNT'
+  | 'BURIED'
+  | 'DISMEMBERED'
+  | 'SKELETAL_REMAINS'
+  | 'DESTROYED_REMAINS'
+  | 'REANIMATED';
+
+export type CorpseActionKind =
+  | 'bury'
+  | 'individual_grave'
+  | 'mass_grave'
+  | 'establish_cemetery'
+  | 'cremate'
+  | 'burn_battlefield'
+  | 'collect'
+  | 'transport'
+  | 'butcher'
+  | 'eat'
+  | 'leave'
+  | 'loot'
+  | 'guard'
+  | 'exhume'
+  | 'destroy_remains';
+
+export type SiteType =
+  | 'human-settlement'
+  | 'orc-camp'
+  | 'elf-settlement'
+  | 'barrow'
+  | 'castle'
+  | 'fort'
+  | 'tower'
+  | 'camp'
+  | 'military-base'
+  | 'abandoned'
+  | 'ruins'
+  | 'cemetery'
+  | 'battlefield';
+
+export type SiteLifecycleStatus =
+  | 'proposed'
+  | 'founded'
+  | 'developing'
+  | 'stable'
+  | 'degrading'
+  | 'abandoned'
+  | 'captured'
+  | 'occupied'
+  | 'custodial'
+  | 'integrated'
+  | 'destroyed'
+  | 'ruins';
+
+export type ElvenEscalationStage =
+  | 'stable'
+  | 'warning'
+  | 'negotiation'
+  | 'surveillance'
+  | 'intervention'
+  | 'blockade'
+  | 'recapture'
+  | 'destruction';
+
+export interface ElvenCustodialControl {
+  mode: 'ELVEN_CUSTODIAL_CONTROL';
+  curatorFactionId: string;
+  curatorIds: string[];
+  localLeaderRetained: boolean;
+  localCulturePreserved: boolean;
+  compliance: number; // 0..1
+  communicationActive: boolean;
+  warningCount: number;
+  lastContactTick: number;
+  escalationStage: ElvenEscalationStage;
+  history: Array<{ tick: number; stage: ElvenEscalationStage; note: string }>;
+}
+
+export interface DeathRecord {
+  cause: string;
+  tick: number;
+  pos: Vec2;
+  killerId?: string;
+  killerFactionId?: string;
+  formerFactionId: string;
+  formerSpecies: SpeciesId;
+  formerHomeHubId: string;
+  postDeathLog: Array<{ tick: number; action: string; actorId?: string }>;
+}
+
+export interface CorpseEntity {
+  id: string;
+  characterId: string; // link to original DEAD Subject (never deleted!)
+  characterName: string;
+  formerFactionId: string;
+  species: SpeciesId;
+  pos: Vec2;
+  deathTick: number;
+  causeOfDeath: string;
+  bodyState: CorpseBodyState;
+  integrity: number; // 0..1 structural preservation
+  boneQuality: number; // 0..1 usable skeleton material
+  fleshAmount: number; // 0..1 edible/zombie mass
+  lastStateChangeTick: number;
+  nextDecayCheckTick: number;
+  buriedAtGraveId?: string;
+  cemeteryId?: string;
+  battlefieldId?: string;
+  clusterId?: string;
+  guardedByIds?: string[];
+  looted?: boolean;
+  inventorySnapshot?: Partial<MaterialBundle>;
+  reanimatedEntityId?: string;
+  reanimatedForm?: UndeadForm;
+  history: Array<{ tick: number; event: string; actorId?: string }>;
+}
+
+export interface GraveSite {
+  id: string;
+  corpseId: string;
+  characterName: string;
+  pos: Vec2;
+  createdTick: number;
+  createdById?: string;
+  exhumed?: boolean;
+}
+
+export interface MassBurialSite {
+  id: string;
+  corpseIds: string[];
+  pos: Vec2;
+  createdTick: number;
+  createdById?: string;
+  exhumedCount: number;
+}
+
+export interface CemeterySite {
+  id: string;
+  name: string;
+  pos: Vec2;
+  ownerFactionId?: string;
+  hubId?: string;
+  graves: GraveSite[];
+  massBurials: MassBurialSite[];
+  condition: number; // 0..1
+  guarded: boolean;
+  foundedTick: number;
+  knownByFactionIds: string[];
+  history: Array<{ tick: number; note: string }>;
+}
+
+export interface BattlefieldSite {
+  id: string;
+  name: string;
+  pos: Vec2;
+  startedTick: number;
+  lastSkirmishTick: number;
+  factionIds: string[];
+  corpseIds: string[];
+  totalCasualties: number;
+  active: boolean;
+  burned?: boolean;
+  guardedByFactionId?: string;
+  necromanticThreat: number; // 0..1
+  knownByFactionIds: string[];
+  history: Array<{ tick: number; note: string }>;
+}
+
+export interface CorpseCluster {
+  id: string;
+  pos: Vec2;
+  corpseIds: string[];
+  availableForReanimation: number;
+  availableForMeat: number;
+  battlefieldId?: string;
+  cemeteryId?: string;
+  lastUpdatedTick: number;
+}
+
+export interface NecromanticInterest {
+  id: string;
+  factionId: string;
+  targetKind: 'battlefield' | 'cemetery' | 'cluster' | 'abandoned';
+  targetId: string;
+  pos: Vec2;
+  estimatedRemains: number;
+  discoveredTick: number;
+  confidence: number; // 0..1 (strictly local knowledge, never omniscient!)
+  source: IntelSourceKind;
+  priority: number; // 0..1
+  assignedMissionId?: string;
+}
+
+export interface CorpseRecoveryMission {
+  id: string;
+  expeditionId: string;
+  factionId: string;
+  clusterId?: string;
+  battlefieldId?: string;
+  cemeteryId?: string;
+  goal: 'collect' | 'reanimate' | 'bury' | 'cremate' | 'guard' | 'butcher';
+  status: 'planned' | 'traveling' | 'working' | 'completed' | 'failed';
+  createdTick: number;
+  collectedCount: number;
+  reanimatedCount: number;
+}
+
+export type BattleChallengeStatus =
+  | 'proposed'
+  | 'countered'
+  | 'accepted'
+  | 'rejected'
+  | 'marching'
+  | 'camped'
+  | 'negotiating'
+  | 'skirmishing'
+  | 'battle'
+  | 'retreat'
+  | 'pursuit'
+  | 'betrayed'
+  | 'ceasefire'
+  | 'resolved';
+
+export interface BattleChallenge {
+  id: string;
+  proposerFactionId: string;
+  targetFactionId: string;
+  proposerHubId: string;
+  targetHubId: string;
+  proposedPos: Vec2;
+  agreedPos?: Vec2;
+  envoyId?: string;
+  status: BattleChallengeStatus;
+  createdTick: number;
+  updatedTick: number;
+  terms: string;
+  battlefieldId?: string;
+  proposerForceIds: string[];
+  targetForceIds: string[];
+  history: Array<{ tick: number; status: BattleChallengeStatus; note: string }>;
+}
+
+export type IntelSourceKind =
+  | 'direct_observation'
+  | 'scout'
+  | 'courier'
+  | 'trader'
+  | 'traveler'
+  | 'survivor'
+  | 'diplomat'
+  | 'rumor';
+
+export type KnowledgeObjectKind =
+  | 'hub'
+  | 'camp'
+  | 'barrow'
+  | 'army'
+  | 'battlefield'
+  | 'cemetery'
+  | 'corpse_cluster'
+  | 'deposit';
+
+export interface KnowledgeEntry {
+  objectId: string;
+  objectKind: KnowledgeObjectKind;
+  label: string;
+  pos: Vec2; // possibly distorted/stale position!
+  factionIdHint?: string;
+  statusHint?: SiteLifecycleStatus | 'active' | 'unknown';
+  estimatedCount?: number;
+  lastSeenTick: number;
+  receivedTick: number;
+  source: IntelSourceKind;
+  confidence: number; // 0..1
+  distortion: number; // 0..1 positional/factual drift
+  reporterId?: string;
+  rumorNote?: string;
+  isStale?: boolean;
+}
+
+export interface ActorKnowledgeStore {
+  actorId: string; // subjectId, hubId, factionId, or 'player'
+  entries: Record<string, KnowledgeEntry>;
+  lastSyncTick: number;
+}
+
+export interface ExpeditionBudgetState {
+  limits: Record<ExpeditionMissionType, number>;
+  activeCounts: Record<ExpeditionMissionType, number>;
+  rejectedByBudget: Record<ExpeditionMissionType, number>;
+}
+
+export type CardSituationType = 'calm' | 'hunger' | 'scarcity' | 'threat' | 'battlefield' | 'mixed_tension';
+
+export interface CardSelectionAuditRecord {
+  tick: number;
+  subjectId: string;
+  subjectName: string;
+  species: SpeciesId;
+  factionId: string;
+  role?: string;
+  situationType?: CardSituationType;
+  cardId: string;
+  cardName: string;
+  category: NpcActionCategory;
+  isFactionSpecific: boolean;
+  availabilityReason: string;
+  rzxResonance: number;
+  necessityScore?: number;
+  significanceScore?: number;
+  varietyScore?: number;
+  finalWeight: number;
+  isRepeat?: boolean;
+  competitors: Array<{ cardId: string; cardName: string; weight: number; rejectedReason: string }>;
+  outcome?: string;
+  feedback?: string;
+}
+
+export interface CardSelectionStats {
+  totalSelections: number;
+  factionSpecificSelections: number;
+  universalSelections: number;
+  rejectedUnavailable: number;
+  availableFactionTotal?: number;
+  availableUniversalTotal?: number;
+  consideredFactionTotal?: number;
+  consideredUniversalTotal?: number;
+  repeatSelections?: number;
+  universalScoreSum?: number;
+  factionScoreSum?: number;
+  universalPreferredCount?: number;
+  factionPreferredCount?: number;
+  excludedByReason?: Record<string, number>;
+  bySpecies: Record<SpeciesId, { faction: number; universal: number }>;
+  byCategory: Record<string, number>;
+  byRole?: Record<string, { faction: number; universal: number }>;
+  bySituation?: Record<string, { faction: number; universal: number }>;
+}
+
+export interface FactionEcologyRow {
+  species: SpeciesId;
+  aliveCount: number;
+  deadCount: number;
+  undeadForms: Record<UndeadForm, number>;
+  humanSettlements: number;
+  orcCamps: number;
+  elfSettlements: number;
+  barrows: number;
+  capturedCount: number;
+  abandonedCount: number;
+  ruinedCount: number;
+  custodialCount: number;
+  custodialEscalations: number;
+  totalFood: number;
+  foodPerCapita: number;
+  internalConflicts: number;
+  knownCorpseClusters: number;
+}
+
+export interface FactionEcologySnapshot {
+  tick: number;
+  factions: FactionEcologyRow[];
+  corpsesTotal: number;
+  corpsesByState: Record<CorpseBodyState, number>;
+  cemeteriesCount: number;
+  battlefieldsCount: number;
+  revivableRemainsCount: number;
+  activeChallengesCount: number;
+  suppressedDuplicates: number;
+  mergedTasks: number;
+  reusedRoutes: number;
+  cannibalismEvents: number;
+  graveyardBurials: number;
+  cremations: number;
+  reanimations: number;
+}
+
+// === Unified Booster Card Schema & 13 Real Persistent World Entities ===
+
+export type CardActionScope = 'state' | 'settlement' | 'army' | 'group' | 'personal';
+export type CardAuthorityLevel = 'any' | 'organizer' | 'commander' | 'hub_leader' | 'ruler';
+
+export type RealWorldEntityKind =
+  | 'hub'
+  | 'subject'
+  | 'road'
+  | 'cart'
+  | 'expedition'
+  | 'corpse'
+  | 'cemetery'
+  | 'battlefield'
+  | 'battle_challenge'
+  | 'custodial_control'
+  | 'knowledge'
+  | 'prisoner'
+  | 'caravan'
+  | 'public_office'
+  | 'workshop'
+  | 'donation_fund'
+  | 'hidden_stash'
+  | 'trophy_structure'
+  | 'bone_vault'
+  | 'watchtower'
+  | 'long_project'
+  | 'prey_herd'
+  | 'rumor'
+  | 'obligation'
+  | 'undead_control'
+  | 'necromantic_object'
+  | 'segregated_zone'
+  | 'schism_group';
+
+export interface PrisonerRecord {
+  id: string;
+  subjectId: string;
+  subjectName: string;
+  captorFactionId: string;
+  originHubId?: string;
+  hubId: string;
+  capturedTick: number;
+  foodNeed: number; // 0..1 hunger pressure
+  morale: number; // 0..1
+  escapeRisk: number; // 0..1
+  terms?: string;
+  status: 'detained' | 'ransomed' | 'exchanged' | 'escaped' | 'released' | 'executed';
+  resolvedTick?: number;
+}
+
+export interface CaravanEntity {
+  id: string;
+  name: string;
+  originHubId: string;
+  targetHubId: string;
+  factionId: string;
+  driverId?: string;
+  escortIds: string[];
+  cargo: MaterialBundle;
+  tradeValue: number;
+  progress: number; // 0..1 along route
+  routeKey: string;
+  threatEncountered: boolean;
+  status: 'loading' | 'traveling' | 'arrived' | 'raided' | 'returning' | 'completed';
+  createdTick: number;
+  resolvedTick?: number;
+}
+
+export interface PublicOffice {
+  id: string;
+  hubId: string;
+  factionId: string;
+  title: string;
+  holderId?: string;
+  authorityScope: 'local_admin' | 'treasury' | 'militia' | 'observer' | 'keeper_circle' | 'council_seat';
+  stipendGrain: number;
+  trust: number; // 0..1
+  corruptionRisk: number; // 0..1
+  obligations: string;
+  active: boolean;
+  appointedTick: number;
+  termTicks: number;
+}
+
+export interface WorkshopEntity {
+  id: string;
+  hubId: string;
+  ownerId: string;
+  workerIds: string[];
+  name: string;
+  kind: 'smithy' | 'carpentry' | 'mill' | 'boneworks' | 'elven_artifice' | 'apothecary';
+  stockMaterials: { timber: number; stone: number };
+  outputTools: number;
+  efficiency: number; // 0.3..1.6
+  condition: number; // 0..1
+  profitGrain: number;
+  isGuild: boolean;
+  status: 'active' | 'idle' | 'competing' | 'closed';
+  createdTick: number;
+}
+
+export interface DonationFund {
+  id: string;
+  hubId: string;
+  creatorId: string;
+  purpose: string;
+  targetGrain: number;
+  collectedGrain: number;
+  contributors: Array<{ subjectId: string; amount: number }>;
+  status: 'collecting' | 'funded' | 'spent' | 'embezzled' | 'expired';
+  createdTick: number;
+  expiresTick: number;
+}
+
+export interface HiddenStash {
+  id: string;
+  hubId: string;
+  ownerId: string;
+  pos: Vec2;
+  bundle: MaterialBundle;
+  concealment: number; // 0..1
+  discoveredByIds: string[];
+  status: 'hidden' | 'discovered' | 'confiscated' | 'consumed';
+  createdTick: number;
+}
+
+export interface TrophyStructure {
+  id: string;
+  hubId: string;
+  factionId: string;
+  creatorId: string;
+  pos: Vec2;
+  name: string;
+  bonesCount: number;
+  meatCount: number;
+  materialsUsed: { timber: number; stone: number };
+  prestige: number; // 0..1
+  decay: number; // 0..1
+  status: 'standing' | 'admired' | 'looted' | 'destroyed';
+  createdTick: number;
+}
+
+export interface BoneVault {
+  id: string;
+  hubId: string;
+  factionId: string;
+  pos: Vec2;
+  name: string;
+  capacity: number;
+  bonesStored: number;
+  freshBodiesStored: number;
+  damagedStored: number;
+  condition: number; // 0..1
+  guardedByIds: string[];
+  storedCorpseIds: string[];
+  status: 'active' | 'full' | 'fortified' | 'raided' | 'ruined';
+  createdTick: number;
+}
+
+export interface WatchtowerNode {
+  id: string;
+  hubId: string;
+  factionId: string;
+  pos: Vec2;
+  name: string;
+  visionRadius: number;
+  garrisonIds: string[];
+  condition: number; // 0..1
+  concealment: number; // 0..1
+  linkedTowerIds: string[];
+  corridorTag?: string;
+  detectionsCount: number;
+  status: 'building' | 'active' | 'damaged' | 'abandoned' | 'destroyed';
+  createdTick: number;
+}
+
+export type LongProjectKind =
+  | 'barrow'
+  | 'siege_work'
+  | 'watchtower'
+  | 'bone_vault'
+  | 'trophy_wall'
+  | 'workshop'
+  | 'cemetery'
+  | 'corridor'
+  | 'tradition_hall'
+  | 'evacuation_route'
+  | 'camp_relocation';
+
+export interface LongTermProject {
+  id: string;
+  hubId: string;
+  factionId: string;
+  initiatorId: string;
+  name: string;
+  kind: LongProjectKind;
+  targetPos: Vec2;
+  requiredResources: MaterialBundle;
+  investedResources: MaterialBundle;
+  stage: number; // 0..3
+  progress: number; // 0..1
+  workerIds: string[];
+  status: 'planning' | 'building' | 'stalled' | 'completed' | 'sabotaged' | 'abandoned';
+  createdTick: number;
+  completedTick?: number;
+}
+
+export interface PreyHerd {
+  id: string;
+  speciesKind: 'deer' | 'boar' | 'wild_cattle';
+  pos: Vec2;
+  homePos: Vec2;
+  count: number;
+  maxCount: number;
+  meatPerUnit: number;
+  regenRate: number;
+  claimedByFactionId?: string;
+  pressure: number; // 0..1 hunting depletion pressure
+  status: 'thriving' | 'depleted' | 'migrating' | 'captured';
+}
+
+export interface RumorRecord {
+  id: string;
+  originatorId: string;
+  targetSubjectId?: string;
+  factionId: string;
+  topic: string;
+  distortion: number; // 0..1
+  credibility: number; // 0..1
+  hops: number;
+  carrierIds: string[];
+  isFalseFlag: boolean;
+  createdTick: number;
+  lastSpreadTick: number;
+}
+
+export interface FormalDebt {
+  id: string;
+  creditorId: string;
+  debtorId: string;
+  kind:
+    | 'favor'
+    | 'patronage'
+    | 'bribe'
+    | 'tribute'
+    | 'truce_term'
+    | 'warning'
+    | 'sanctuary_claim'
+    | 'ambush_trap'
+    | 'buffer_pact';
+  summary: string;
+  magnitude: number; // 0..1
+  dueTick: number;
+  status: 'active' | 'fulfilled' | 'broken' | 'expired';
+  createdTick: number;
+}
+
+export interface CardAuditRow {
+  cardId: string;
+  cardName: string;
+  boosterCode?: string;
+  species?: SpeciesId;
+  category: NpcActionCategory;
+  referencedEntities: RealWorldEntityKind[];
+  entityExists: boolean;
+  functionalState: boolean;
+  economicIntegration: boolean;
+  resourceIntegration: boolean;
+  rzxIntegration: boolean;
+  physicalIntegration: boolean;
+  missingDependencies: string[];
+  requiredImplementation: string;
+  validation: 'valid' | 'partial' | 'needs_entity';
+}
+
+export interface EntityCoverageSummary {
+  kind: RealWorldEntityKind;
+  labelRu: string;
+  count: number;
+  activeCount: number;
+  cardsReferencing: number;
+}
+
+// === RZX Species Hostility & Dominance Booster Types ===
+
+export interface SpeciesAttitudeVector {
+  fear: number; // 0..1 species_fear
+  hostility: number; // 0..1 species_hostility
+  disgust: number; // 0..1 species_disgust
+  trustResistance: number; // 0..1 species_trust_resistance
+  dominanceDrive: number; // 0..1 species_dominance_drive
+  protectiveness: number; // 0..1 species_protectiveness
+  coexistenceTolerance: number; // 0..1 species_coexistence_tolerance
+  submissionTendency: number; // 0..1 species_submission_tendency
+  threatPerception: number; // 0..1 species_threat_perception
+  // Independent dual axes (so Human→Elf holds respect AND resentment simultaneously!)
+  respect: number; // 0..1
+  resentment: number; // 0..1
+}
+
+export interface SpeciesMemoryStats {
+  attacksReceived: number;
+  conflictsWitnessed: number;
+  successfulCoop: number;
+  lastInteractionTick: number;
+}
+
+export type UndeadControlStage =
+  | 'contact_attempt'
+  | 'bond_formed'
+  | 'partial_obedience'
+  | 'stable_control'
+  | 'group_control';
+
+export interface UndeadControlBond {
+  id: string;
+  controllerId: string;
+  undeadId: string;
+  stage: UndeadControlStage;
+  strength: number; // 0..1
+  resistance: number; // 0..1
+  upkeepEnergyPerCycle: number;
+  maxRange: number;
+  priorityTargetSpecies?: SpeciesId | 'living';
+  priorityTargetFactionId?: string;
+  priorityTargetHubId?: string;
+  orderMode: 'attack' | 'guard' | 'retreat' | 'follow' | 'gather';
+  establishedTick: number;
+  lastMaintainedTick: number;
+  contestCount: number;
+  status: 'active' | 'unstable' | 'broken' | 'intercepted';
+}
+
+export type NecromanticObjectKind = 'barrow_totem' | 'bone_altar' | 'soul_lantern' | 'curse_stone';
+
+export interface NecromanticObject {
+  id: string;
+  kind: NecromanticObjectKind;
+  name: string;
+  hubId?: string;
+  ownerFactionId: string;
+  creatorId?: string;
+  pos: Vec2;
+  auraRadius: number;
+  power: number; // 0..1
+  integrity: number; // 0..1
+  status: 'active' | 'damaged' | 'cleansed' | 'destroyed';
+  createdTick: number;
+}
+
+export interface SegregatedZone {
+  id: string;
+  hubId: string;
+  name: string;
+  restrictedSpecies: SpeciesId[];
+  allowedSpecies: SpeciesId[];
+  centerOffset: Vec2;
+  radius: number;
+  kind: 'housing' | 'work' | 'dining' | 'burial' | 'border';
+  enforcedBy: string;
+  compliance: number; // 0..1
+  violations: number;
+  status: 'active' | 'contested' | 'lifted';
+  createdTick: number;
+}
+
+export interface LocalSchismGroup {
+  id: string;
+  hubId: string;
+  name: string;
+  species: SpeciesId;
+  targetSpecies: SpeciesId;
+  demand:
+    | 'expel_undead'
+    | 'segregate_orcs'
+    | 'protect_graves'
+    | 'equal_rights_elves'
+    | 'claim_undead_weapon'
+    | 'restrict_orcs'
+    | 'purge_necromancy';
+  memberIds: string[];
+  tension: number; // 0..1
+  pressureScore: number; // 0..1
+  actionsCount: number;
+  status: 'forming' | 'active' | 'escalating' | 'suppressed' | 'resolved';
+  createdTick: number;
+  lastActivityTick: number;
+}
+
+export type NpcAnimationTag =
+  | 'retreat_step'
+  | 'alarm_wave'
+  | 'threat_lunge'
+  | 'ward_stance'
+  | 'rally_arms'
+  | 'necro_channel'
+  | 'proclaim_decree'
+  | 'chase_lean'
+  | 'refuse_shake'
+  | 'guard_block'
+  | 'steal_swipe'
+  | 'observe_watch'
+  | 'council_talk'
+  | 'idle_neutral';
+
+export interface NpcCardAnimationProfile {
+  primaryTag: NpcAnimationTag;
+  variants: NpcAnimationTag[];
+  fallback: NpcAnimationTag;
+  movementProfile: 'hold' | 'retreat' | 'approach' | 'chase' | 'patrol' | 'gather';
+  durationTicks: number;
+  interruptOnDamage?: boolean;
+  interruptOnLossOfTarget?: boolean;
+  requiresSuccessForPrimary?: boolean;
+}
+
+export interface NpcCardAnimationState {
+  actorId: string;
+  cardId: string;
+  tag: NpcAnimationTag;
+  movementProfile: NpcCardAnimationProfile['movementProfile'];
+  targetId?: string;
+  targetPos?: Vec2;
+  startedTick: number;
+  expiresTick: number;
+  outcome: 'intent' | 'active' | 'completed' | 'failed' | 'interrupted';
+}
+
+// === Global World Ecology, Biomes, Deposits, Fields & Economic Flows ===
+
+export type BiomeKind =
+  | 'dense_forest'
+  | 'woodland'
+  | 'open_plains'
+  | 'fertile_plains'
+  | 'rocky_hills'
+  | 'mountains'
+  | 'river_valley'
+  | 'wetlands'
+  | 'arid_steppe'
+  | 'mixed_frontier';
+
+export type DepositKind =
+  | 'forest'
+  | 'stone_quarry'
+  | 'iron_vein'
+  | 'clay_pit'
+  | 'water_spring'
+  | 'prey_habitat';
+
+export type SoilType = 'loam' | 'clay' | 'sandy' | 'peat' | 'rocky';
+
+export type AlternativeMaterialKind = 'wood' | 'stone' | 'clay' | 'straw' | 'bone' | 'metal' | 'debris';
+
+export interface BiomeProfile {
+  kind: BiomeKind;
+  labelRu: string;
+  colorHex: string;
+  timberDensity: number; // 0..1
+  stoneDensity: number; // 0..1
+  ironDensity: number; // 0..1
+  clayDensity: number; // 0..1
+  soilFertility: number; // 0..1
+  moisture: number; // 0..1
+  arableSpace: number; // 0..1
+  preyDensity: number; // 0..1
+  clearingCost: number; // 0..1 labor/tool difficulty to clear for farming
+  defenseBonus: number; // 0..1
+}
+
+export interface EcologyRegionCell {
+  cx: number; // 0..gridSize-1
+  cz: number; // 0..gridSize-1
+  center: Vec2;
+  biome: BiomeKind;
+  elevationAvg: number;
+  moisture: number;
+  fertility: number;
+  timberIndex: number; // live 0..1 adjusted by deforestation/regen
+  stoneIndex: number; // live 0..1 adjusted by mining
+  arableIndex: number; // live 0..1 adjusted by clearing
+  depositIds: string[];
+}
+
+export interface ResourceDeposit {
+  id: string;
+  kind: DepositKind;
+  name: string;
+  biome: BiomeKind;
+  pos: Vec2;
+  regionKey: string;
+  stock: number;
+  maxStock: number;
+  regenRate: number; // per ecology cycle (0 for non-renewable stone/iron)
+  extractionRate: number; // base units per worker cycle
+  depletionLevel: number; // 0..1
+  ownerFactionId?: string;
+  discoveredByFactionIds: string[];
+  status: 'abundant' | 'active' | 'scarce' | 'depleted' | 'regenerating';
+}
+
+export interface AgriculturalField {
+  id: string;
+  hubId: string;
+  pos: Vec2;
+  area: number; // hectares equivalent
+  soilType: SoilType;
+  fertility: number; // 0..1
+  waterAccess: number; // 0..1
+  clearingProgress: number; // 0..1 (<1 requires forest clearing!)
+  cropKind: 'wheat' | 'barley' | 'roots';
+  workedByIds: string[];
+  condition: number; // 0..1 soil health
+  yieldPerCycle: number;
+  totalHarvested: number;
+  fallowTicks: number;
+  status: 'clearing' | 'active' | 'fallow' | 'abandoned' | 'poor_soil';
+}
+
+export interface EconomicFlowRecord {
+  id: string;
+  tick: number;
+  kind: 'extraction' | 'harvest' | 'clearing' | 'trade_caravan' | 'substitution' | 'depletion';
+  material: string;
+  amount: number;
+  fromId: string;
+  toId: string;
+  note: string;
+}
+
+export interface WorldEcologyState {
+  gridSize: number; // e.g. 20 (covers [-7600, +7600])
+  cellSize: number;
+  regions: Record<string, EcologyRegionCell>;
+  deposits: ResourceDeposit[];
+  fields: AgriculturalField[];
+  altMaterialsByHub: Record<string, Record<AlternativeMaterialKind, number>>;
+  economicFlows: EconomicFlowRecord[];
+  spatialQueriesCount: number;
+  depletionEventsCount: number;
+  substitutionsCount: number;
+  tradeCaravansTriggered: number;
+  lastEcologyTick: number;
+  lastEcologyMs: number;
+}
+
+// ============================================================================
+// PHYSICAL RESOURCE ECONOMY REBUILD — Zero Air-Resources, Observable Ecology
+// ============================================================================
+
+export type CropKind = 'wheat' | 'barley' | 'roots' | 'oats';
+
+export type CropGrowthState =
+  | 'fallow'
+  | 'prepared'
+  | 'sown'
+  | 'growing'
+  | 'mature'
+  | 'harvested';
+
+export interface Crop {
+  kind: CropKind;
+  nameRu: string;
+  growthTicksRequired: number;
+  baseYield: number;
+  waterDemand: number;
+  fertilityDemand: number;
+}
+
+export interface FieldPlot {
+  id: string;
+  fieldId: string;
+  hubId: string;
+  index: number;
+  pos: Vec2;
+  cropKind: CropKind;
+  state: CropGrowthState;
+  growthProgress: number; // 0..1
+  tillProgress: number; // 0..1
+  moisture: number; // 0..1
+  fertility: number; // 0..1
+  weedLevel: number; // 0..1
+  yieldReady: number; // exact grain physically available on this plot
+  lastWorkedTick: number;
+  harvestedCount: number;
+  assignedNpcId?: string;
+}
+
+export interface Field {
+  id: string;
+  hubId: string;
+  name: string;
+  pos: Vec2;
+  radius: number;
+  areaSqM: number;
+  biome: BiomeKind;
+  soilType: SoilType;
+  fertility: number; // 0..1
+  waterAccess: number; // 0..1
+  clearingProgress: number; // 0..1 (<1 means trees/brush must be cleared first)
+  requiresClearing: boolean;
+  plots: FieldPlot[];
+  status: 'clearing' | 'active' | 'fallow' | 'abandoned' | 'poor_soil';
+  createdTick: number;
+  totalHarvested: number;
+}
+
+export type FarmWorkTaskKind = 'clear_land' | 'till_soil' | 'sow_crop' | 'tend_crop' | 'expand_field';
+
+export interface FarmWorkTask {
+  id: string;
+  kind: FarmWorkTaskKind;
+  hubId: string;
+  fieldId: string;
+  plotId?: string;
+  targetPos: Vec2;
+  assignedNpcId?: string;
+  progress: number; // 0..1
+  workRequired: number; // labor seconds
+  status: 'pending' | 'in_progress' | 'completed' | 'failed';
+  createdTick: number;
+  startedTick?: number;
+  completedTick?: number;
+  reason?: string;
+}
+
+export interface HarvestTask {
+  id: string;
+  hubId: string;
+  fieldId: string;
+  plotId: string;
+  targetPos: Vec2;
+  assignedNpcId?: string;
+  progress: number; // 0..1
+  workRequired: number;
+  expectedYield: number;
+  harvestedAmount: number;
+  status: 'pending' | 'in_progress' | 'completed' | 'failed';
+  createdTick: number;
+  startedTick?: number;
+  completedTick?: number;
+}
+
+export interface AgriculturalStorage {
+  hubId: string;
+  grain: number; // mirror synced to hub.stores.grain (single source of truth)
+  food: number; // edible reserve metric derived from grain
+  capacity: number;
+  totalDeposited: number;
+  totalConsumed: number;
+  lastDepositTick: number;
+}
+
+export interface FoodResource {
+  amount: number;
+  sourcePlotId?: string;
+  harvestedTick: number;
+}
+
+export interface GrainResource {
+  cropKind: CropKind;
+  amount: number;
+  sourceFieldId: string;
+  sourcePlotId: string;
+  harvestedTick: number;
+}
+
+export type TreeEntityState = 'healthy' | 'damaged' | 'partially_felled' | 'felled' | 'regrowing';
+
+export interface TreeEntity {
+  id: string;
+  patchId: string;
+  pos: Vec2;
+  species: 'pine' | 'oak' | 'birch' | 'ash';
+  scale: number;
+  height: number;
+  rotation: number;
+  state: TreeEntityState;
+  woodStock: number;
+  maxWoodStock: number;
+  chopProgress: number; // 0..1
+  regrowthProgress: number; // 0..1 when regrowing
+  reservedByNpcId?: string;
+  felledTick?: number;
+}
+
+export interface ForestPatch {
+  id: string;
+  name: string;
+  pos: Vec2;
+  radius: number;
+  biome: BiomeKind;
+  ownerHubId?: string;
+  density: number; // 0..1
+  treeIds: string[];
+  regrowRate: number;
+  initialTreeCount: number;
+}
+
+export interface WoodSource {
+  treeId: string;
+  patchId: string;
+  pos: Vec2;
+  availableWood: number;
+}
+
+export interface TreeHarvestTask {
+  id: string;
+  kind: 'fell_tree' | 'process_timber' | 'reforest';
+  hubId: string;
+  patchId: string;
+  treeId: string;
+  targetPos: Vec2;
+  assignedNpcId?: string;
+  progress: number; // 0..1
+  workRequired: number;
+  extractedWood: number;
+  status: 'pending' | 'in_progress' | 'completed' | 'failed';
+  createdTick: number;
+  startedTick?: number;
+  completedTick?: number;
+}
+
+export interface WoodResource {
+  amount: number;
+  sourceTreeId: string;
+  processed: boolean;
+  extractedTick: number;
+}
+
+export interface TimberStorage {
+  hubId: string;
+  timber: number; // mirror synced to hub.stores.timber
+  capacity: number;
+  totalDeposited: number;
+  totalConsumed: number;
+  lastDepositTick: number;
+}
+
+export type RockEntityState = 'intact' | 'chipped' | 'quarried' | 'depleted';
+
+export interface RockEntity {
+  id: string;
+  depositId: string;
+  pos: Vec2;
+  scale: number;
+  rotation: number;
+  state: RockEntityState;
+  stoneStock: number;
+  maxStoneStock: number;
+  mineProgress: number; // 0..1
+  reservedByNpcId?: string;
+  depletedTick?: number;
+}
+
+export interface StoneDeposit {
+  id: string;
+  name: string;
+  pos: Vec2;
+  radius: number;
+  biome: BiomeKind;
+  ownerHubId?: string;
+  hardness: number; // 0.5..1.5
+  quality: number; // 0.5..1.3
+  rockIds: string[];
+  initialTotalStone: number;
+}
+
+export interface Quarry {
+  id: string;
+  depositId: string;
+  hubId: string;
+  name: string;
+  pos: Vec2;
+  status: 'opening' | 'active' | 'depleted' | 'abandoned';
+  extractionEfficiency: number;
+  totalExtracted: number;
+  openedTick: number;
+  abandonedTick?: number;
+}
+
+export interface StoneHarvestTask {
+  id: string;
+  kind: 'open_quarry' | 'extract_stone' | 'dress_stone';
+  hubId: string;
+  depositId: string;
+  quarryId?: string;
+  rockId?: string;
+  targetPos: Vec2;
+  assignedNpcId?: string;
+  progress: number; // 0..1
+  workRequired: number;
+  extractedStone: number;
+  status: 'pending' | 'in_progress' | 'completed' | 'failed';
+  createdTick: number;
+  startedTick?: number;
+  completedTick?: number;
+}
+
+export interface StoneResource {
+  amount: number;
+  sourceRockId: string;
+  dressed: boolean;
+  extractedTick: number;
+}
+
+export interface StoneStorage {
+  hubId: string;
+  stone: number; // mirror synced to hub.stores.stone
+  capacity: number;
+  totalDeposited: number;
+  totalConsumed: number;
+  lastDepositTick: number;
+}
+
+export interface ResourceTransferTask {
+  id: string;
+  hubId: string;
+  material: 'grain' | 'timber' | 'stone';
+  amount: number;
+  fromPos: Vec2;
+  toPos: Vec2;
+  carrierNpcId?: string;
+  sourceEntityId: string;
+  currentPos: Vec2;
+  speed: number;
+  progress: number; // 0..1
+  status: 'pending' | 'in_transit' | 'delivered' | 'lost';
+  createdTick: number;
+  deliveredTick?: number;
+  travelTicks: number;
+}
+
+export interface PhysicalEconomyTelemetry {
+  nonPhysicalResourceGranted: number; // TARGET: strictly 0!
+  legacyFaucetBlockedCount: number;
+  grainProduced: number;
+  grainHarvested: number;
+  grainDelivered: number;
+  timberExtracted: number;
+  timberDelivered: number;
+  stoneExtracted: number;
+  stoneDelivered: number;
+  treesFelled: number;
+  treesRegrown: number;
+  rocksDepleted: number;
+  quarriesOpened: number;
+  quarriesAbandoned: number;
+  fieldsCreated: number;
+  fieldsCleared: number;
+  plotsSown: number;
+  plotsHarvested: number;
+  tasksCreated: number;
+  tasksCompleted: number;
+  tasksFailed: number;
+  totalDeliveryTicks: number;
+  deliveryCount: number;
+  busyNpcCount: number;
+  idleNpcCount: number;
+  idleReasons: Record<string, number>;
+  avgNearestResourceDist: number;
+  lastStepMs: number;
+}
+
+export interface PhysicalEconomyState {
+  initialized: boolean;
+  activeMapHalf: number;
+  resourceRichness: number;
+  biomeDiversity: number;
+  resourceDistribution: ResourceDistributionMode;
+  fields: Field[];
+  farmTasks: FarmWorkTask[];
+  harvestTasks: HarvestTask[];
+  agriStorages: Record<string, AgriculturalStorage>;
+  forestPatches: ForestPatch[];
+  trees: TreeEntity[];
+  treeTasks: TreeHarvestTask[];
+  timberStorages: Record<string, TimberStorage>;
+  stoneDeposits: StoneDeposit[];
+  rocks: RockEntity[];
+  quarries: Quarry[];
+  stoneTasks: StoneHarvestTask[];
+  stoneStorages: Record<string, StoneStorage>;
+  transfers: ResourceTransferTask[];
+  discoveredByHub: Record<string, string[]>; // hubId -> list of patch/deposit/field IDs known locally
+  telemetry: PhysicalEconomyTelemetry;
+  lastStepTick: number;
+}
+
+
+
+

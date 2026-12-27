@@ -1,0 +1,57 @@
+@import "tailwindcss";
+
+:root {
+  --surface-obsidian: rgba(20, 22, 19, 0.9);
+  --surface-panel: rgba(26, 28, 24, 0.94);
+  --surface-elevated: rgba(36, 39, 33, 0.96);
+  --border-stone: rgba(200, 180, 138, 0.2);
+  --border-strong: rgba(200, 180, 138, 0.38);
+  --ink-primary: #ede4d0;
+  --ink-secondary: #b7ad98;
+  --ink-muted: #8b8372;
+  --accent-amber: #d98a36;
+  --accent-moss: #82966a;
+  --accent-rust: #b85442;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: #161815;
+  color: var(--ink-primary);
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: 'Cinzel', Georgia, serif;
+}
+
+.font-mono-num {
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom quiet scrollbar for diagnostic drawer */
+.rzx-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.rzx-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.rzx-scroll::-webkit-scrollbar-thumb {
+  background: rgba(200, 180, 138, 0.24);
+  border-radius: 3px;
+}
+.rzx-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(200, 180, 138, 0.42);
+}
+
+input[type='range'].rzx-range {
+  accent-color: #d98a36;
+}

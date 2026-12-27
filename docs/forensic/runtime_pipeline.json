@@ -1,0 +1,169 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "runtime_pipeline.json",
+  "entryPoint": "stepWorld(state, realDt) at src/sim/world.ts:4413",
+  "tickMath": {
+    "dtClamp": "Math.min(0.1, realDt) * state.ablation.timeSpeed (world.ts:4428)",
+    "hourAdvance": "hourOfDay += dt * 0.1; day += 1 at 24h (world.ts:4435-4439)",
+    "discreteTick": "targetTick = Math.floor(elapsedSeconds * 1.8); runCognitiveTick = targetTick > state.tick (world.ts:4464-4468)"
+  },
+  "orderedStages": [
+    {
+      "order": 1,
+      "name": "Governance & Advisor",
+      "fn": "stepGovernanceSystem -> stepAdvisorSystem -> stepNpcActionCards",
+      "ref": "world.ts:4472-4478, governance.ts:2754",
+      "cadence": "minGlobalGate = clamp(1..6, cfg.cardEvalFrequency)"
+    },
+    {
+      "order": 2,
+      "name": "Species Biology",
+      "fn": "stepSpeciesBiology(state, dt)",
+      "ref": "world.ts:4482",
+      "cadence": "every stepWorld"
+    },
+    {
+      "order": 3,
+      "name": "Hub Stores, Beacons & Optical Relay",
+      "fn": "hub loop + fieldBeacons + relay chain",
+      "ref": "world.ts:4511-4626",
+      "cadence": "continuous + relay on runCognitiveTick"
+    },
+    {
+      "order": 4,
+      "name": "Transport, Envoys & Road Repairs",
+      "fn": "ensureTransportCrew, carts, barges, envoys, pendingRepairs",
+      "ref": "world.ts:4629-4865",
+      "cadence": "every stepWorld (physical)"
+    },
+    {
+      "order": 5,
+      "name": "Per-NPC Physics, Metabolism, Movement & Arrival Execution",
+      "fn": "subject loop + stepNpcSurvivalMetabolism + createPhysicalTaskForNpc + applyFeedbackLoop",
+      "ref": "world.ts:4907-5230",
+      "cadence": "every stepWorld; arrival effects on runCognitiveTick"
+    },
+    {
+      "order": 6,
+      "name": "LOD Invariant Enforcement",
+      "fn": "Non-military NPCs forced to full + violation logged",
+      "ref": "world.ts:5236-5255",
+      "cadence": "every stepWorld"
+    },
+    {
+      "order": 7,
+      "name": "Mortality Check",
+      "fn": "energy<=0.02 || hydration<=0.02 || warmth<=0.03 || fatigue>=0.99",
+      "ref": "world.ts:5258-5318",
+      "cadence": "every stepWorld"
+    },
+    {
+      "order": 8,
+      "name": "Multi-Frequency RZX Scheduler (when runCognitiveTick)",
+      "fn": "event queue -> stepRzxPartial -> stepRzxCognition -> legacy speech/rumor -> memory decay",
+      "ref": "world.ts:5320-5538",
+      "cadence": "staggered by cfg.fullCognitiveInterval / partialCognitiveInterval / memoryIntegrationInterval"
+    },
+    {
+      "order": 9,
+      "name": "Expeditions",
+      "fn": "colonization / recon / corpse_recovery / hunting / military",
+      "ref": "world.ts:5549-5732",
+      "cadence": "every stepWorld"
+    },
+    {
+      "order": 10,
+      "name": "Autonomous Initiatives & Scarcity Migration",
+      "fn": "evaluateRzxAutonomousAction (max 2 decisions/call)",
+      "ref": "world.ts:5735-5937",
+      "cadence": "runCognitiveTick && tick % 20 === 0"
+    },
+    {
+      "order": 11,
+      "name": "Birthrate & Combat/Raids Regulator",
+      "fn": "trySpawnSettler + stepCombatAndRaids",
+      "ref": "world.ts:5940-5962",
+      "cadence": "runCognitiveTick && tick % 6 === 0"
+    },
+    {
+      "order": 12,
+      "name": "Clusters, Norms, Treaties, Splinters & State Diplomacy",
+      "fn": "discoverEmergentClusters/Norms/Treaties + evaluateFactionSplinters + stepStateDiplomacy",
+      "ref": "world.ts:5965-6021",
+      "cadence": "tick % clamp(6..24, round(longTermStrategyInterval * 0.4)) === 0"
+    },
+    {
+      "order": 13,
+      "name": "Cultural & Organizational Adaptation",
+      "fn": "stepCulturalTransmissionAndResistance / stepOrganizationalTransformation",
+      "ref": "world.ts:6024-6033",
+      "cadence": "culturalAdaptationInterval / longTermStrategyInterval"
+    },
+    {
+      "order": 14,
+      "name": "Species Hostility",
+      "fn": "stepSpeciesHostility",
+      "ref": "world.ts:6036-6038",
+      "cadence": "tick % 12 === 0"
+    },
+    {
+      "order": 15,
+      "name": "Physical & Settlement Economy",
+      "fn": "stepPhysicalEconomy + stepSettlementEconomy",
+      "ref": "world.ts:6041-6042",
+      "cadence": "every stepWorld"
+    },
+    {
+      "order": 16,
+      "name": "World Autonomy Rework",
+      "fn": "stepWorldAutonomyRework (infections, building decay, conflicts, patrols)",
+      "ref": "world.ts:6043-6045, worldAutonomyRework.ts:1775",
+      "cadence": "every stepWorld (patrols every 6)"
+    },
+    {
+      "order": 17,
+      "name": "Politics & Armies",
+      "fn": "stepPoliticsAndArmies (markets, proposals, deals, roads, armies)",
+      "ref": "world.ts:6046-6048, politicsAndArmies.ts:1986",
+      "cadence": "every 6 ticks (autonomous decisions every 24)"
+    },
+    {
+      "order": 18,
+      "name": "Relational Communication",
+      "fn": "stepRelationalCommunication (observe 8, speak max 2)",
+      "ref": "world.ts:6049-6051, relationalCommunication.ts:1815",
+      "cadence": "internal tick gates"
+    },
+    {
+      "order": 19,
+      "name": "ERA Integration",
+      "fn": "stepEraIntegration",
+      "ref": "world.ts:6052-6054",
+      "cadence": "every stepWorld"
+    },
+    {
+      "order": 20,
+      "name": "Ecology, Corpses, Degradation & Knowledge",
+      "fn": "stepCorpseEcology, stepTerritorialDegradation, stepBattleChallenges, stepKnowledgePropagation, stepAllBoosterEntities, stepWorldEcology",
+      "ref": "world.ts:6057-6066",
+      "cadence": "tick % 24 === 0"
+    }
+  ],
+  "criticalSchedulingDefects": [
+    {
+      "id": "SCHED-VOID-DEFERRED",
+      "status": "CONFIRMED_IN_CODE",
+      "ref": "src/sim/world.ts:5520-5539",
+      "detail": "deferredFullCandidates array is populated when scheduler budget is exhausted and then explicitly discarded via `void deferredFullCandidates;`. Deferred NPCs rely strictly on overdueTicks/nextFullUpdateTick."
+    },
+    {
+      "id": "SCHED-ASYNC-NONE",
+      "status": "CONFIRMED_IN_CODE",
+      "ref": "src/sim/world.ts:4413-6071",
+      "detail": "All stages execute synchronously inside stepWorld; there are no Web Workers or async queues."
+    }
+  ]
+}

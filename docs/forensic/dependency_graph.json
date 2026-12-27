@@ -1,0 +1,87 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "dependency_graph.json",
+  "edges": [
+    {
+      "from": "hub.stores.grain",
+      "to": "rzx.limbic.threat",
+      "relation": "scarcityPressure * 0.24",
+      "ref": "rzx.ts:653,663"
+    },
+    {
+      "from": "subject.energy",
+      "to": "rzx.limbic.threat",
+      "relation": "hungerPressure * 0.34",
+      "ref": "rzx.ts:650,661"
+    },
+    {
+      "from": "subject.energy",
+      "to": "subject.aggression",
+      "relation": "hungerDrive * 0.72 (living species)",
+      "ref": "world.ts:2792,2816"
+    },
+    {
+      "from": "rzx.activeOperators (NOISE|GLITCH)",
+      "to": "subject.aggression",
+      "relation": "+0.12 to rzxDrive -> *0.58",
+      "ref": "world.ts:2812,2816"
+    },
+    {
+      "from": "subject.aggression + energy<0.78",
+      "to": "raidTransport/raidHub",
+      "relation": "bypasses SharedIntent & cards",
+      "ref": "world.ts:2828-2850"
+    },
+    {
+      "from": "rzx.tokens",
+      "to": "evaluateUnifiedNpcCardScore.significance",
+      "relation": "mean(act * tokenAffinity) * 0.48",
+      "ref": "governance.ts:1777-1791"
+    },
+    {
+      "from": "rzx.mode",
+      "to": "evaluateUnifiedNpcCardScore.significance",
+      "relation": "modeAffinity[mode] * 0.28",
+      "ref": "governance.ts:1782,1791"
+    },
+    {
+      "from": "hub.stores.grain < 22 || energy < 0.42",
+      "to": "evaluateUnifiedNpcCardScore.necessity",
+      "relation": "+0.44 food/rest, -0.18 energyCost>0.1",
+      "ref": "governance.ts:1714-1740"
+    },
+    {
+      "from": "speciesHostility.BASE_SPECIES_MATRIX",
+      "to": "evaluateUnifiedNpcCardScore.necessity",
+      "relation": "up to +0.28 in mixed_tension",
+      "ref": "governance.ts:1760-1764"
+    },
+    {
+      "from": "actionCards.seedActionRepertoire",
+      "to": "stepNpcActionCards.rawCandidates",
+      "relation": "hard cap 18 cards/NPC",
+      "ref": "actionCards.ts:576, governance.ts:1863"
+    },
+    {
+      "from": "world.ts:stepWorld legacy rumor",
+      "to": "subject.memories",
+      "relation": "DISCONNECTED from rc.rumorChains",
+      "ref": "world.ts:5473-5508"
+    },
+    {
+      "from": "relationalCommunication.emitSemanticMessage(cardRefId)",
+      "to": "rc.jointPlans",
+      "relation": "UNREACHABLE from autonomous speech loop (cardRefId never passed)",
+      "ref": "relationalCommunication.ts:1429,1873-1937"
+    },
+    {
+      "from": "politicsAndArmies.stepPoliticsAndArmies",
+      "to": "pa.armies",
+      "relation": "NO autonomous call to formFractionalArmy",
+      "ref": "politicsAndArmies.ts:1555,1986-2002"
+    }
+  ]
+}

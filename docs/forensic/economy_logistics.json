@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAtIso": "2026-12-27T19:14:51.200Z",
+  "readOnlyGuarantee": true,
+  "simulationModified": false,
+  "file": "economy_logistics.json",
+  "physicalEconomyEnabledDefault": true,
+  "legacyResourceEconomyEnabledDefault": false,
+  "ref": "src/sim/world.ts:4519-4546,6194-6195",
+  "hiddenDirectFaucetsStillActive": [
+    {
+      "mechanism": "Rain water collection",
+      "ref": "world.ts:4541-4543",
+      "detail": "Adds rainWaterBoost * dt directly to hub.stores.water (pure physics)"
+    },
+    {
+      "mechanism": "Well water extraction",
+      "ref": "world.ts:4544-4546",
+      "detail": "Adds productionRate.water * dt * workerFactor if presentCount > 0 (not gated by legacyResourceEconomyEnabled)"
+    }
+  ],
+  "transport": {
+    "carts": "world.ts:4632-4735 (requires living driver)",
+    "barges": "world.ts:4738-4783 (requires living captain)",
+    "envoys": "world.ts:4787-4825",
+    "repairs": "world.ts:4828-4865"
+  },
+  "tradeDeals": {
+    "ref": "src/sim/politicsAndArmies.ts:1951-1963",
+    "gates": [
+      "tick - lastTradeTick >= 72",
+      "treasuryCoin >= 8",
+      "pa.deals.length < 24",
+      "deficit >= 4",
+      "known seller surplus >= 6"
+    ]
+  }
+}
