@@ -555,6 +555,7 @@ export function seedActionRepertoire(
   role: string,
   worldSeed: number,
   species: SpeciesId = 'human',
+  targetCount = 36,
 ): string[] {
   const h = hashString(`${subjectId}:${role}:${species}:${worldSeed}`);
   const preferred: NpcActionCategory[] = (() => {
@@ -573,7 +574,6 @@ export function seedActionRepertoire(
   const universalPool = eligible.filter((c) => !c.factionProfile && !c.speciesReq && !c.hostilityCode);
   const speciesPool = eligible.filter((c) => c.speciesReq === species || c.factionProfile === species);
   const picked = new Set<string>();
-  const targetCount = 18;
 
   // Ensure modest everyday variety across universal life domains first (no category lockout!)
   const everydayCats: NpcActionCategory[] = ['craft', 'social', 'leisure', 'initiatives', 'memes'];
@@ -582,6 +582,17 @@ export function seedActionRepertoire(
     const pool = universalPool.filter((c) => c.category === cat);
     if (pool.length > 0) {
       picked.add(pool[Math.floor(unitNoise(h + 7.1 + i * 11.3) * pool.length)].id);
+    }
+  }
+  // When expanded repertoire is active, include 1 universal non-military card from each bridge domain
+  if (targetCount > 28) {
+    const bridgeCats: NpcActionCategory[] = ['absurd', 'sabotage', 'competition', 'risk'];
+    for (let i = 0; i < bridgeCats.length && picked.size < targetCount; i++) {
+      const cat = bridgeCats[i];
+      const pool = universalPool.filter((c) => c.category === cat && !c.hostilityCode && c.missionType !== 'patrol');
+      if (pool.length > 0) {
+        picked.add(pool[Math.floor(unitNoise(h + 23.7 + i * 17.9) * pool.length)].id);
+      }
     }
   }
 

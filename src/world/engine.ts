@@ -7,7 +7,11 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { BUILDING_CATALOG } from '../sim/settlementCatalogs';
+import { EXTENDED_BUILDING_BY_ID } from '../sim/extendedCatalogs';
 import type { SettlementEconomyState } from '../sim/settlementEconomy';
+import { getNpcVisualEquipmentSummary, type MaterialCultureState } from '../sim/materialCulture';
+import type { ConstructionSkillsState } from '../sim/programmableSkills';
+import { getOrInitFoodProcessing } from '../sim/physicalEconomy';
 import {
   buildBarn,
   buildCastleWall,
@@ -1153,12 +1157,273 @@ export function mountWorldEngine(
       rig.group.position.set(subj.pos.x, y, subj.pos.z);
       rig.group.rotation.y = subj.heading;
 
+      // Authoritative equipment visual sync (real equipped slots, weapon/tool subtypes, footwear, cloak, headgear, belt pouch)
+      if (w.tick % 12 === 0 || !rig.group.userData?.eqInit) {
+        const eqVis = getNpcVisualEquipmentSummary(w, subj);
+        let bpMesh = rig.group.userData?.equippedBackpackMesh as THREE.Mesh | undefined;
+        if (!bpMesh) {
+          bpMesh = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.52, 0.24), mats.woodDark);
+          bpMesh.position.set(0, 1.02, -0.32);
+          bpMesh.castShadow = true;
+          rig.group.add(bpMesh);
+          rig.group.userData.equippedBackpackMesh = bpMesh;
+        }
+        bpMesh.visible = eqVis.hasBackpack;
+
+        let luxMesh = rig.group.userData?.luxuryBadgeMesh as THREE.Mesh | undefined;
+        if (!luxMesh) {
+          luxMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.09, 0), mats.goldBrass);
+          luxMesh.position.set(0, 1.48, 0.24);
+          rig.group.add(luxMesh);
+          rig.group.userData.luxuryBadgeMesh = luxMesh;
+        }
+        luxMesh.visible = eqVis.hasLuxuryGarment;
+
+        const applyCondTint = (mat: THREE.MeshStandardMaterial, baseHex: number, cond: string) => {
+          if (cond === 'broken') mat.color.setHex(0x4a2f2a);
+          else if (cond === 'damaged') mat.color.setHex(baseHex).multiplyScalar(0.68);
+          else if (cond === 'worn') mat.color.setHex(baseHex).multiplyScalar(0.84);
+          else mat.color.setHex(baseHex);
+        };
+
+        let armorMesh = rig.group.userData?.equippedArmorMesh as THREE.Mesh | undefined;
+        if (!armorMesh) {
+          armorMesh = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.56, 0.34), mats.iron.clone());
+          armorMesh.position.set(0, 1.05, 0);
+          rig.group.add(armorMesh);
+          rig.group.userData.equippedArmorMesh = armorMesh;
+        }
+        armorMesh.visible = eqVis.hasArmor;
+        if (eqVis.hasArmor) {
+          applyCondTint(armorMesh.material as THREE.MeshStandardMaterial, 0x7c838a, eqVis.armorCondition);
+        }
+
+        // Sync truthful body clothing color onto cloned torso material
+        if (rig.torso && rig.torso.material instanceof THREE.MeshStandardMaterial) {
+          rig.torso.material.color.setHex(eqVis.bodyColorHex);
+        }
+
+        let headgearMesh = rig.group.userData?.equippedHeadgearMesh as THREE.Mesh | undefined;
+        if (!headgearMesh) {
+          headgearMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.27, 0.18, 6), mats.woodDark.clone());
+          headgearMesh.position.set(0, 1.88, 0);
+          rig.group.add(headgearMesh);
+          rig.group.userData.equippedHeadgearMesh = headgearMesh;
+        }
+        headgearMesh.visible = eqVis.hasHeadwear;
+        if (eqVis.hasHeadwear) {
+          (headgearMesh.material as THREE.MeshStandardMaterial).color.setHex(eqVis.headwearColorHex);
+        }
+
+        let cloakMesh = rig.group.userData?.equippedCloakMesh as THREE.Mesh | undefined;
+        if (!cloakMesh) {
+          cloakMesh = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.78, 0.08), mats.stoneDark.clone());
+          cloakMesh.position.set(0, 0.96, -0.22);
+          cloakMesh.rotation.x = 0.12;
+          rig.group.add(cloakMesh);
+          rig.group.userData.equippedCloakMesh = cloakMesh;
+        }
+        cloakMesh.visible = eqVis.hasCloak;
+        if (eqVis.hasCloak) {
+          (cloakMesh.material as THREE.MeshStandardMaterial).color.setHex(eqVis.cloakColorHex);
+        }
+
+        let beltPouchMesh = rig.group.userData?.equippedBeltPouchMesh as THREE.Mesh | undefined;
+        if (!beltPouchMesh) {
+          beltPouchMesh = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.14), mats.wood);
+          beltPouchMesh.position.set(0.29, 0.78, 0.08);
+          rig.group.add(beltPouchMesh);
+          rig.group.userData.equippedBeltPouchMesh = beltPouchMesh;
+        }
+        beltPouchMesh.visible = eqVis.hasBeltPouch;
+
+        let bootLMesh = rig.group.userData?.equippedBootLMesh as THREE.Mesh | undefined;
+        let bootRMesh = rig.group.userData?.equippedBootRMesh as THREE.Mesh | undefined;
+        if (!bootLMesh || !bootRMesh) {
+          const bootMat = mats.woodDark.clone();
+          bootLMesh = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.2, 0.28), bootMat);
+          bootLMesh.position.set(0, -0.34, 0.06);
+          rig.legL.add(bootLMesh);
+          bootRMesh = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.2, 0.28), bootMat);
+          bootRMesh.position.set(0, -0.34, 0.06);
+          rig.legR.add(bootRMesh);
+          rig.group.userData.equippedBootLMesh = bootLMesh;
+          rig.group.userData.equippedBootRMesh = bootRMesh;
+        }
+        bootLMesh.visible = eqVis.hasFootwear;
+        bootRMesh.visible = eqVis.hasFootwear;
+        if (eqVis.hasFootwear) {
+          (bootLMesh.material as THREE.MeshStandardMaterial).color.setHex(eqVis.footwearColorHex);
+        }
+
+        let gloveMesh = rig.group.userData?.equippedGloveMesh as THREE.Mesh | undefined;
+        if (!gloveMesh) {
+          gloveMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.16), mats.woodDark);
+          gloveMesh.position.set(0, -0.26, 0.04);
+          rig.armR.add(gloveMesh);
+          rig.group.userData.equippedGloveMesh = gloveMesh;
+        }
+        gloveMesh.visible = eqVis.hasGloves;
+
+        // Composite weapon/tool group with cloned per-rig materials & real draw/stow reparenting
+        let wGrp = rig.group.userData?.equippedWeaponGroup as THREE.Group | undefined;
+        if (!wGrp) {
+          wGrp = new THREE.Group();
+          const ironMat = mats.iron.clone();
+          const woodMat = mats.wood.clone();
+          const woodDarkMat = mats.woodDark.clone();
+          wGrp.userData.ironMat = ironMat;
+          wGrp.userData.woodMat = woodMat;
+          wGrp.userData.woodDarkMat = woodDarkMat;
+
+          const haft = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 1.15, 5), woodMat);
+          haft.name = 'haft';
+          wGrp.add(haft);
+
+          const axeHead = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.26, 0.28), ironMat);
+          axeHead.name = 'head_axe';
+          axeHead.position.set(0, 0.44, 0.12);
+          wGrp.add(axeHead);
+
+          const pickHead = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.09, 0.56), ironMat);
+          pickHead.name = 'head_pickaxe';
+          pickHead.position.set(0, 0.48, 0.04);
+          wGrp.add(pickHead);
+
+          const hammerHead = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.3), woodDarkMat);
+          hammerHead.name = 'head_hammer';
+          hammerHead.position.set(0, 0.48, 0.02);
+          wGrp.add(hammerHead);
+
+          const sawBlade = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.14, 0.58), ironMat);
+          sawBlade.name = 'head_saw';
+          sawBlade.position.set(0, 0.24, 0.26);
+          wGrp.add(sawBlade);
+
+          const shovelHead = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.26, 0.05), ironMat);
+          shovelHead.name = 'head_shovel';
+          shovelHead.position.set(0, 0.52, 0.03);
+          wGrp.add(shovelHead);
+
+          const blade = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.92, 0.12), ironMat);
+          blade.name = 'head_sword';
+          blade.position.set(0, 0.35, 0.06);
+          wGrp.add(blade);
+
+          const guard = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.05, 0.08), mats.goldBrass);
+          guard.name = 'head_sword_guard';
+          guard.position.set(0, -0.08, 0.06);
+          wGrp.add(guard);
+
+          const spearTip = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.34, 4), ironMat);
+          spearTip.name = 'head_spear';
+          spearTip.position.set(0, 0.72, 0);
+          wGrp.add(spearTip);
+
+          const knifeBlade = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.36, 0.08), ironMat);
+          knifeBlade.name = 'head_knife';
+          knifeBlade.position.set(0, 0.22, 0.04);
+          wGrp.add(knifeBlade);
+
+          rig.group.userData.equippedWeaponGroup = wGrp;
+          rig.group.userData.weaponAttachMode = 'none';
+        }
+
+        const attachMode = eqVis.hasWeapon ? eqVis.attachmentPoint : 'none';
+        wGrp.visible = attachMode !== 'none';
+        if (attachMode !== 'none') {
+          if (rig.group.userData.weaponAttachMode !== attachMode) {
+            if (attachMode === 'hand_r') {
+              rig.armR.add(wGrp);
+              wGrp.position.set(0.04, -0.2, 0.22);
+              wGrp.rotation.set(0.45, 0, 0);
+            } else if (attachMode === 'belt') {
+              rig.group.add(wGrp);
+              wGrp.position.set(-0.28, 0.72, 0.06);
+              wGrp.rotation.set(Math.PI / 2.2, 0.15, 0.22);
+            } else {
+              // Stowed diagonally on back
+              rig.group.add(wGrp);
+              wGrp.position.set(0.02, 1.06, -0.24);
+              wGrp.rotation.set(0.14, 0, 0.58);
+            }
+            rig.group.userData.weaponAttachMode = attachMode;
+          }
+
+          const ironMat = wGrp.userData.ironMat as THREE.MeshStandardMaterial | undefined;
+          const woodMat = wGrp.userData.woodMat as THREE.MeshStandardMaterial | undefined;
+          const woodDarkMat = wGrp.userData.woodDarkMat as THREE.MeshStandardMaterial | undefined;
+          if (ironMat) applyCondTint(ironMat, 0x8b929a, eqVis.weaponCondition);
+          if (woodMat) applyCondTint(woodMat, 0x8c6239, eqVis.weaponCondition);
+          if (woodDarkMat) applyCondTint(woodDarkMat, 0x5c3e24, eqVis.weaponCondition);
+
+          const st = eqVis.weaponSubtype;
+          const setVis = (name: string, v: boolean) => {
+            const obj = wGrp!.getObjectByName(name);
+            if (obj) obj.visible = v;
+          };
+          setVis('haft', st !== 'sword' && st !== 'knife');
+          setVis('head_axe', st === 'axe');
+          setVis('head_pickaxe', st === 'pickaxe');
+          setVis('head_hammer', st === 'hammer');
+          setVis('head_saw', st === 'saw');
+          setVis('head_shovel', st === 'shovel');
+          setVis('head_sword', st === 'sword');
+          setVis('head_sword_guard', st === 'sword');
+          setVis('head_spear', st === 'spear');
+          setVis('head_knife', st === 'knife');
+        }
+
+        rig.group.userData.eqInit = true;
+        rig.group.userData.visualEquipment = eqVis;
+      }
+
+      const eqCached = rig.group.userData?.visualEquipment as {
+        activeTaskAnim?: string;
+        twoHanded?: boolean;
+        isWounded?: boolean;
+        fatigueRatio?: number;
+      } | undefined;
+      const taskAnim = eqCached?.activeTaskAnim ?? 'idle';
+      const twoHanded = Boolean(eqCached?.twoHanded);
+      const isWounded = Boolean(eqCached?.isWounded);
+      const fatigueHunch = (eqCached?.fatigueRatio ?? 0) > 0.72 ? 0.14 : 0;
       const speedMag = Math.hypot(subj.vel.x, subj.vel.z);
-      const swing = speedMag > 0.2 ? Math.sin(subj.gaitPhase) * 0.42 : 0;
+      const swing = speedMag > 0.2 ? Math.sin(subj.gaitPhase) * (isWounded ? 0.28 : 0.42) : 0;
       rig.legL.rotation.x = swing;
       rig.legR.rotation.x = -swing;
       rig.armR.rotation.x = -swing * 0.45 + (subj.talkPulse > 0.15 ? -0.35 : 0);
-      rig.group.rotation.x = 0;
+      if (rig.armL) {
+        rig.armL.rotation.x = swing * 0.45 + (subj.talkPulse > 0.15 ? -0.2 : 0);
+      }
+      rig.group.rotation.x = fatigueHunch;
+      rig.group.rotation.z = isWounded ? 0.08 + Math.sin(subj.gaitPhase) * 0.03 : 0;
+
+      // Action-synced animation driven directly by real simulation task state
+      if (taskAnim === 'sleep') {
+        rig.group.rotation.x = -Math.PI / 2.25;
+        rig.group.rotation.z = 0;
+        rig.group.position.y = y + 0.18;
+      } else if (taskAnim === 'chop' || taskAnim === 'mine' || taskAnim === 'build') {
+        const workPulse = Math.sin(animTime * (taskAnim === 'mine' ? 7.5 : 9.2) + subj.gaitPhase);
+        rig.armR.rotation.x = -1.25 + workPulse * 0.85;
+        if (rig.armL) rig.armL.rotation.x = twoHanded ? -1.1 + workPulse * 0.75 : -0.35;
+        rig.group.rotation.x = (taskAnim === 'mine' ? 0.2 : 0.12 + Math.max(0, workPulse) * 0.08) + fatigueHunch;
+      } else if (taskAnim === 'farm') {
+        const hoePulse = Math.sin(animTime * 5.8 + subj.gaitPhase);
+        rig.group.rotation.x = 0.28 + hoePulse * 0.06 + fatigueHunch;
+        rig.armR.rotation.x = -0.95 + hoePulse * 0.45;
+        if (rig.armL) rig.armL.rotation.x = twoHanded ? -0.88 + hoePulse * 0.4 : -0.28;
+      } else if (taskAnim === 'carry') {
+        rig.armR.rotation.x = -0.78;
+        if (rig.armL) rig.armL.rotation.x = -0.78;
+        rig.group.rotation.x = 0.09 + fatigueHunch;
+      } else if (taskAnim === 'combat') {
+        const fightPulse = Math.sin(animTime * 11.5 + subj.gaitPhase);
+        rig.armR.rotation.x = -1.3 + fightPulse * 0.65;
+        if (rig.armL) rig.armL.rotation.x = twoHanded ? -1.15 + fightPulse * 0.55 : -0.55;
+        rig.group.rotation.x = 0.22 + fatigueHunch;
+      }
 
       // Active RZX card activation animation pose (LOD: full motion within 180m of camera)
       const camDist = Math.hypot(subj.pos.x - w.player.pos.x, subj.pos.z - w.player.pos.z);
@@ -1625,50 +1890,232 @@ export function mountWorldEngine(
       const camX = camera.position.x;
       const camZ = camera.position.z;
       const visBuildKeys = new Set<string>();
+      const csState = (w as unknown as { __constructionSkills?: ConstructionSkillsState }).__constructionSkills;
       for (const proj of se.projects ?? []) {
-        if (proj.status === 'abandoned' || proj.status === 'rejected' || proj.status === 'ruined') continue;
+        if (proj.status === 'abandoned' || proj.status === 'rejected') continue;
         if (Math.hypot(proj.location.x - camX, proj.location.z - camZ) > 340) continue;
         const key = `sbuild:${proj.projectId}`;
         visBuildKeys.add(key);
         const def = BUILDING_CATALOG[proj.buildingType];
-        const targetH = Math.max(0.5, def?.visualHeight ?? 4.0);
-        const baseColor = def?.visualColorHex ? parseInt(def.visualColorHex.replace('#', ''), 16) : 0x8a7558;
+        const extDef = EXTENDED_BUILDING_BY_ID[proj.buildingType];
+        const occ = csState?.occupancy?.[proj.projectId];
+        const isRuined = proj.status === 'ruined' || occ?.status === 'ruined';
+        const isDegraded = occ?.status === 'degraded';
+        const isMaint = occ?.status === 'maintenance';
+        const targetH = Math.max(0.8, def?.visualHeight ?? (extDef ? (extDef.group === 'residential' ? 3.8 : extDef.group === 'faction_ecology' ? 4.8 : 4.2) : 4.0));
+        const baseColor = def?.visualColorHex
+          ? parseInt(def.visualColorHex.replace('#', ''), 16)
+          : extDef?.allowedSpecies.includes('undead') && extDef.allowedSpecies.length === 1
+            ? 0x4b4e57
+            : extDef?.allowedSpecies.includes('elf') && extDef.allowedSpecies.length === 1
+              ? 0x5c7c57
+              : extDef?.allowedSpecies.includes('orc') && extDef.allowedSpecies.length === 1
+                ? 0x6b4736
+                : 0x8a7558;
         let grp = expeditionSiteVisuals.get(key);
         if (!grp) {
           grp = new THREE.Group();
+          const plinth = new THREE.Mesh(
+            new THREE.BoxGeometry(4.55, 0.48, 3.95),
+            mats.stoneDark,
+          );
+          plinth.name = 'plinth';
+          plinth.position.y = 0.24;
+          grp.add(plinth);
           const body = new THREE.Mesh(
             new THREE.BoxGeometry(4.2, targetH, 3.6),
             new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.9 }),
           );
           body.name = 'body';
-          body.position.y = targetH / 2;
+          body.position.y = targetH / 2 + 0.32;
           grp.add(body);
+          const door = new THREE.Mesh(
+            new THREE.BoxGeometry(0.95, 1.65, 0.14),
+            mats.woodDark,
+          );
+          door.name = 'door';
+          door.position.set(0, 1.14, 1.82);
+          grp.add(door);
+          const win = new THREE.Mesh(
+            new THREE.BoxGeometry(0.75, 0.72, 0.14),
+            new THREE.MeshStandardMaterial({ color: 0xb8964e, emissive: 0x000000, roughness: 0.4 }),
+          );
+          win.name = 'window';
+          win.position.set(1.22, Math.min(2.3, targetH * 0.62), 1.82);
+          grp.add(win);
           const roof = new THREE.Mesh(
-            new THREE.ConeGeometry(3.2, 1.5, 4),
+            new THREE.ConeGeometry(3.25, 1.55, 4),
             new THREE.MeshStandardMaterial({ color: 0x5c3c24, roughness: 0.92 }),
           );
           roof.name = 'roof';
           roof.rotation.y = Math.PI / 4;
-          roof.position.y = targetH + 0.72;
+          roof.position.y = targetH + 1.04;
           grp.add(roof);
+          const scaf = new THREE.Mesh(
+            new THREE.BoxGeometry(4.75, targetH * 0.95, 4.15),
+            new THREE.MeshBasicMaterial({ color: 0xc29c5c, wireframe: true, transparent: true, opacity: 0.65 }),
+          );
+          scaf.name = 'scaffold';
+          scaf.position.y = targetH * 0.475 + 0.32;
+          grp.add(scaf);
+
+          // Functional exterior/threshold station props keyed by real building type
+          const propsGrp = new THREE.Group();
+          propsGrp.name = 'stationProps';
+          if (proj.buildingType === 'smithy' || proj.buildingType === 'foundry' || proj.buildingType === 'forge') {
+            const anvilBase = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.42, 0.45), mats.woodDark);
+            anvilBase.position.set(-1.35, 0.52, 2.35);
+            const anvilTop = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.24, 0.36), mats.iron);
+            anvilTop.position.set(-1.35, 0.85, 2.35);
+            const hearth = new THREE.Mesh(
+              new THREE.BoxGeometry(0.82, 0.62, 0.62),
+              new THREE.MeshStandardMaterial({ color: 0x45413e, emissive: 0x6e2a0c, emissiveIntensity: 0.45, roughness: 0.9 }),
+            );
+            hearth.position.set(1.45, 0.62, 2.32);
+            propsGrp.add(anvilBase, anvilTop, hearth);
+          } else if (proj.buildingType === 'peasant_hut' || proj.buildingType === 'barracks' || proj.buildingType === 'house') {
+            const bedFrame = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.28, 0.72), mats.wood);
+            bedFrame.position.set(-1.3, 0.46, 2.25);
+            const blanket = new THREE.Mesh(
+              new THREE.BoxGeometry(0.78, 0.14, 0.64),
+              new THREE.MeshStandardMaterial({ color: 0x8d6c4d, roughness: 0.95 }),
+            );
+            blanket.position.set(-1.14, 0.62, 2.25);
+            propsGrp.add(bedFrame, blanket);
+          } else if (proj.buildingType === 'mill') {
+            const millstone = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.62, 0.26, 8), mats.stoneDark);
+            millstone.position.set(-1.38, 0.45, 2.35);
+            const flourSack = new THREE.Mesh(
+              new THREE.BoxGeometry(0.46, 0.52, 0.38),
+              new THREE.MeshStandardMaterial({ color: 0xe5dcc3, roughness: 0.9 }),
+            );
+            flourSack.position.set(1.38, 0.56, 2.3);
+            propsGrp.add(millstone, flourSack);
+          } else if (proj.buildingType === 'warehouse' || proj.buildingType === 'barn' || proj.buildingType === 'granary') {
+            const crateA = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.62, 0.62), mats.wood);
+            crateA.position.set(-1.35, 0.62, 2.32);
+            const crateB = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.52, 0.58), mats.woodDark);
+            crateB.position.set(-0.62, 0.56, 2.36);
+            propsGrp.add(crateA, crateB);
+          }
+          grp.add(propsGrp);
+
+          if (proj.buildingType === 'mill') {
+            const sails = new THREE.Group();
+            sails.name = 'millSails';
+            sails.position.set(0, targetH * 0.78 + 0.32, 2.02);
+            const bladeA = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.42, 0.08), mats.wood);
+            const bladeB = new THREE.Mesh(new THREE.BoxGeometry(0.42, 4.6, 0.08), mats.wood);
+            const hubCap = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.24, 6), mats.iron);
+            hubCap.rotation.x = Math.PI / 2;
+            sails.add(bladeA, bladeB, hubCap);
+            grp.add(sails);
+          }
           placeOnTerrain(grp, proj.location.x, proj.location.z, 0);
           expeditionSiteVisuals.set(key, grp);
           scene.add(grp);
         }
         const body = grp.getObjectByName('body') as THREE.Mesh | undefined;
+        const door = grp.getObjectByName('door') as THREE.Mesh | undefined;
+        const win = grp.getObjectByName('window') as THREE.Mesh | undefined;
         const roof = grp.getObjectByName('roof') as THREE.Mesh | undefined;
-        const isDone = proj.status === 'operational' || proj.status === 'completed';
-        const pScale = isDone ? 1 : Math.max(0.16, proj.progress);
+        const scaf = grp.getObjectByName('scaffold') as THREE.Mesh | undefined;
+        const propsGrp = grp.getObjectByName('stationProps') as THREE.Group | undefined;
+        const sails = grp.getObjectByName('millSails') as THREE.Group | undefined;
+        const isDone = (proj.status === 'operational' || proj.status === 'completed') && !isRuined;
+        const isOccupied = Boolean(occ && occ.occupants.length > 0);
+        const pScale = isRuined ? 0.22 : isDone ? 1 : Math.max(0.16, proj.progress);
+        grp.rotation.z = isDegraded ? 0.065 : isMaint ? 0.025 : 0;
         if (body) {
           body.scale.set(1, pScale, 1);
-          body.position.y = (targetH * pScale) / 2;
-          (body.material as THREE.MeshStandardMaterial).opacity = isDone ? 1 : 0.78;
-          (body.material as THREE.MeshStandardMaterial).transparent = !isDone;
+          body.position.y = (targetH * pScale) / 2 + 0.32;
+          const bMat = body.material as THREE.MeshStandardMaterial;
+          bMat.opacity = isDone || isRuined ? 1 : 0.78;
+          bMat.transparent = !isDone && !isRuined;
+          bMat.color.setHex(isRuined ? 0x35322e : isDegraded ? 0x594e43 : isMaint ? 0x706354 : baseColor);
+        }
+        if (door) door.visible = isDone && targetH >= 2.2;
+        if (win) {
+          win.visible = isDone && targetH >= 2.6 && !isRuined;
+          if (win.material instanceof THREE.MeshStandardMaterial) {
+            win.material.emissive.setHex(isOccupied ? 0xd99b38 : 0x000000);
+            win.material.emissiveIntensity = isOccupied ? 0.6 : 0;
+          }
         }
         if (roof) roof.visible = isDone && targetH >= 3.0;
+        if (scaf) scaf.visible = !isDone && !isRuined;
+        if (propsGrp) propsGrp.visible = isDone && !isRuined;
+        if (sails) {
+          sails.visible = isDone && !isRuined;
+          if (isDone && !isRuined) {
+            sails.rotation.z = animTime * (isDegraded ? 0.28 : 0.9);
+          }
+        }
       }
       for (const [k, g] of expeditionSiteVisuals.entries()) {
         if (k.startsWith('sbuild:') && !visBuildKeys.has(k)) {
+          scene.remove(g);
+          expeditionSiteVisuals.delete(k);
+        }
+      }
+
+      // Dropped ground items from authoritative __materialCulture.droppedItems (non-vanishing physical bags/items!)
+      const mcState = (w as unknown as { __materialCulture?: MaterialCultureState }).__materialCulture;
+      const visDropKeys = new Set<string>();
+      for (const drop of mcState?.droppedItems ?? []) {
+        if (drop.status !== 'on_ground') continue;
+        if (Math.hypot(drop.pos.x - camX, drop.pos.z - camZ) > 220) continue;
+        const dKey = `drop:${drop.dropId}`;
+        visDropKeys.add(dKey);
+        if (!expeditionSiteVisuals.has(dKey)) {
+          const dGrp = new THREE.Group();
+          const bundle = new THREE.Mesh(
+            new THREE.BoxGeometry(0.62, 0.42, 0.48),
+            new THREE.MeshStandardMaterial({ color: 0xa47b47, roughness: 0.85 }),
+          );
+          bundle.position.y = 0.21;
+          dGrp.add(bundle);
+          placeOnTerrain(dGrp, drop.pos.x, drop.pos.z, 0);
+          expeditionSiteVisuals.set(dKey, dGrp);
+          scene.add(dGrp);
+        }
+      }
+      for (const [k, g] of expeditionSiteVisuals.entries()) {
+        if (k.startsWith('drop:') && !visDropKeys.has(k)) {
+          scene.remove(g);
+          expeditionSiteVisuals.delete(k);
+        }
+      }
+
+      // Physical food batches (flour sacks & cooked meal crates produced by living workers)
+      const fpState = getOrInitFoodProcessing(w);
+      const visFoodKeys = new Set<string>();
+      for (const batch of fpState.foodBatches ?? []) {
+        if (Math.hypot(batch.pos.x - camX, batch.pos.z - camZ) > 240) continue;
+        const fKey = `foodcrate:${batch.batchId}`;
+        visFoodKeys.add(fKey);
+        let fGrp = expeditionSiteVisuals.get(fKey);
+        if (!fGrp) {
+          fGrp = new THREE.Group();
+          const box = new THREE.Mesh(
+            new THREE.BoxGeometry(0.72, 0.52, 0.58),
+            new THREE.MeshStandardMaterial({
+              color: batch.kind === 'flour' ? 0xe5dcc3 : 0xd0893e,
+              roughness: 0.88,
+            }),
+          );
+          box.name = 'crate';
+          box.position.y = 0.26;
+          fGrp.add(box);
+          placeOnTerrain(fGrp, batch.pos.x, batch.pos.z, 0);
+          expeditionSiteVisuals.set(fKey, fGrp);
+          scene.add(fGrp);
+        }
+        const sc = Math.max(0.55, Math.min(1.45, 0.55 + batch.amount * 0.12));
+        fGrp.scale.set(sc, sc, sc);
+      }
+      for (const [k, g] of expeditionSiteVisuals.entries()) {
+        if (k.startsWith('foodcrate:') && !visFoodKeys.has(k)) {
           scene.remove(g);
           expeditionSiteVisuals.delete(k);
         }

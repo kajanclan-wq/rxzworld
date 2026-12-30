@@ -1,0 +1,1552 @@
+# RZX — MATERIAL CULTURE, INVENTORY, EQUIPMENT, ITEM CREATION, TRADE & SOCIAL STATUS INTEGRATION
+
+## MASTER IMPLEMENTATION DIRECTIVE
+
+**Objective:** Conduct a complete forensic audit of the existing project and integrate a unified autonomous material-culture system into the existing RZX architecture.
+
+This is not a request to create an isolated inventory prototype, a standalone crafting game, a new equipment subsystem disconnected from the world, or a collection of hardcoded item definitions.
+
+The objective is to connect and complete the existing systems:
+
+- RZX cognitive architecture;
+- NPC motivation, needs, memory, memes and social relationships;
+- ActionProgram / programmable physical behavior;
+- construction and crafting;
+- physical economy and resource logistics;
+- NPC inventories and equipment;
+- item ownership and persistence;
+- trade, exchange and money;
+- social reputation, trust and subjective status perception;
+- physical world, animation and character appearance.
+
+The project already contains substantial systems. Reuse them wherever possible. Do not rebuild working systems merely to obtain a cleaner isolated implementation.
+
+The result must be an integrated simulation in which NPCs can acquire, create, modify, equip, use, maintain, trade and lose physical objects through autonomous behavior driven by RZX.
+
+---
+
+# PART I — FORENSIC AUDIT BEFORE IMPLEMENTATION
+
+## 1. Audit the actual repository
+
+Inspect the existing project and identify the real implementation of:
+
+1. NPC inventory and item storage.
+2. Equipment slots and currently supported equipment categories.
+3. Item definitions, instances, properties and lifecycle.
+4. Clothing and character appearance.
+5. Tools and their actual use by NPCs.
+6. Weapons, armor and defensive equipment.
+7. ResourceLot, NpcInventory, DroppedCargo and physical ownership, if present.
+8. Physical economy, gathering, transport, processing and storage.
+9. Crafting, recipes, workstations and construction.
+10. ActionProgram, programmable behavior and primitive physical operations.
+11. NPC skills, learned knowledge, memes and cultural transmission.
+12. NPC motivation, needs, priorities and SharedIntent.
+13. Unified card selection, card execution and outcome feedback.
+14. Trade, gold, currency, exchange and contracts.
+15. Reputation, trust, social beliefs and source credibility.
+16. RZX tokens, DialecticField, FeedbackLoop, PFC and Mirror integration.
+17. Persistence, save/load, migrations and deterministic simulation.
+18. Character models, visual equipment attachment and animation.
+
+Search for:
+- duplicate item or inventory representations;
+- placeholder item categories;
+- hardcoded equipment grants;
+- automatically generated resources or equipment;
+- inventory capacity that is not connected to actual objects;
+- crafting definitions that have no executable production path;
+- equipment that exists visually but has no simulation effects;
+- simulation objects that never reach the visual layer;
+- trade systems that do not transfer real ownership;
+- equipment or item properties that are not used by NPC decision-making;
+- NPCs that have tools assigned but never physically use them;
+- unused or unreachable card and ActionProgram pathways.
+
+### Mandatory audit output
+
+Create a factual architecture report containing:
+
+- existing files and modules;
+- actual types and interfaces;
+- real runtime call chains;
+- ownership and persistence model;
+- implemented versus partially implemented versus stubbed functionality;
+- duplicate or conflicting systems;
+- missing connections;
+- known bugs and failure points;
+- recommended reuse and integration points.
+
+For every important finding, provide actual file references, symbols and call paths.
+
+Do not invent filenames, classes, APIs or capabilities.
+
+Do not begin by adding a second inventory, second item database or second crafting system.
+
+## 2. Establish a baseline
+
+Before modifying the project:
+
+- run relevant tests;
+- run TypeScript/build/lint checks where available;
+- run representative simulations;
+- inspect existing Observatory telemetry;
+- record current item counts, equipment distribution, inventory state, tool availability, crafting activity, trade activity and item ownership;
+- identify why existing NPCs do or do not use equipment.
+
+If existing telemetry is insufficient, add diagnostic instrumentation before changing behavior.
+
+Preserve a reproducible baseline with deterministic seeds.
+
+---
+
+# PART II — UNIFIED MATERIAL OBJECT MODEL
+
+## 3. Define the canonical item architecture
+
+Create or adapt a single canonical physical item model.
+
+Do not confuse an item definition with an individual physical item.
+
+An ItemDefinition describes a type of object.
+
+An ItemInstance describes a particular physical object.
+
+The implementation should support, where appropriate:
+
+- stable item instance identity;
+- item category and subtype;
+- materials and component composition;
+- mass and dimensions;
+- durability and damage;
+- material quality;
+- manufacturing quality;
+- functional quality;
+- ergonomics;
+- appearance;
+- rarity;
+- repairability;
+- ownership;
+- current physical location;
+- container or equipment attachment;
+- manufacturing provenance;
+- previous ownership;
+- cultural and symbolic associations;
+- compatibility with operations and other objects;
+- lifecycle and destruction.
+
+Use data-driven definitions instead of hardcoding every possible item combination.
+
+A physical object must not be duplicated when transferred between inventories, containers or world locations.
+
+Maintain authoritative ownership and location invariants.
+
+If an object is destroyed, consumed, broken into components or converted into another object, update the physical world consistently.
+
+## 4. Separate four types of value
+
+Do not use one universal item value.
+
+Distinguish:
+
+1. **Utility value:** how useful the item is.
+2. **Exchange value:** how much it is worth in actual trade.
+3. **Symbolic value:** what it means to its owner or culture.
+4. **Social prestige:** how observers interpret it.
+
+These values may diverge.
+
+A cheap inherited tool can be extremely meaningful.
+
+An expensive ornament may be socially disliked.
+
+A highly effective handmade tool may have little monetary value.
+
+A beautiful garment may be prestigious but physically impractical.
+
+---
+
+# PART III — INVENTORY AND EQUIPMENT
+
+## 5. Implement a two-layer inventory architecture
+
+The system must distinguish:
+
+### A. Equipment layer
+
+Items worn or attached to the character.
+
+Possible equipment categories:
+
+- headwear;
+- body clothing;
+- leg clothing;
+- footwear;
+- gloves;
+- belts;
+- cloaks;
+- armor;
+- jewelry;
+- back equipment;
+- specialized wearable equipment.
+
+Equipment slots must be data-driven and extensible.
+
+Species biology and cultural practices may define compatibility rules, but should not force identical equipment sets across all species.
+
+### B. Internal carried inventory
+
+Objects physically stored in or attached to worn equipment.
+
+Examples:
+
+- tools;
+- weapons;
+- money;
+- resources;
+- food;
+- consumables;
+- documents;
+- crafting components;
+- personal objects.
+
+Do not give every NPC an arbitrary unlimited abstract inventory.
+
+Carrying capacity must emerge from actual equipment and physical limitations.
+
+## 6. Clothing and containers as inventory extensions
+
+Clothing may provide:
+
+- pockets;
+- attachment points;
+- belt slots;
+- tool loops;
+- internal storage;
+- specialized compartments.
+
+Other wearable objects may provide:
+
+- backpacks;
+- bags;
+- sacks;
+- baskets;
+- pouches;
+- tool belts;
+- specialized carrying rigs.
+
+A backpack is simultaneously:
+
+- an equipment item;
+- a physical container;
+- a capacity modifier;
+- an object with weight, durability and quality;
+- a potential social status signal.
+
+Container capacity must account for:
+
+- slot count or volume;
+- mass limits;
+- item dimensions;
+- shape compatibility;
+- accessibility;
+- compartment restrictions.
+
+An item inside a container must have an unambiguous physical ownership and containment relationship.
+
+Removing or destroying a container must not silently delete its contents.
+
+If the container breaks, contents must be handled through a physically valid outcome: spilling, dropping, remaining attached or being transferred according to the actual situation.
+
+### Capacity progression
+
+Implement a configurable baseline and derive effective capacity from worn equipment.
+
+Do not hardcode the final numerical balance before testing.
+
+Support both discrete slots and physical constraints where the existing simulation allows them.
+
+---
+
+# PART IV — STARTING EQUIPMENT AND MATERIAL PROGRESSION
+
+## 7. Initial NPC equipment
+
+NPCs must not begin with arbitrary advanced equipment or free professional toolkits.
+
+Every character should begin with a primitive, physically valid baseline.
+
+The baseline should reflect:
+
+- species biology;
+- local environment;
+- starting circumstances;
+- cultural background;
+- initial material availability.
+
+Examples:
+
+- primitive tunic or simple body covering;
+- basic footwear where appropriate;
+- primitive wraps or equivalent species-specific covering;
+- no advanced backpack by default;
+- no advanced tools by default.
+
+Do not force every NPC into an identical appearance.
+
+Some NPCs may begin with fewer objects, but those objects must have a documented origin.
+
+Starting equipment must be created through an explicit initialization rule, not silently injected during later simulation ticks.
+
+The initial state should allow NPCs to progress naturally toward better clothing, carrying capacity and tools.
+
+## 8. Equipment progression
+
+NPCs may:
+
+- make basic clothing;
+- improve existing clothing;
+- repair clothing;
+- modify clothing;
+- add pockets or attachments;
+- make bags and backpacks;
+- produce specialized tool belts;
+- produce armor;
+- acquire better materials;
+- trade for better equipment;
+- inherit or steal equipment;
+- lose or destroy equipment.
+
+Equipment progression must be motivated by RZX needs and actual circumstances.
+
+Do not give NPCs automatic upgrades merely because their profession or faction requires them.
+
+---
+
+# PART V — PROGRAMMABLE ITEM CREATION
+
+## 9. Integrate item creation with ActionProgram
+
+Use the existing programmable-action architecture.
+
+If the implementation is incomplete, extend it without creating a disconnected programming subsystem.
+
+NPCs must be able to create and modify physical objects by composing validated primitive operations.
+
+The system should support:
+
+- selecting materials;
+- preparing components;
+- shaping components;
+- cutting;
+- joining;
+- tying;
+- sewing;
+- hammering;
+- fitting;
+- attaching;
+- testing;
+- repairing;
+- dismantling.
+
+Use a constrained typed DSL, AST or bytecode interpreter.
+
+Do not execute arbitrary source code or unrestricted scripts supplied by NPCs.
+
+### Primitive operations
+
+Audit and reuse existing operations first.
+
+Potential operations include:
+
+- MOVE;
+- GRAB;
+- RELEASE;
+- ROTATE;
+- PUSH;
+- PULL;
+- CONNECT;
+- DISCONNECT;
+- USE;
+- INSPECT;
+- CUT;
+- HAMMER;
+- SEW;
+- TIE;
+- UNTIE;
+- SHAPE;
+- MEASURE;
+- ATTACH;
+- DETACH;
+- TEST;
+- REPAIR.
+
+Support independent hand or limb control where the existing physical system can represent it.
+
+Each operation must have:
+
+- typed inputs;
+- preconditions;
+- physical requirements;
+- possible outcomes;
+- failure conditions;
+- execution cost;
+- relevant skill requirements;
+- observable consequences.
+
+A program must not succeed merely because its instruction list completed.
+
+Its operations must be validated against real world objects, tools, geometry, materials and physical conditions.
+
+## 10. Reusable programs and invention
+
+NPCs should be able to:
+
+- create programs from primitive operations;
+- save and reuse them;
+- add parameters;
+- add conditions and loops within safe limits;
+- combine existing programs;
+- modify operation order;
+- replace components;
+- create variants;
+- test new procedures;
+- learn programs by observation;
+- receive instruction from other NPCs;
+- exchange program fragments through communication;
+- assign words and labels to known procedures.
+
+Examples of reusable programs:
+
+- HAMMERING;
+- CUTTING_WOOD;
+- SEWING;
+- OPEN_DOOR;
+- REPAIR_TOOL;
+- MAKE_ROPE;
+- ATTACH_HOOK;
+- MAKE_SIMPLE_BAG;
+- ASSEMBLE_SHELTER;
+- MAKE_BASIC_AXE.
+
+These are examples, not a mandatory hardcoded complete repertoire.
+
+### Learning and memory
+
+Separate:
+
+- program existence;
+- program knowledge;
+- practical skill;
+- confidence in the procedure;
+- execution reliability.
+
+A character may know a program but perform it badly.
+
+A character may understand a procedure partially and attempt an imperfect reconstruction.
+
+Knowledge may be:
+
+- absent;
+- observed;
+- partially understood;
+- learned;
+- practiced;
+- proficient;
+- mastered;
+- forgotten.
+
+Personal memory must be finite and configurable.
+
+Do not assume an arbitrary fixed 8 KB limit is correct.
+
+Measure actual storage requirements and support configurable memory budgets.
+
+Programs, learned knowledge and personal memories must consume resources according to their actual representation.
+
+NPCs may forget, compress, overwrite or lose knowledge.
+
+Books, documents, blueprints and other external knowledge objects may preserve information and enable relearning.
+
+A book does not automatically grant practical mastery.
+
+Invalid or incomplete programs must fail safely and produce observable consequences.
+
+---
+
+# PART VI — ITEM CATEGORIES AND CONSTRUCTION
+
+## 11. Create an extensible item taxonomy
+
+Implement data-driven categories, subcategories, construction forms and functions.
+
+### Primary item categories
+
+1. Clothing.
+2. Footwear.
+3. Headwear.
+4. Containers.
+5. Carrying equipment.
+6. Gathering tools.
+7. Processing tools.
+8. Construction tools.
+9. Agricultural tools.
+10. Specialized craft tools.
+11. Weapons.
+12. Armor and protection.
+13. Household objects.
+14. Furniture.
+15. Production equipment.
+16. Transport equipment.
+17. Decorative objects.
+18. Jewelry and symbolic objects.
+19. Documents and knowledge objects.
+20. Improvised and experimental objects.
+
+### Construction forms
+
+Support different structural methods:
+
+- solid;
+- composite;
+- wrapped;
+- tied;
+- sewn;
+- nailed;
+- riveted;
+- hinged;
+- folded;
+- adjustable;
+- modular;
+- reinforced;
+- improvised.
+
+These are meaningful construction properties, not merely visual labels.
+
+### Functional categories
+
+An object may support one or more functions:
+
+- grasp;
+- hold;
+- carry;
+- cut;
+- pierce;
+- crush;
+- connect;
+- disconnect;
+- measure;
+- secure;
+- protect;
+- lift;
+- pull;
+- push;
+- illuminate;
+- store;
+- process;
+- transport;
+- increase precision;
+- increase leverage;
+- reduce work effort.
+
+The system must allow novel combinations.
+
+An NPC may create an unusual tool if its component geometry and physical construction support the intended operations.
+
+Do not require every possible combination to be manually predefined.
+
+Do not permit physically impossible combinations simply because an NPC labels them as functional.
+
+## 12. Concrete initial item catalog
+
+Audit existing definitions first.
+
+Extend or correct them rather than creating duplicates.
+
+Provide a practical initial catalog covering at least:
+
+### Clothing
+
+- primitive tunic;
+- shirt;
+- trousers;
+- skirt;
+- cloak;
+- robe;
+- work apron;
+- padded clothing;
+- leather clothing;
+- protective clothing;
+- armor;
+- gloves;
+- sandals;
+- boots;
+- hood;
+- hat;
+- belt.
+
+### Containers
+
+- small pouch;
+- belt pouch;
+- sack;
+- basket;
+- shoulder bag;
+- backpack;
+- tool belt;
+- cargo bundle;
+- specialized tool container.
+
+### Basic tools
+
+- wooden mallet;
+- stone hammer;
+- stone axe;
+- simple knife;
+- wooden shovel;
+- digging stick;
+- rope;
+- hook;
+- wedge;
+- simple lever;
+- needle;
+- spindle;
+- hand drill.
+
+### Advanced tools
+
+- iron hammer;
+- axe;
+- pickaxe;
+- saw;
+- chisel;
+- plane;
+- tongs;
+- sickle;
+- scythe;
+- hoe;
+- plough;
+- rake;
+- measuring cord;
+- plumb line;
+- mason's square;
+- ladder;
+- wheelbarrow;
+- specialized crafting tools.
+
+### Production and craft equipment
+
+- anvil;
+- forge;
+- bellows;
+- workbench;
+- sewing station;
+- loom;
+- pottery equipment;
+- millstone;
+- grinding equipment;
+- woodworking equipment;
+- storage racks.
+
+This catalog must be connected to actual recipes, physical operations, equipment compatibility and NPC motivations.
+
+Do not add a decorative item catalogue that NPCs cannot manufacture or use.
+
+---
+
+# PART VII — CRAFTING, TOOLS AND PHYSICAL PRODUCTION CHAINS
+
+## 13. Tool dependency graph
+
+Create an explicit, inspectable dependency graph.
+
+Example:
+
+Raw wood → shaped wooden component → simple tool handle → assembled tool.
+
+Stone → shaped stone head → attached handle → primitive axe.
+
+Ore → processed metal → smelted material → forged component → advanced tool.
+
+Advanced tools must require appropriate earlier knowledge, materials, stations and tools.
+
+Avoid impossible circular dependencies.
+
+There must always be a physically achievable primitive starting path.
+
+NPCs must be able to create the first basic tools using available environmental materials and primitive operations.
+
+## 14. Production stations
+
+Crafting must occur through real physical facilities when the recipe requires them.
+
+Examples:
+
+- forge;
+- smithy;
+- carpentry workshop;
+- sawmill;
+- weaving workshop;
+- tailor's workshop;
+- pottery kiln;
+- mill;
+- bakery;
+- mason's workshop.
+
+A workstation must have:
+
+- actual location;
+- physical existence;
+- equipment and tool requirements;
+- input materials;
+- output items;
+- operating conditions;
+- capacity;
+- durability;
+- maintenance needs;
+- ownership and access rules.
+
+Do not provide a global crafting menu that ignores physical location.
+
+Some simple items may be crafted without a dedicated building if their operations genuinely permit it.
+
+## 15. Production lifecycle
+
+Every crafted item must follow a real causal sequence:
+
+1. RZX motivation or accepted work intention.
+2. Recipe or procedure selection.
+3. Material discovery.
+4. Material acquisition.
+5. Tool and workstation checks.
+6. Physical transportation.
+7. ActionProgram execution.
+8. Intermediate component creation.
+9. Assembly.
+10. Quality evaluation.
+11. Item creation.
+12. Inventory or storage placement.
+13. Use, trade, maintenance or further modification.
+
+Failures must be possible.
+
+Examples:
+
+- insufficient material;
+- wrong material;
+- missing tool;
+- broken tool;
+- poor workmanship;
+- unsuitable workstation;
+- interrupted work;
+- lack of knowledge;
+- insufficient skill;
+- damaged component.
+
+All resource movements must respect existing physical economy invariants.
+
+No invisible resource creation or teleportation.
+
+---
+
+# PART VIII — RZX MOTIVATION AND MATERIAL BEHAVIOR
+
+## 16. No direct forced crafting
+
+Do not create simplistic rules such as:
+
+- NPC is a blacksmith → always makes tools;
+- NPC is poor → automatically creates clothes;
+- NPC has no house → automatically builds one;
+- NPC is a warrior → automatically equips armor.
+
+Material behavior must emerge from RZX and context.
+
+Potential motivations include:
+
+- cold;
+- exposure;
+- injury;
+- inadequate protection;
+- lack of carrying capacity;
+- tool shortage;
+- broken equipment;
+- productivity;
+- personal comfort;
+- family needs;
+- shelter;
+- privacy;
+- status;
+- prestige;
+- social acceptance;
+- cultural identity;
+- trade opportunities;
+- wealth accumulation;
+- obligations;
+- professional development;
+- competition;
+- imitation;
+- curiosity;
+- experimentation.
+
+The motivation system must evaluate actual alternatives.
+
+For example, an NPC who needs a better tool may:
+
+- repair the existing one;
+- borrow one;
+- buy one;
+- exchange another item;
+- ask a skilled NPC;
+- gather materials;
+- manufacture a simple replacement;
+- attempt an improvised design;
+- abandon the task temporarily.
+
+Do not force a single preferred solution.
+
+## 17. SharedIntent and unified card system
+
+All material activity must integrate with existing RZX decision-making.
+
+Use the existing card system, SharedIntent and action execution pathways.
+
+Do not introduce a separate material decision engine.
+
+Material cards may propose:
+
+- make clothing;
+- repair clothing;
+- make a bag;
+- manufacture a tool;
+- repair a tool;
+- improve equipment;
+- modify an existing object;
+- trade;
+- exchange;
+- acquire materials;
+- teach a procedure;
+- learn a procedure;
+- experiment with a design.
+
+Cards propose or organize behavior.
+
+They must not bypass RZX, physical validation or ActionProgram execution.
+
+A card being selected is not equivalent to an item being created.
+
+Track the entire chain from motivation to physical result.
+
+---
+
+# PART IX — REPUTATION, TRUST AND MATERIAL STATUS
+
+## 18. Integrate appearance and possessions into social perception
+
+Material appearance must influence reputation and trust through subjective NPC interpretation.
+
+Do not make an item's value automatically become the owner's reputation.
+
+An observer can perceive:
+
+- garment quality;
+- cleanliness;
+- damage;
+- craftsmanship;
+- rarity;
+- ornamentation;
+- visible wealth;
+- functional equipment;
+- professional tools;
+- signs of poverty;
+- signs of luxury;
+- symbolic or cultural objects.
+
+The observer may not know the actual price or origin.
+
+Appearance is evidence and a social signal, not objective proof of wealth, competence or honesty.
+
+## 19. Audit and map existing RZX token semantics
+
+Do not invent token meanings.
+
+Inspect the actual definitions, existing semantic descriptions, operators, DialecticField integration and runtime usage of all existing tokens.
+
+Evaluate these as possible contributors to material-status perception:
+
+- `πολυεστιακη-ημιφωτιση`
+- `ενσυναισθητικη-ασαφεια-ενεργοποιησης`
+- `ανασταλτικη-συνενοηση`
+- `εντροπικη-πληροφορικοτητα-καθρεπτισμου`
+- `ελασματικη-συνυφανση-καθρεπτισμου`
+- `μεταδιαλεκτικος-συναισθητικος-συντονισμος`
+
+These are candidates for investigation, not predetermined assignments.
+
+For each candidate, document:
+
+- actual semantic meaning;
+- activation conditions;
+- existing runtime consumers;
+- possible contribution to material perception;
+- compatibility with the proposed system;
+- risks of semantic overloading.
+
+If a token is unsuitable, do not force it into this subsystem.
+
+If a new token is genuinely necessary, justify it and document its meaning, activation, interactions and tests.
+
+## 20. Material-status attitudes
+
+The system must allow different NPCs to interpret luxury and poverty differently.
+
+Support emergent tendencies such as:
+
+- admiration of luxury;
+- sensitivity to material status;
+- distrust of wealthy individuals;
+- respect for modesty;
+- deference to prestigious appearance;
+- envy;
+- preference for practicality;
+- preference for craftsmanship;
+- preference for authenticity;
+- suspicion of ostentatious wealth.
+
+These must not become fixed global personality labels or a single universal scalar.
+
+They should emerge from the interaction of RZX state, personal experience, memes, memory, cultural norms, relationships and observed behavior.
+
+### Required contrasting scenarios
+
+A. An NPC admires luxurious clothing and is more receptive to a wealthy-looking speaker.
+
+B. Another NPC distrusts wealthy-looking characters and respects modest workers.
+
+C. A third NPC ignores luxury and evaluates competence and reliability.
+
+D. An NPC initially admires luxury but changes their attitude after discovering that the owner acquired it through theft.
+
+E. An NPC respects a poor craftsperson because of demonstrated skill.
+
+F. Two NPCs see the same garment but assign it different social meanings.
+
+G. A character wears expensive clothing but is known to be unreliable; the observer must not automatically trust them.
+
+## 21. Reputation is observer-dependent
+
+Keep separate:
+
+- objective ownership;
+- actual item quality;
+- actual wealth;
+- observed appearance;
+- inferred wealth;
+- inferred competence;
+- inferred status;
+- trust;
+- respect;
+- admiration;
+- resentment;
+- suspicion.
+
+An NPC must not have omniscient access to another NPC's inventory, actual gold balance or item history.
+
+Information about wealth and property may be learned through observation, communication, trade, personal experience and social memory.
+
+Reputation changes through evidence and interaction, not a direct equipment score.
+
+---
+
+# PART X — TRADE, EXCHANGE AND GOLD
+
+## 22. Unified trade integration
+
+Integrate item trading with the existing physical economy and social communication systems.
+
+NPCs must be able to:
+
+- buy items;
+- sell items;
+- exchange tools;
+- exchange resources;
+- exchange clothing;
+- trade crafted goods;
+- barter multiple items;
+- negotiate prices;
+- make conditional offers;
+- reject offers;
+- request future payment;
+- form credit obligations where supported;
+- deceive or attempt to deceive;
+- steal or lose goods.
+
+Trade must be possible through NPC dialogue and action cards.
+
+The conversation system should carry actual trade proposals and responses, not just descriptive dialogue.
+
+## 23. Physical transaction rules
+
+A trade must verify:
+
+- the item exists;
+- the seller owns it or has authority to transfer it;
+- the buyer has sufficient payment or agreed exchange goods;
+- both sides can physically access the goods;
+- containers have capacity;
+- the goods are not already committed to another transaction;
+- transport requirements are satisfied where relevant.
+
+A trade agreement does not automatically teleport distant items.
+
+If goods need delivery, create a physical delivery obligation with routes, delays, risks and possible failure.
+
+Money must follow existing economy accounting.
+
+Prevent duplication or disappearance of gold and physical objects.
+
+## 24. Price formation
+
+Separate base value from negotiated price.
+
+Base value may consider:
+
+- materials;
+- labor;
+- complexity;
+- quality;
+- durability;
+- rarity;
+- functionality;
+- availability.
+
+Actual negotiated price may depend on:
+
+- local supply and demand;
+- scarcity;
+- urgency;
+- trust;
+- relationships;
+- bargaining behavior;
+- cultural preferences;
+- transport costs;
+- risk;
+- alternative offers.
+
+Do not force all NPCs to agree on the same price.
+
+---
+
+# PART XI — SUBJECTIVE KNOWLEDGE AND LEARNING
+
+## 25. Knowledge must remain individual
+
+NPCs should not share all recipes, prices, material locations or tool knowledge automatically.
+
+Knowledge transmission must use existing RZX communication, memory and meme systems.
+
+Support:
+
+- observation;
+- imitation;
+- demonstration;
+- direct instruction;
+- verbal description;
+- collaborative work;
+- documents;
+- blueprints;
+- experimentation.
+
+Distinguish:
+
+- receiving information;
+- understanding it;
+- believing it;
+- learning it;
+- practicing it;
+- mastering it.
+
+An NPC may misunderstand an instruction, learn only part of a procedure, forget it or modify it.
+
+Knowledge transmission must preserve provenance and confidence.
+
+## 26. Knowledge and material reputation
+
+Skilled NPCs may gain social recognition through demonstrated craftsmanship.
+
+But skill reputation must be distinct from wealth and appearance.
+
+A poor craftsperson can have high professional reputation.
+
+A rich individual can have low craftsmanship reputation.
+
+A fraudulent merchant can have high apparent status but poor trust among informed observers.
+
+These dimensions should interact through existing social and epistemic mechanisms.
+
+---
+
+# PART XII — CULTURE AND SPECIES
+
+## 27. Separate biology, culture and individual knowledge
+
+Do not assign fixed item repertoires based only on species.
+
+Maintain the existing distinction:
+
+1. Species biology.
+2. Acquired cultural identity.
+3. Individual knowledge and skills.
+4. Current RZX organization and motivation.
+
+Humans, orcs, elves and undead may develop different material traditions.
+
+Examples of potential cultural directions:
+
+- humans: diverse craft specialization, trade and practical adaptation;
+- orcs: improvised robust equipment, trophy objects, heavy-duty tools and culturally meaningful materials;
+- elves: durable precision work, natural materials, repair and specialized lightweight equipment;
+- undead: specialized equipment for their physical condition, preservation, corpse handling and non-living material needs.
+
+These are potential tendencies, not compulsory templates.
+
+A character may learn another culture's construction methods and combine them with existing knowledge.
+
+Cultural transmission must use real observation, instruction, practice and social communication.
+
+---
+
+# PART XIII — PHYSICAL AND VISUAL INTEGRATION
+
+## 28. Equipment must exist in the physical and visual world
+
+Every equipped item must have a coherent relationship between:
+
+- simulation item instance;
+- inventory/equipment slot;
+- character model attachment;
+- visual representation;
+- collision or physical representation where necessary;
+- animations and use operations.
+
+If an NPC equips a backpack, it should appear on the model.
+
+If an NPC carries a tool, the tool should be visually attached or physically held as appropriate.
+
+If a tool is used, the physical operation must use the corresponding object.
+
+If clothing is removed, traded, destroyed or dropped, update the character model and world representation.
+
+Do not allow visual equipment to diverge silently from authoritative inventory state.
+
+If the renderer cannot support a particular custom object yet, represent the limitation explicitly and preserve the correct simulation object.
+
+Do not fake physical equipment by changing a character texture while leaving the item system unchanged.
+
+---
+
+# PART XIV — ITEM LIFECYCLE
+
+## 29. Item states and lifecycle
+
+Support relevant lifecycle states:
+
+- created;
+- unowned;
+- owned;
+- stored;
+- equipped;
+- carried;
+- in use;
+- reserved;
+- offered for trade;
+- in transit;
+- damaged;
+- under repair;
+- modified;
+- dismantled;
+- destroyed;
+- consumed;
+- lost.
+
+Not every item needs every state.
+
+Maintain valid transitions and ownership invariants.
+
+Items can:
+
+- deteriorate;
+- break;
+- lose functionality;
+- be repaired;
+- be modified;
+- be dismantled;
+- become unusable;
+- be recovered;
+- be inherited;
+- be stolen.
+
+No free automatic replacement.
+
+Repair requires appropriate actions, materials, tools and knowledge.
+
+---
+
+# PART XV — IMPLEMENTATION STRATEGY
+
+## 30. Implement in verified stages
+
+Do not attempt to add a giant item catalogue before proving the architecture.
+
+### Stage A — Forensic audit
+
+Deliver the actual architecture report and baseline.
+
+### Stage B — Canonical item and inventory integration
+
+Unify item identity, ownership, equipment slots, containers and persistence.
+
+Do not yet flood the world with new item types.
+
+### Stage C — Primitive physical production
+
+Implement and verify a small complete chain:
+
+- gather basic material;
+- create a primitive tool;
+- make simple clothing;
+- make a bag;
+- equip and use the objects;
+- repair or modify them.
+
+This must work through actual NPC actions.
+
+### Stage D — Programmable creation and knowledge
+
+Connect ActionProgram to recipes, components and object functions.
+
+Verify that NPCs can learn, execute, modify and transmit procedures.
+
+### Stage E — RZX motivation
+
+Connect clothing, carrying capacity, tools, comfort, protection, productivity and status to motivation and SharedIntent.
+
+Verify autonomous choices.
+
+### Stage F — Social reputation
+
+Connect observed equipment and material signals to existing RZX token semantics and social belief systems.
+
+Verify that different observers interpret the same objects differently.
+
+### Stage G — Trade and exchange
+
+Connect item ownership, gold, barter, negotiation, communication and physical delivery.
+
+### Stage H — Expanded catalogue and cultural variation
+
+Only after the core loop works, expand item categories, recipes, tools, equipment and cultural variants.
+
+### Stage I — Full integration and calibration
+
+Run multi-agent scenarios, deterministic tests, ablations and performance benchmarks.
+
+---
+
+# PART XVI — OBSERVATORY AND CAUSAL TELEMETRY
+
+## 31. Add complete material-system observability
+
+Extend the existing Observatory rather than creating an unrelated debugging interface.
+
+Track:
+
+- inventory capacity;
+- used capacity;
+- equipped items;
+- carried items;
+- missing equipment;
+- item creation;
+- item destruction;
+- item transfers;
+- ownership;
+- material consumption;
+- tool usage;
+- tool durability;
+- crafting attempts;
+- crafting failures;
+- recipe availability;
+- ActionProgram execution;
+- program learning;
+- knowledge transmission;
+- equipment quality;
+- clothing quality;
+- NPC motivation;
+- material-related card selection;
+- card rejection;
+- trade proposals;
+- accepted and rejected trades;
+- gold flows;
+- barter flows;
+- item provenance;
+- social-status observations;
+- reputation changes;
+- trust changes.
+
+### Required causal trace
+
+For each significant material decision, provide a trace:
+
+RZX state → perceived need → available knowledge → candidate alternatives → selected intent/card → physical requirements → tool/material validation → ActionProgram execution → physical outcome → item/inventory change → social observation → memory and reputation feedback.
+
+Record rejection and failure reasons at every stage.
+
+Do not count a selected card as successful crafting.
+
+Do not count an intended trade as a completed transaction.
+
+Do not count an item definition as a manufactured physical object.
+
+---
+
+# PART XVII — TESTING AND ACCEPTANCE
+
+## 32. Required unit and integration tests
+
+### Inventory
+
+- Equipment slots work.
+- Containers expand carrying capacity.
+- Container contents persist.
+- Removing a bag does not delete its contents.
+- Weight and size constraints work.
+- Items cannot exist in two locations simultaneously.
+- Ownership transfers correctly.
+
+### Equipment
+
+- NPCs begin with primitive equipment.
+- Advanced equipment is not silently granted.
+- NPCs can create and improve clothing.
+- NPCs can equip and remove items.
+- Equipment affects actual capabilities.
+- Visual equipment matches simulation state.
+
+### Crafting
+
+- An NPC can create a primitive tool.
+- An NPC can make simple clothing.
+- An NPC can create a bag.
+- Missing tools prevent impossible production.
+- Broken tools affect production.
+- Materials are consumed correctly.
+- Failed production has valid consequences.
+- Crafted items have actual instances and provenance.
+
+### Programming and learning
+
+- NPCs can execute known programs.
+- NPCs can learn through observation.
+- NPCs can receive instruction.
+- NPCs can modify known procedures.
+- Incomplete knowledge can cause imperfect results.
+- Memory constraints are enforced.
+- Books and blueprints preserve external knowledge.
+- Invalid programs fail safely.
+
+### RZX motivation
+
+- An NPC may repair instead of replacing.
+- An NPC may buy instead of crafting.
+- An NPC may borrow instead of buying.
+- An NPC may create a specialized improvised tool.
+- An NPC may prioritize protection over luxury.
+- An NPC may prioritize status over utility.
+- Different RZX states produce different material decisions.
+
+### Reputation
+
+- Different NPCs interpret the same clothing differently.
+- Luxury admiration and luxury distrust can coexist.
+- Practical skill reputation differs from wealth.
+- Actual wealth is not automatically known.
+- Reputation changes through observed evidence and interaction.
+- A single expensive object does not automatically grant trust.
+
+### Trade
+
+- NPCs can propose exchanges.
+- NPCs can accept or reject.
+- Items transfer exactly once.
+- Gold transfers exactly once.
+- Barter works.
+- Failed deliveries do not silently complete.
+- Theft and loss preserve physical item identity.
+
+## 33. Required emergent scenarios
+
+Run at least these scenarios:
+
+1. A poor NPC creates a primitive bag to increase carrying capacity.
+2. A worker creates a basic tool and becomes more productive.
+3. A skilled craftsperson creates a higher-quality tool than an inexperienced NPC.
+4. An NPC repairs an old tool instead of replacing it.
+5. An NPC sells a tool to obtain food.
+6. An NPC exchanges clothing for resources.
+7. An NPC creates an improvised specialized tool from several components.
+8. An NPC learns a crafting procedure by observing another.
+9. An NPC receives a procedure through conversation but misunderstands part of it.
+10. A wealthy-looking NPC is distrusted by a character with strong anti-luxury attitudes.
+11. A poor-looking craftsperson is respected for demonstrated competence.
+12. Two NPCs disagree about the value of the same item.
+13. An NPC loses a backpack and its contents remain physically valid.
+14. A damaged tool becomes unusable and requires repair.
+15. Different species develop different material traditions without hardcoded mandatory behavior.
+16. NPCs with no knowledge of advanced manufacturing cannot magically produce advanced equipment.
+17. NPCs with access to blueprints can gradually learn a procedure.
+18. A character's equipment changes their actual carrying capacity and work options.
+19. A character's clothing changes how other NPCs perceive them without automatically changing objective wealth.
+20. NPCs create, trade and use items over an extended deterministic simulation.
+
+## 34. Ablation tests
+
+Verify the causal contribution of:
+
+- RZX material motivation;
+- ActionProgram knowledge;
+- equipment-based capacity;
+- physical crafting;
+- social status perception;
+- reputation feedback;
+- trade;
+- cultural transmission.
+
+Disable one mechanism at a time and compare outcomes.
+
+If removing a mechanism produces no measurable difference in its intended domain, investigate whether it is disconnected or ineffective.
+
+Do not declare integration successful merely because the modules exist.
+
+---
+
+# PART XVIII — PERFORMANCE, DETERMINISM AND SAFETY
+
+## 35. Performance requirements
+
+Do not execute expensive invention searches or full program reasoning every tick for every NPC.
+
+Use event-driven and scheduled evaluation.
+
+Potential triggers:
+
+- equipment failure;
+- newly perceived resource;
+- new crafting knowledge;
+- urgent need;
+- new trade opportunity;
+- social interaction;
+- significant change in available tools;
+- work project creation;
+- new information about a recipe.
+
+Reuse cached knowledge and validated programs.
+
+Keep item definitions shared, but individual item instances unique.
+
+Use LOD and update scheduling without deleting important personal knowledge or material consequences.
+
+Measure:
+
+- memory per NPC;
+- inventory processing cost;
+- item count;
+- ActionProgram execution cost;
+- recipe evaluation cost;
+- trade processing cost;
+- simulation tick cost.
+
+## 36. Determinism
+
+Preserve deterministic behavior where the existing architecture requires it.
+
+Use controlled seeded randomness.
+
+Avoid nondeterministic iteration order and hidden global mutations.
+
+Save/load must preserve:
+
+- item identities;
+- ownership;
+- container relationships;
+- equipment;
+- durability;
+- item history where relevant;
+- learned programs;
+- knowledge state;
+- active crafting tasks;
+- trade obligations;
+- currency.
+
+Implement backward-compatible migrations.
+
+---
+
+# PART XIX — FINAL DELIVERABLES
+
+## 37. Required completion report
+
+At the end, provide:
+
+1. Initial forensic findings.
+2. Actual existing architecture and reuse map.
+3. Problems discovered and their root causes.
+4. Systems and contracts modified.
+5. New systems, only where genuinely necessary.
+6. Existing systems connected.
+7. Item and equipment catalogue added.
+8. Crafting and tool dependency graph.
+9. RZX token semantics and actual integration.
+10. Motivation and reputation integration.
+11. Trade integration.
+12. Physical and visual integration.
+13. Tests added and their results.
+14. Existing tests and build results.
+15. Deterministic simulation results.
+16. Observatory evidence.
+17. Performance measurements.
+18. Known limitations and incomplete work.
+
+Clearly distinguish:
+
+- implemented and verified;
+- implemented but insufficiently tested;
+- partially implemented;
+- not implemented;
+- blocked by existing architecture.
+
+Do not report a feature as completed because its types or UI exist.
+
+Do not report item creation as working unless a physical NPC action can create a real item instance.
+
+Do not report reputation integration as working unless observer-specific social outcomes can be demonstrated.
+
+Do not report trade as working unless ownership and payment actually change.
+
+---
+
+# FINAL DESIGN PRINCIPLE
+
+The world must not give NPCs objects simply because they need them.
+
+NPCs must perceive needs, understand possibilities, acquire knowledge, find materials, create tools, make objects, wear them, use them, maintain them, exchange them and lose them.
+
+Objects must influence the opportunities available to their owners.
+
+Other NPCs must interpret those objects through their own memories, experiences, beliefs and RZX states.
+
+Material culture must emerge from the interaction of cognition, physical production, economy, knowledge and social relationships.
+
+**RZX determines why an NPC wants something and how they evaluate the possibilities. Knowledge determines what they know how to do. ActionProgram determines how they physically attempt it. The world determines what actually happens. Social cognition determines what other people make of the result.**
+
+Preserve this separation while integrating the systems into one coherent simulation.

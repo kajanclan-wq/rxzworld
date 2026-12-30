@@ -83,6 +83,93 @@ export interface ResonantTokenState {
   activation: number; // 0..1 dynamic resonance
   bias: number; // -0.5..0.5 learned drift from FeedbackLoop
   contextTags: string[];
+  // Reconstructed core token contract (optional for save compatibility)
+  form?: string;
+  meaning?: string;
+  polarity?: number; // -1..1 (negative=inhibitory/threat, positive=constructive/social)
+  active?: boolean;
+  resonanceLevel?: number; // 0..1 post-DialecticField effective resonance
+  source?: string;
+  lastActivatedTick?: number;
+  decayRate?: number;
+}
+
+export interface DialecticNodeState {
+  id: ResonantTokenId;
+  form: string;
+  meaning: string;
+  polarity: number; // -1..1
+  activation: number; // 0..1 raw energy
+  resonanceLevel: number; // 0..1 net field-coupled resonance
+  salience: number; // 0..1 attentional weight
+  active: boolean;
+  suppressed: boolean; // transient suppression (NOT deletion from memory!)
+  suppressionReason?: string;
+  attentionDisplaced: boolean;
+  blockedUntilTick: number;
+  source: string;
+  ageTicks: number;
+  lastActivatedTick: number;
+  decayRate: number;
+  echoCharge: number; // 0..1 temporal reverberation carried across ticks
+  interactions: Array<{ peerId: ResonantTokenId; kind: 'amplify' | 'inhibit' | 'compete' | 'resonate'; strength: number }>;
+}
+
+export interface DialecticModifier {
+  id: string;
+  targetId: ResonantTokenId;
+  kind: 'amplify' | 'suppress' | 'bias' | 'context' | 'echo';
+  magnitude: number; // 0..1
+  polarityShift: number; // -0.5..0.5
+  source: string; // e.g. 'memory:mem-12', 'meme:cooperation', 'mirror:sub-4', 'mode:polyphonic'
+  expiresTick: number;
+}
+
+export interface DialecticFieldState {
+  nodes: Record<ResonantTokenId, DialecticNodeState>;
+  modifiers: DialecticModifier[];
+  coherence: number; // 0..1 field harmony
+  conflictEnergy: number; // 0..1 dialectic tension
+  dominantTokenId: ResonantTokenId;
+  secondaryTokenId: ResonantTokenId;
+  dominantSynthesis: string; // emergent label from top interacting pair
+  tensionPairs: Array<{ a: ResonantTokenId; b: ResonantTokenId; tension: number; reason: string }>;
+  suppressedIds: ResonantTokenId[];
+  collapsedIds: ResonantTokenId[]; // transiently collapsed from attention (memories preserved!)
+  echoIds: ResonantTokenId[];
+  lastComputedTick: number;
+  lastOperatorsApplied: Array<{ op: RzxOperator; reason: string; targetSummary: string; deltaEnergy: number }>;
+}
+
+export interface RzxDecisionTrace {
+  tick: number;
+  stimulusSummary: string;
+  perceivedEvents: string[];
+  retrievedMemoryIds: string[];
+  retrievedMemorySummaries: string[];
+  activatedMemes: string[];
+  activeMode: RzxMode;
+  modeEffect: string;
+  appliedOperators: Array<{ op: RzxOperator; reason: string; targetSummary: string; deltaEnergy: number }>;
+  dialecticConflict: number;
+  dialecticCoherence: number;
+  dialecticSynthesis: string;
+  suppressedTokens: ResonantTokenId[];
+  collapsedTokens: ResonantTokenId[];
+  echoedTokens: ResonantTokenId[];
+  mirrorSummary: string[];
+  pfcImpulseAction: SharedIntent['actionKind'];
+  pfcFinalAction: SharedIntent['actionKind'];
+  pfcInhibited: boolean;
+  pfcReason: string;
+  competingIntents: Array<{ action: SharedIntent['actionKind']; score: number; reason: string }>;
+  chosenIntent: SharedIntent['actionKind'];
+  chosenOrigin: SharedIntent['origin'];
+  lastCardConsidered?: string;
+  lastCardOutcome?: string;
+  lastFeedbackDelta?: number;
+  lastFeedbackNote?: string;
+  causalChain: string[];
 }
 
 export interface MirrorEstimate {
@@ -198,6 +285,10 @@ export interface RzxState {
   attentionLoad: number; // 0..1
   voicePitch: number;
   voiceRate: number;
+  // Reconstructed core state (optional for backward save compatibility)
+  dialecticField?: DialecticFieldState;
+  lastDecisionTrace?: RzxDecisionTrace;
+  cardOutcomeMemory?: Record<string, { attempts: number; successes: number; failures: number; lastOutcome: string; lastTick: number }>;
 }
 
 export type SilhouetteVariant = 'scout' | 'courier' | 'advisor' | 'guard' | 'traveler';
@@ -649,6 +740,13 @@ export interface AblationConfig {
   politicsAndArmiesEnabled?: boolean;
   relationalCommunicationEnabled?: boolean;
   eraIntegrationEnabled?: boolean;
+  // Granular RZX Core ablation flags (all default true / null)
+  rzxMirrorEnabled?: boolean;
+  rzxDialecticsEnabled?: boolean;
+  rzxPfcEnabled?: boolean;
+  rzxMemesEnabled?: boolean;
+  rzxSharedIntentEnabled?: boolean;
+  rzxDisabledOperator?: RzxOperator | null;
 }
 
 export interface PlayerState {
@@ -1273,6 +1371,8 @@ export interface WorldState {
   knownRoutes?: Record<string, { routeKey: string; fromHubId: string; toKey: string; distance: number; uses: number; lastUsedTick: number }>;
   cardAuditLog?: CardSelectionAuditRecord[];
   cardStats?: CardSelectionStats;
+  cargoOwnership?: import('./physicalCargoAndOwnership').PhysicalCargoOwnershipState;
+  politicalEscalation?: import('./politicalEscalation').PoliticalEscalationState;
   cannibalismEventsCount?: number;
   graveyardBurialsCount?: number;
   cremationsCount?: number;
@@ -3300,6 +3400,7 @@ export interface ResourceTransferTask {
   fromPos: Vec2;
   toPos: Vec2;
   carrierNpcId?: string;
+  lotId?: string;
   sourceEntityId: string;
   currentPos: Vec2;
   speed: number;

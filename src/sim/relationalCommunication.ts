@@ -1243,9 +1243,16 @@ export function emitSemanticMessage(
   // Track or advance RumorChain when hopCount > 0 or explicit rumor
   let rumorChain: RumorChain | undefined;
   if (msg.hopCount > 0 || msg.sourceKind === 'rumor' || isLie) {
+    // Prune stale low-credibility rumors so old noise does not drown fresh information
+    if (rc.rumorChains.length > 40) {
+      rc.rumorChains = rc.rumorChains.filter(
+        (r) => !(r.credibility < 0.14 && state.tick - r.lastSpreadTick > 160),
+      );
+    }
     rumorChain = rc.rumorChains.find(
       (r) =>
-        (msg.originEventId && r.originEventId === msg.originEventId && r.factKey === msg.claimedFactKey) ||
+        (msg.claimedFactKey && r.factKey === msg.claimedFactKey) ||
+        (msg.originEventId && r.originEventId === msg.originEventId) ||
         (msg.originatorId === r.originatorId && r.originalSummaryRu === msg.summaryRu),
     );
     if (!rumorChain) {
@@ -1267,6 +1274,10 @@ export function emitSemanticMessage(
       rc.rumorChains.push(rumorChain);
       if (rc.rumorChains.length > 90) rc.rumorChains.splice(0, rc.rumorChains.length - 90);
       rc.telemetry.rumorsCreated += 1;
+    } else {
+      rumorChain.lastSpreadTick = state.tick;
+      rumorChain.maxDistortion = Math.max(rumorChain.maxDistortion, msg.distortionLevel);
+      rumorChain.currentSummaryRu = realizedRu;
     }
   }
 
@@ -1846,12 +1857,13 @@ export function stepRelationalCommunication(state: WorldState, _dt: number): voi
     }
   }
 
-  // Channel 2: Autonomous local speech (rotated, max 2 utterances per active tick!)
+  // Channel 2: Autonomous local speech (population-scaled, bounded to protect perf)
   if (runSocial) {
     const start = (state.tick * 5) % alive.length;
+    const speechCap = Math.max(2, Math.min(12, Math.ceil(alive.length / 40)));
     let spokenThisTick = 0;
     const pa = state.politicsAndArmies ? ensurePoliticsAndArmiesState(state) : null;
-    for (let i = 0; i < Math.min(12, alive.length) && spokenThisTick < 2; i++) {
+    for (let i = 0; i < Math.min(speechCap * 6, alive.length) && spokenThisTick < speechCap; i++) {
       const sp = alive[(start + i) % alive.length];
       const actor = ensureActorCommState(rc, sp);
       if (state.tick - actor.lastSpeakTick < 24) continue;
@@ -1877,6 +1889,9 @@ export function stepRelationalCommunication(state: WorldState, _dt: number): voi
           emotionTone: 'alarmed',
           urgency: 0.88,
           confidence: 0.78,
+          sourceKind: 'direct_observation',
+          claimedFactKey: `threat:${sp.homeHubId}:${Math.floor(state.tick / 30)}`,
+          claimedValue: 'danger_nearby',
           tags: ['опасность', 'тревога', 'позиция'],
           components: { actorId: sp.id, eventKind: 'threat_spotted' },
           summaryRu: `Осторожно! Рядом замечена опасность — держитесь вместе!`,
@@ -1904,6 +1919,8 @@ export function stepRelationalCommunication(state: WorldState, _dt: number): voi
           emotionTone: 'skeptical',
           urgency: 0.62,
           confidence: 0.8,
+          claimedFactKey: `deficit:grain:${homeHub.id}`,
+          claimedValue: 'low',
           tags: ['зерно', 'рынок', 'дефицит'],
           components: { commodity: 'grain', hubId: homeHub.id, resourceNeed: 'grain' },
           summaryRu: `В ${homeHub.name} не хватает зерна — там сейчас выгодная цена для подвоза.`,
@@ -1928,6 +1945,27 @@ export function stepRelationalCommunication(state: WorldState, _dt: number): voi
           components: { memeTag: meme.tag, memeRuleRu: meme.ruleRu, memeRuleEn: meme.ruleEn },
           summaryRu: `Запомни: ${meme.ruleRu}`,
           summaryEn: `Remember: ${meme.ruleEn}`,
+        });
+        spokenThisTick += 1;
+        continue;
+      }
+
+      // Invite nearby ally to cooperate on speaker's real active action card when eligible (enables natural JointPlan!)
+      const activeCard = sp.lastActionCardId ? getNpcActionCardById(sp.lastActionCardId) : undefined;
+      const mirrorTrust = nearest ? (sp.rzx.mirror[nearest.id]?.perceivedTrustworthiness ?? sp.relations[nearest.id]?.trust ?? 0.45) : 0.45;
+      if (activeCard && mirrorTrust >= 0.44 && (activeCard.requiresPartner || activeCard.category === 'social' || activeCard.category === 'craft' || activeCard.category === 'initiatives')) {
+        emitSemanticMessage(state, sp, {
+          category: 'card_proposal',
+          speechAct: 'invite',
+          style: d < 8 ? 'quiet' : 'normal',
+          emotionTone: sp.fatigue > 0.6 ? 'weary' : 'warm',
+          urgency: 0.46,
+          confidence: sp.rzx.sharedIntent.confidence,
+          cardRefId: activeCard.id,
+          tags: ['кооперация', 'план', activeCard.memeTag],
+          components: { actorId: sp.id, plannedAction: activeCard.name },
+          summaryRu: `Присоединяйся: «${activeCard.name}» — вместе справимся быстрее.`,
+          summaryEn: `Join me on: ${activeCard.name}.`,
         });
         spokenThisTick += 1;
         continue;

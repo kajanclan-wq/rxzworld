@@ -700,7 +700,8 @@ export function buildObservatorySnapshot(
       calls = pe ? state.tick : 0;
     } else if (sys.id === 'settlement_economy') {
       enabled = state.ablation?.settlementEconomyEnabled !== false;
-      events = se?.buildings?.length ?? 0;
+      const seAny = se as unknown as { projects?: unknown[]; materialLog?: unknown[]; rulerOrders?: unknown[] } | undefined;
+      events = (seAny?.projects?.length ?? 0) + (seAny?.materialLog?.length ?? 0) + (seAny?.rulerOrders?.length ?? 0);
       calls = se ? state.tick : 0;
     } else if (sys.id === 'world_autonomy') {
       enabled = state.ablation?.worldAutonomyEnabled !== false;
@@ -818,7 +819,57 @@ export function buildObservatorySnapshot(
       actualInput: `${alive.reduce((a, s) => a + Object.keys(s.rzx.mirror).length, 0)} записей mirror`,
       outputCount: alive.reduce((a, s) => a + Object.keys(s.rzx.mirror).length, 0),
       consequenceCount: rc?.telemetry.rzxChanges ?? 0,
-      notes: 'Хранит гипотезы без чтения чужой памяти.',
+      notes: 'Активный потребитель: RZX action scoring, PFC danger override, CardScorer, stepCombatAndRaids, JointPlan.',
+    },
+    {
+      id: 'rzx_dialectic_field',
+      parentSystem: 'rzx_core',
+      name: 'DialecticField (Synthesis / Collapse / Echo)',
+      observability: 'OBSERVED',
+      status: alive.some((s) => Boolean(s.rzx.dialecticField && s.rzx.dialecticField.dominantSynthesis)) ? 'Active' : 'Suppressed',
+      expectedInput: '8 ResonantToken + модификаторы памяти/мемов/Mirror',
+      actualInput: `${alive.filter((s) => s.rzx.dialecticField).length} полей`,
+      outputCount: alive.reduce((a, s) => a + (s.rzx.dialecticField?.echoIds.length ?? 0), 0),
+      consequenceCount: alive.reduce((a, s) => a + (s.rzx.dialecticField?.collapsedIds.length ?? 0), 0),
+      notes: (() => {
+        const withDf = alive.filter((s) => s.rzx.dialecticField);
+        if (withDf.length === 0) return 'DialecticField не инициализировано.';
+        const avgConflict = withDf.reduce((a, s) => a + (s.rzx.dialecticField?.conflictEnergy ?? 0), 0) / withDf.length;
+        const avgCoherence = withDf.reduce((a, s) => a + (s.rzx.dialecticField?.coherence ?? 0), 0) / withDf.length;
+        const suppressed = withDf.reduce((a, s) => a + (s.rzx.dialecticField?.suppressedIds.length ?? 0), 0);
+        const echoed = withDf.reduce((a, s) => a + (s.rzx.dialecticField?.echoIds.length ?? 0), 0);
+        return `conflict=${avgConflict.toFixed(2)}, coherence=${avgCoherence.toFixed(2)}, suppressed=${suppressed}, echoed=${echoed} (collapse недеструктивен).`;
+      })(),
+    },
+    {
+      id: 'rzx_pfc_inhibition',
+      parentSystem: 'rzx_core',
+      name: 'PFC Inhibition & Override',
+      observability: 'OBSERVED',
+      status: alive.some((s) => s.rzx.lastDecisionTrace?.pfcInhibited) ? 'Active' : 'Suppressed',
+      expectedInput: 'Риск, threat, horizon, Mirror, conflictEnergy',
+      actualInput: `${alive.filter((s) => s.rzx.lastDecisionTrace).length} трасс`,
+      outputCount: alive.filter((s) => s.rzx.lastDecisionTrace?.pfcInhibited).length,
+      consequenceCount: alive.filter((s) => Boolean(s.rzx.lastDecisionTrace?.pfcReason)).length,
+      notes: (() => {
+        const sample = alive.find((s) => s.rzx.lastDecisionTrace?.pfcInhibited)?.rzx.lastDecisionTrace;
+        return sample ? `Пример: ${sample.pfcReason}` : 'Ожидание ингибирующего вмешательства PFC.';
+      })(),
+    },
+    {
+      id: 'rzx_decision_trace',
+      parentSystem: 'rzx_core',
+      name: 'RZX Decision Trace (Causal Chain)',
+      observability: 'OBSERVED',
+      status: alive.some((s) => (s.rzx.lastDecisionTrace?.causalChain?.length ?? 0) > 0) ? 'Active' : 'Suppressed',
+      expectedInput: 'Полный цикл Perception→Memory→DialecticField→Limbic→PFC→Mirror→Action',
+      actualInput: `${alive.filter((s) => (s.rzx.lastDecisionTrace?.appliedOperators?.length ?? 0) > 0).length} трасс с операторами`,
+      outputCount: alive.filter((s) => s.rzx.lastDecisionTrace).length,
+      consequenceCount: alive.reduce((a, s) => a + (s.rzx.lastDecisionTrace?.causalChain?.length ?? 0), 0),
+      notes: (() => {
+        const s = alive.find((x) => (x.rzx.lastDecisionTrace?.causalChain?.length ?? 0) > 0);
+        return s?.rzx.lastDecisionTrace?.causalChain?.slice(-3).join(' → ') ?? 'Трасса ещё не собрана.';
+      })(),
     },
     {
       id: 'rzx_memory',
@@ -835,26 +886,26 @@ export function buildObservatorySnapshot(
     {
       id: 'rzx_feedback',
       parentSystem: 'rzx_core',
-      name: 'FeedbackLoop',
+      name: 'FeedbackLoop (Cards + World + Raids)',
       observability: 'OBSERVED',
       status: alive.some((s) => s.rzx.lastFeedback.length > 0) ? 'Active' : 'Suppressed',
-      expectedInput: 'Ожидаемый vs фактический исход',
+      expectedInput: 'Ожидаемый vs фактический исход (действия, карты, рейды)',
       actualInput: `${alive.reduce((a, s) => a + s.rzx.lastFeedback.length, 0)} записей`,
       outputCount: alive.reduce((a, s) => a + s.rzx.lastFeedback.length, 0),
-      consequenceCount: alive.reduce((a, s) => a + s.rzx.lastFeedback.length, 0),
-      notes: 'Сдвигает bias ResonantToken.',
+      consequenceCount: alive.reduce((a, s) => a + Object.keys(s.rzx.cardOutcomeMemory ?? {}).length, 0),
+      notes: 'Сдвигает bias ResonantToken, DialecticField echo, PFC inhibition и cardOutcomeMemory.',
     },
     {
       id: 'rzx_card_selection',
       parentSystem: 'action_cards',
-      name: 'Card Selection (4-Layer Neutral)',
+      name: 'Card Selection (4-Layer Neutral + RZX Full)',
       observability: 'OBSERVED',
       status: totalSelections > 0 ? (dominantCards[0]?.sharePct > 30 ? 'Dominant' : 'Active') : 'Suppressed',
-      expectedInput: 'Репертуар + RZX + необходимость',
+      expectedInput: 'Репертуар + tokens + operators + DialecticField + Mirror + PFC + cardOutcomeMemory',
       actualInput: `${totalSelections} выборов`,
       outputCount: totalSelections,
-      consequenceCount: totalSelections,
-      notes: `Покрытие каталога: ${cards.length - neverUsedCards.length}/${cards.length}.`,
+      consequenceCount: auditLog.filter((a) => Boolean(a.outcome)).length,
+      notes: `Покрытие каталога: ${cards.length - neverUsedCards.length}/${cards.length}. С исходом/обратной связью: ${auditLog.filter((a) => Boolean(a.feedback)).length}/${auditLog.length}.`,
     },
     {
       id: 'comm_rumor_drift',
@@ -960,9 +1011,9 @@ export function buildObservatorySnapshot(
   const foodExistsWhileHungry = totalHubGrain > 15 && hungerBins.critical > 0;
 
   const deathsByCause: Record<string, number> = {};
-  const deathLog = (ss as unknown as { deathLog?: Array<{ cause?: string }> })?.deathLog ?? [];
+  const deathLog = (ss as unknown as { deathLog?: Array<{ category?: string; cause?: string }> })?.deathLog ?? [];
   for (const d of deathLog) {
-    const c = d.cause ?? 'unknown';
+    const c = d.category ?? d.cause ?? 'unknown';
     deathsByCause[c] = (deathsByCause[c] ?? 0) + 1;
   }
   if (deathLog.length === 0 && dead.length > 0) {

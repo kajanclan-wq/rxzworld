@@ -7,6 +7,7 @@
  */
 
 import { hashString, createInitialRzxState } from './rzx';
+import { getCalibratedExpeditionBaseRange } from './rzxPredictiveMotivation';
 import {
   type ActorKnowledgeStore,
   type BattlefieldSite,
@@ -807,6 +808,26 @@ export function stepCorpseEcology(state: WorldState): number {
       corpse.nextDecayCheckTick = state.tick + 240;
     }
   }
+  // Bounded autonomous undead corpse awareness & raising (real cost, proximity & unguarded checks; never free spawns!)
+  if (state.tick > 0 && state.tick % 48 === 0) {
+    const undeadActors = state.subjects.filter(
+      (s) => s.alive && (s.species ?? s.biology?.species) === 'undead' && s.energy >= 0.24,
+    );
+    const raisedPerFaction = new Set<string>();
+    for (const corpse of state.corpses!) {
+      if (corpse.bodyState === 'DESTROYED_REMAINS' || corpse.bodyState === 'REANIMATED' || corpse.bodyState === 'BURIED') continue;
+      if ((corpse.guardedByIds?.length ?? 0) > 0) continue;
+      const actor = undeadActors.find(
+        (u) => !raisedPerFaction.has(u.factionId ?? 'undead') && dist2(u.pos, corpse.pos) <= 280,
+      );
+      if (!actor) continue;
+      const res = attemptReanimation(state, corpse.id, actor);
+      if (res.ok) {
+        raisedPerFaction.add(actor.factionId ?? 'undead');
+        changed++;
+      }
+    }
+  }
   return changed;
 }
 
@@ -994,10 +1015,12 @@ export function attemptReanimation(
   const nearBarrow = state.hubs.find(
     (h) => h.siteType === 'barrow' && h.factionId === initiator.factionId && dist2(h.pos, corpse.pos) <= 220,
   );
-  // Real cost: timber/energy/stone
+  // Real cost: timber (preferred), else stone, else higher personal ritual energy drain (NEVER free revival!)
   const hub = nearBarrow ?? state.hubs.find((h) => h.id === initiator.homeHubId);
-  const timberCost = 3;
-  if (initiator.energy < 0.14 || (hub && hub.stores.timber < timberCost)) {
+  const timberCost = nearBarrow ? 2 : 3;
+  const hasTimber = Boolean(hub && hub.stores.timber >= timberCost);
+  const hasStone = Boolean(hub && hub.stores.stone >= 2);
+  if (!hasTimber && !hasStone && initiator.energy < 0.28) {
     return { ok: false, reason: 'Недостаточно ресурсов/энергии для обряда (нет бесплатного возрождения)' };
   }
 
@@ -1012,9 +1035,16 @@ export function attemptReanimation(
   if (form === 'zombie' && corpse.fleshAmount < 0.2) form = 'skeleton';
   if (form === 'skeleton' && corpse.boneQuality < 0.35) form = 'wraith';
 
-  // Spend resources
-  initiator.energy = clamp01(initiator.energy - 0.12);
-  if (hub) hub.stores.timber = Math.max(0, hub.stores.timber - timberCost);
+  // Spend real resources (timber -> stone -> heavier energy cost)
+  if (hasTimber && hub) {
+    hub.stores.timber = Math.max(0, hub.stores.timber - timberCost);
+    initiator.energy = clamp01(initiator.energy - 0.12);
+  } else if (hasStone && hub) {
+    hub.stores.stone = Math.max(0, hub.stores.stone - 2);
+    initiator.energy = clamp01(initiator.energy - 0.16);
+  } else {
+    initiator.energy = clamp01(initiator.energy - 0.26);
+  }
 
   // Success chance depends on body state, barrow proximity & initiator state
   const chance = clamp01(
@@ -1338,6 +1368,91 @@ export function evaluateOrcPreyFeeding(
   return { action: 'none', reason: 'Сытость' };
 }
 
+export interface OrcCorpseEcologyStats {
+  corpsesDiscoveredByOrcs: number;
+  corpsesConsumedByOrcs: number;
+  fleshEatenTotal: number;
+  biomassDeniedToUndead: number;
+  trophiesLooted: number;
+}
+
+/**
+ * Live physical Orc corpse consumption & competition with Undead reanimation.
+ * Corpses are consumed GRADUALLY — fleshAmount decreases step-by-step, transitioning
+ * FRESH_CORPSE -> PARTIALLY_CONSUMED -> BONES_ONLY -> DESTROYED_REMAINS.
+ * Consumed biomass is permanently unavailable to undead reanimation!
+ */
+export function stepOrcCorpseAndPreyEcology(state: WorldState): OrcCorpseEcologyStats {
+  const holder = state as unknown as { __orcCorpseStats?: OrcCorpseEcologyStats };
+  if (!holder.__orcCorpseStats) {
+    holder.__orcCorpseStats = {
+      corpsesDiscoveredByOrcs: 0,
+      corpsesConsumedByOrcs: 0,
+      fleshEatenTotal: 0,
+      biomassDeniedToUndead: 0,
+      trophiesLooted: 0,
+    };
+  }
+  const stats = holder.__orcCorpseStats;
+  const corpses = state.corpses ?? [];
+  if (corpses.length === 0) return stats;
+
+  for (const orc of state.subjects) {
+    if (!orc.alive) continue;
+    const sp = orc.species ?? orc.biology?.species ?? 'human';
+    if (sp !== 'orc') continue;
+    if (orc.energy >= 0.72) continue;
+
+    const hub = state.hubs.find((h) => h.id === orc.homeHubId);
+    if (!hub) continue;
+    const decision = evaluateOrcPreyFeeding(state, orc, hub);
+    if (decision.action === 'eat_trophy' && (hub.trophyMeat ?? 0) >= 1) {
+      hub.trophyMeat = Number(((hub.trophyMeat ?? 0) - 1).toFixed(2));
+      orc.energy = clamp01(orc.energy + 0.34);
+      continue;
+    }
+
+    const edible = corpses.find(
+      (c) =>
+        dist2(c.pos, orc.pos) <= 130 &&
+        (c.bodyState === 'FRESH_CORPSE' || c.bodyState === 'PARTIALLY_CONSUMED' || c.bodyState === 'DECOMPOSING') &&
+        c.fleshAmount > 0.15,
+    );
+    if (!edible) continue;
+    stats.corpsesDiscoveredByOrcs += 1;
+
+    const d = dist2(orc.pos, edible.pos);
+    if (d > 14) {
+      orc.targetPos = { ...edible.pos };
+      continue;
+    }
+
+    // Gradual physical consumption (NEVER instant vanish on first bite!)
+    const bite = Number(Math.min(edible.fleshAmount, 0.35).toFixed(2));
+    edible.fleshAmount = Number((edible.fleshAmount - bite).toFixed(2));
+    orc.energy = clamp01(orc.energy + bite * 0.68);
+    stats.fleshEatenTotal = Number((stats.fleshEatenTotal + bite).toFixed(2));
+    stats.biomassDeniedToUndead = Number((stats.biomassDeniedToUndead + bite).toFixed(2));
+
+    if (edible.fleshAmount <= 0.15) {
+      edible.fleshAmount = 0;
+      edible.integrity = Number(Math.max(0.05, edible.integrity - 0.55).toFixed(2));
+      edible.boneQuality = Number(Math.max(0, edible.boneQuality - 0.25).toFixed(2));
+      edible.bodyState = edible.boneQuality > 0.2 ? 'SKELETAL_REMAINS' : 'DESTROYED_REMAINS';
+      edible.lastStateChangeTick = state.tick;
+      edible.history.push({ tick: state.tick, event: `Полностью объеден орком ${orc.name}`, actorId: orc.id });
+      stats.corpsesConsumedByOrcs += 1;
+      stats.trophiesLooted += 1;
+    } else if (edible.fleshAmount < 0.7) {
+      edible.bodyState = 'PARTIALLY_CONSUMED';
+      edible.integrity = Number(Math.max(0.1, edible.integrity - 0.2).toFixed(2));
+      edible.lastStateChangeTick = state.tick;
+      edible.history.push({ tick: state.tick, event: `Частично объеден орком ${orc.name} (-${bite.toFixed(2)} плоти)`, actorId: orc.id });
+    }
+  }
+  return stats;
+}
+
 // === Typed Expeditions, Faction Range Profiles & Anti-Spam Budgets ===
 
 export function calculateDynamicExpeditionRange(
@@ -1347,7 +1462,7 @@ export function calculateDynamicExpeditionRange(
   members: Subject[],
 ): number {
   const sp = origin.foundingSpecies ?? 'human';
-  const base = FACTION_BASE_EXPEDITION_RANGE[sp] * MISSION_RANGE_MULT[missionType];
+  const base = getCalibratedExpeditionBaseRange(state, sp) * MISSION_RANGE_MULT[missionType];
   const avgEnergy = members.length ? members.reduce((a, m) => a + m.energy, 0) / members.length : 0.7;
   const foodSupply = sp === 'undead' ? 1.15 : clamp01((origin.stores.grain + (origin.trophyMeat ?? 0) * 2) / 50) * 0.65 + 0.45;
   const orgBonus = 0.8 + (origin.orgProfile?.institutionStrength ?? 0.5) * 0.35;

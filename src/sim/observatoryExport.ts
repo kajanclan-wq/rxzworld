@@ -312,16 +312,27 @@ export function buildAuditCategoryBlocks(
           | {
               deathLog?: Array<{
                 tick?: number;
+                npcId?: string;
+                npcName?: string;
                 subjectId?: string;
                 subjectName?: string;
                 species?: string;
+                category?: string;
                 cause?: string;
                 summary?: string;
+                hungerAtDeath?: number;
+                thirstAtDeath?: number;
+                fatigueAtDeath?: number;
+                integrityAtDeath?: number;
+                preventable?: boolean;
+                failureReasons?: string[];
               }>;
             }
           | undefined
       )?.deathLog ?? [];
+    const futureTickAnomalies = deathLog.filter((d) => (d.tick ?? 0) > snap.tick).length;
     const lines: string[] = [
+      `ExportSnapshotTick=${snap.tick} | FutureTickAnomalies=${futureTickAnomalies}`,
       `Energy avg/min=${snap.survival.avgEnergy}/${snap.survival.minEnergy} | Hydration avg/min=${snap.survival.avgHydration}/${snap.survival.minHydration} | Fatigue avg/max=${snap.survival.avgFatigue}/${snap.survival.maxFatigue} | Integrity avg=${snap.survival.avgIntegrity}`,
       `Hunger healthy/hungry/critical: ${snap.survival.hungerBins.healthy}/${snap.survival.hungerBins.hungry}/${snap.survival.hungerBins.critical}`,
       `Thirst healthy/thirsty/critical: ${snap.survival.thirstBins.healthy}/${snap.survival.thirstBins.thirsty}/${snap.survival.thirstBins.critical}`,
@@ -335,7 +346,17 @@ export function buildAuditCategoryBlocks(
       ),
       `--- Death Log (${deathLog.length}) ---`,
       ...(deathLog.length > 0
-        ? deathLog.map((d) => `- [t${d.tick}] ${d.subjectId}(${d.subjectName},${d.species}) cause=${d.cause} summary="${d.summary}"`)
+        ? deathLog.map((d) => {
+            const id = d.npcId ?? d.subjectId ?? 'unknown-id';
+            const name = d.npcName ?? d.subjectName ?? 'unknown-name';
+            const cause = d.category ?? d.cause ?? 'unknown';
+            const futureFlag = (d.tick ?? 0) > snap.tick ? ' [FUTURE_TICK_ANOMALY]' : '';
+            const vitals =
+              d.hungerAtDeath !== undefined
+                ? ` h=${d.hungerAtDeath} t=${d.thirstAtDeath} f=${d.fatigueAtDeath} i=${d.integrityAtDeath} prev=${Boolean(d.preventable)}`
+                : '';
+            return `- [t${d.tick ?? '?'}]${futureFlag} ${id}(${name},${d.species ?? '?'}) cause=${cause}${vitals} summary="${d.summary ?? ''}"`;
+          })
         : ['(записей в deathLog нет)']),
     ];
     blocks.push({

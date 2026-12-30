@@ -1,0 +1,1127 @@
+# RZX — TOTAL PROJECT FORENSIC RECONSTRUCTION, INTEGRATION COMPLETION & VISUAL WORLD AUDIT
+
+## MASTER DIRECTIVE: FULL HISTORY-TO-IMPLEMENTATION RECONCILIATION
+
+**Mission:** Conduct a comprehensive reconstruction of the entire project from its development history, previous specifications, implementation attempts, current source code, simulation behavior, data structures, assets, graphical representation and runtime integration.
+
+Then complete all missing, abandoned, partially implemented, disconnected, incorrectly represented or visually absent elements.
+
+This is not a normal code review.
+
+This is not a request to add a few graphical assets.
+
+This is not a request to write a report and stop.
+
+This is a project-wide reconciliation and completion operation.
+
+The objective is to make the actual project converge toward the full system that has been specified throughout its development history.
+
+The work must cover both:
+
+1. **Functional reconstruction:** entities, systems, behaviors, mechanics, data, relationships, dependencies, execution paths and integrations.
+2. **Visual reconstruction:** models, textures, materials, animations, effects, interfaces, environmental representations, equipment, interactions and feedback.
+
+The final project must have coherent functional and visual representations of its implemented systems.
+
+---
+
+# PART I — RECONSTRUCT THE DEVELOPMENT HISTORY
+
+## 1. Examine the entire available development conversation
+
+Review the complete available conversation history and development process, including:
+
+- initial project descriptions;
+- architecture specifications;
+- master prompts;
+- supplementary prompts and addenda;
+- implementation instructions;
+- follow-up corrections;
+- bug reports;
+- audit results;
+- proposed systems;
+- explicitly requested integrations;
+- test requirements;
+- visual requirements;
+- implementation reports;
+- later changes that superseded earlier requirements.
+
+Do not inspect only the latest prompt.
+
+The project history is a specification source.
+
+Recover every distinct requested system, entity, mechanic, relationship, interaction, visual element and acceptance criterion.
+
+### Search for unfinished commitments
+
+Pay particular attention to statements indicating:
+
+- implement;
+- connect;
+- integrate;
+- add;
+- complete;
+- finish;
+- fix;
+- replace;
+- extend;
+- test;
+- visualize;
+- animate;
+- preserve;
+- make autonomous;
+- make functional;
+- expose in Observatory;
+- support in the world;
+- add to the existing system.
+
+Search for features that were mentioned repeatedly but may have never reached implementation.
+
+Search for systems that were implemented only partially.
+
+Search for work that was interrupted by a later task.
+
+Search for features that were implemented in code but never connected to the runtime.
+
+Search for systems that were demonstrated in a prototype but never integrated into the main simulation.
+
+### Preserve development context
+
+For every recovered requirement, identify:
+
+- where it originated;
+- whether it was mandatory or exploratory;
+- whether it was later revised;
+- whether it conflicts with a newer requirement;
+- what implementation was expected;
+- what other systems it depends on.
+
+Do not treat speculative brainstorming as an unconditional implementation requirement.
+
+Distinguish between:
+
+1. explicit implementation requirements;
+2. accepted architectural decisions;
+3. exploratory concepts;
+4. rejected or superseded ideas;
+5. unresolved proposals.
+
+Do not silently discard a requirement merely because it is difficult or absent from the current code.
+
+---
+
+# PART II — FORENSIC REPOSITORY RECONSTRUCTION
+
+## 2. Inspect the complete actual project
+
+Inspect the repository and its real structure.
+
+Include:
+
+- source code;
+- core architecture;
+- simulation systems;
+- NPC systems;
+- RZX implementation;
+- data definitions;
+- configuration;
+- assets;
+- 3D models;
+- textures;
+- materials;
+- animations;
+- shaders;
+- UI;
+- rendering;
+- audio where relevant;
+- test suites;
+- development tools;
+- Observatory;
+- persistence;
+- save data;
+- build configuration;
+- experimental and legacy modules.
+
+Do not rely exclusively on filenames.
+
+Search actual symbols, references, imports, call sites, runtime registration and execution paths.
+
+Identify:
+
+- systems that are actually instantiated;
+- systems that are imported but never used;
+- functions that are never called;
+- entities that exist only as types;
+- definitions that have no runtime consumers;
+- cards that are selectable but not executable;
+- actions that can execute but cannot produce the intended outcome;
+- data that is written but never read;
+- visual assets that are never referenced;
+- references to assets that do not exist;
+- UI that displays placeholder data;
+- prototype modules that are not integrated;
+- duplicate implementations under different names;
+- old implementations that conflict with newer ones.
+
+## 3. Reconstruct the actual runtime graph
+
+Do not treat the codebase as a collection of independent files.
+
+Trace real runtime connections.
+
+For each important system, establish:
+
+- initialization;
+- registration;
+- input sources;
+- dependencies;
+- execution entry points;
+- state mutations;
+- output consumers;
+- persistence;
+- visual consumers;
+- test coverage.
+
+Build a dependency graph.
+
+An entity is not considered integrated merely because another module imports its type.
+
+Verify that the actual runtime can reach and use it.
+
+---
+
+# PART III — MASTER ENTITY AND RELATIONSHIP REGISTRY
+
+## 4. Create a canonical project-wide entity registry
+
+Create a structured inventory of all relevant entities.
+
+Include entities that are:
+
+- fully implemented;
+- partially implemented;
+- represented only by interfaces or types;
+- represented only by data definitions;
+- referenced by other systems but missing;
+- described in previous specifications but absent from code;
+- present only as prototypes;
+- present only visually;
+- present only in simulation logic;
+- duplicated under different names.
+
+The registry must include, as applicable:
+
+- NPCs;
+- species;
+- factions;
+- settlements;
+- buildings;
+- objects;
+- resources;
+- equipment;
+- tools;
+- items;
+- inventories;
+- containers;
+- programs;
+- recipes;
+- blueprints;
+- cards;
+- actions;
+- motives;
+- needs;
+- emotions;
+- memories;
+- memes;
+- relationships;
+- beliefs;
+- claims;
+- evidence;
+- reputations;
+- institutions;
+- rulers;
+- judges;
+- guards;
+- decrees;
+- armies;
+- expeditions;
+- trade agreements;
+- contracts;
+- roads;
+- routes;
+- natural resources;
+- environmental features;
+- world events;
+- visual assets;
+- animations;
+- UI components;
+- other entities referenced by the project.
+
+Do not limit the registry to these examples.
+
+Recover the complete set from actual code and development history.
+
+## 5. Record entity status precisely
+
+Every registry entry must have a clear status:
+
+- SPECIFIED_ONLY;
+- MENTIONED_ONLY;
+- DATA_DEFINED;
+- TYPE_DEFINED;
+- PROTOTYPE;
+- IMPLEMENTED_UNCONNECTED;
+- CONNECTED_UNVERIFIED;
+- FUNCTIONAL_VERIFIED;
+- VISUAL_ONLY;
+- VISUAL_MISSING;
+- PARTIALLY_IMPLEMENTED;
+- BROKEN;
+- DUPLICATED;
+- SUPERSEDED;
+- BLOCKED;
+- NOT_APPLICABLE.
+
+Do not use vague labels such as "mostly done" without an explanation.
+
+For each entity, record:
+
+- canonical identifier;
+- current name;
+- aliases;
+- source requirements;
+- source files;
+- implementation status;
+- runtime registration;
+- dependencies;
+- systems that reference it;
+- systems that consume it;
+- systems that produce or modify it;
+- persistence status;
+- visual representation;
+- animation representation;
+- test coverage;
+- known defects;
+- next required action.
+
+Maintain traceability from each entity back to its originating requirement.
+
+## 6. Build a relationship and dependency registry
+
+An entity must not be considered complete independently of its required relationships.
+
+Record relationships such as:
+
+- owns;
+- contains;
+- equips;
+- uses;
+- creates;
+- repairs;
+- destroys;
+- produces;
+- consumes;
+- transports;
+- observes;
+- remembers;
+- communicates;
+- teaches;
+- learns;
+- believes;
+- distrusts;
+- evaluates;
+- trades;
+- governs;
+- commands;
+- depends on;
+- visually represents;
+- animates;
+- persists;
+- executes.
+
+Every important relationship must have:
+
+- source entity;
+- target entity;
+- relationship type;
+- expected behavior;
+- actual implementation;
+- runtime call path;
+- validation method;
+- current status.
+
+Search for missing links in both directions.
+
+For example:
+
+If a crafting system references a hammer, verify that the hammer actually exists as a valid item definition and can be instantiated.
+
+If the hammer exists, verify that inventory can contain it.
+
+If inventory contains it, verify that ActionProgram can use it.
+
+If ActionProgram uses it, verify that physical execution produces an outcome.
+
+If the outcome damages the hammer, verify durability changes.
+
+If durability reaches a critical state, verify repair or replacement becomes possible.
+
+If the hammer is visible, verify the visual object corresponds to the same item instance.
+
+Do not accept isolated partial implementations as complete chains.
+
+---
+
+# PART IV — REQUIREMENT-TO-IMPLEMENTATION RECONCILIATION
+
+## 7. Create a master requirement matrix
+
+For every recovered development requirement, compare:
+
+1. What was requested.
+2. What architecture was proposed.
+3. What currently exists.
+4. What is actually connected.
+5. What happens at runtime.
+6. What is visible to the player.
+7. What tests prove it.
+8. What remains missing.
+
+Assign a gap classification:
+
+### A. Implemented but not visualized
+
+The simulation works, but the player cannot see or understand the result.
+
+Action: connect or create appropriate visual representation.
+
+### B. Implemented but disconnected
+
+The entity or system exists but does not receive inputs or produce outputs for the intended consumer.
+
+Action: restore the correct integration.
+
+### C. Partially implemented
+
+Some structures or behaviors exist, but essential functionality is missing.
+
+Action: finish the implementation.
+
+### D. Prototype only
+
+A test or experimental implementation exists but has not been integrated into the actual game.
+
+Action: evaluate it, preserve useful work and integrate or replace it.
+
+### E. Mentioned but not implemented
+
+The requirement exists in project history but no functional implementation exists.
+
+Action: create the missing entity or system using existing architectural contracts.
+
+### F. Referenced but missing
+
+One system expects another entity, but no usable implementation exists.
+
+Action: locate an equivalent existing entity or create the missing canonical entity, then connect all consumers.
+
+### G. Duplicate implementation
+
+Multiple systems represent the same concept independently.
+
+Action: establish a canonical implementation and migrate consumers without losing behavior or saved data.
+
+### H. Incorrect implementation
+
+The entity exists but behaves differently from the accepted specification.
+
+Action: correct the behavior and add tests.
+
+### I. Functionally complete but visually incomplete
+
+Action: add models, UI, animations, effects and visual state transitions.
+
+### J. Visually present but functionally fake
+
+Action: connect visual elements to authoritative simulation state and real execution.
+
+---
+
+# PART V — RECONSTRUCT MISSING ENTITIES AND SYSTEMS
+
+## 8. Do not create unnecessary duplicates
+
+When a requirement references a missing entity:
+
+1. Search the entire project for an equivalent implementation.
+2. Search for aliases and different terminology.
+3. Search for compatible data structures.
+4. Search for prototypes.
+5. Search for existing visual assets.
+6. Determine whether the missing element is a new concept or only a missing connection.
+
+If an equivalent entity already exists, reuse it.
+
+If a canonical entity exists but lacks required properties, extend it.
+
+If two implementations overlap, reconcile them.
+
+Only create a new entity when the existing architecture cannot correctly represent the requirement.
+
+## 9. Create genuinely missing entities
+
+When an entity is absent, do not merely add an empty type or placeholder.
+
+Implement the complete required entity contract.
+
+This may include:
+
+- identity;
+- data;
+- lifecycle;
+- state transitions;
+- ownership;
+- dependencies;
+- creation;
+- modification;
+- destruction;
+- runtime registration;
+- persistence;
+- validation;
+- system consumers;
+- visual representation;
+- animation;
+- tests.
+
+When an entity belongs to another existing subsystem, create it there and connect the requesting system through an explicit contract.
+
+Do not put every missing entity into one enormous central module.
+
+Preserve separation of responsibilities.
+
+## 10. Repair all broken references
+
+Search for:
+
+- missing IDs;
+- stale identifiers;
+- invalid references;
+- dangling dependencies;
+- mismatched enums;
+- incompatible data contracts;
+- unresolved assets;
+- missing event listeners;
+- missing registry entries;
+- missing runtime registrations;
+- consumers that expect obsolete structures.
+
+Correct the references.
+
+Add integrity validation where useful.
+
+Ensure that creating a new entity automatically makes it available to the systems that are supposed to consume it.
+
+Do not use silent fallback values to conceal missing implementations.
+
+---
+
+# PART VI — VISUAL AND GRAPHICAL RECONSTRUCTION
+
+## 11. Conduct a full visual inventory
+
+Audit every visual element that the game claims to support.
+
+Include:
+
+- terrain;
+- biomes;
+- vegetation;
+- settlements;
+- buildings;
+- interiors;
+- objects;
+- resources;
+- NPC bodies;
+- species anatomy;
+- faces;
+- clothing;
+- armor;
+- weapons;
+- tools;
+- containers;
+- carried equipment;
+- crafting stations;
+- construction stages;
+- destruction;
+- damage;
+- weather;
+- lighting;
+- environmental effects;
+- projectiles;
+- combat effects;
+- interaction effects;
+- UI;
+- maps;
+- status indicators;
+- inventory screens;
+- crafting interfaces;
+- trade interfaces;
+- Observatory and developer panels.
+
+Compare the visual inventory with the entity registry.
+
+For every entity that requires a visible representation, establish:
+
+- whether an asset exists;
+- whether it is valid;
+- whether it is loaded;
+- whether it is referenced;
+- whether it is instantiated;
+- whether it responds to state changes;
+- whether its animations work;
+- whether its appearance reflects simulation state.
+
+## 12. Visual completion requirements
+
+Where visual representation is missing or incomplete:
+
+- create or adapt appropriate models;
+- create or adapt textures;
+- configure materials;
+- establish scale and attachment points;
+- connect collision and physics where required;
+- connect animations;
+- implement state-dependent visual changes;
+- connect UI representation;
+- verify rendering in the actual runtime.
+
+Use the existing rendering architecture and asset pipeline.
+
+Do not add unrelated rendering frameworks or duplicate asset systems.
+
+Do not replace existing assets unnecessarily.
+
+Preserve the project's established visual identity and style.
+
+Do not introduce generic placeholder graphics where a meaningful project-specific representation is required.
+
+## 13. Visual states must reflect real simulation states
+
+A visual element must represent the actual authoritative entity.
+
+Examples:
+
+- damaged equipment must visibly reflect damage;
+- destroyed buildings must not look operational;
+- construction must visibly progress through actual stages;
+- NPCs must wear their actual equipped clothing;
+- tools must appear when physically carried or used;
+- inventory UI must show actual item instances;
+- containers must show their contents where appropriate;
+- resource piles must reflect real quantities;
+- trade interfaces must show actual proposed and transferred objects;
+- social and political events must display information known to the player;
+- animation must correspond to actual ActionProgram execution.
+
+Do not create visual effects that imply an action succeeded when the simulation rejected it.
+
+Do not create visual objects that have no corresponding simulation identity when they are supposed to be physical objects.
+
+## 14. Animation audit
+
+Search all existing animations and action execution systems.
+
+Verify:
+
+- movement;
+- idle;
+- work;
+- gathering;
+- crafting;
+- construction;
+- tool use;
+- combat;
+- interaction;
+- carrying;
+- equipping;
+- removing equipment;
+- trading;
+- gestures;
+- social behavior;
+- damage;
+- death;
+- recovery.
+
+For every missing animation:
+
+1. determine whether an existing animation can be reused;
+2. identify required new animation;
+3. identify triggering ActionProgram or action state;
+4. identify required objects and attachment points;
+5. connect animation timing to actual simulation progress;
+6. verify interruption and failure behavior.
+
+An NPC must not visually hammer a nonexistent object or perform a crafting animation while the crafting system is idle.
+
+## 15. UI and player feedback
+
+Audit all interfaces against actual game capabilities.
+
+Ensure that important implemented systems are observable and usable through appropriate interfaces.
+
+Check:
+
+- inventory;
+- equipment;
+- item details;
+- crafting;
+- learned knowledge;
+- trade;
+- ownership;
+- construction;
+- character status;
+- social information;
+- reputation;
+- political systems;
+- event notifications;
+- map and world information;
+- developer diagnostics.
+
+Do not expose information that the player character does not know unless it is explicitly a developer tool.
+
+Separate player-facing interfaces from omniscient debug views.
+
+---
+
+# PART VII — SYSTEM-WIDE INTEGRATION AUDIT
+
+## 16. Trace every important cross-system dependency
+
+The project must be audited as a connected simulation.
+
+Check all relevant interactions between:
+
+- RZX and NPC motivation;
+- RZX and perception;
+- RZX and memory;
+- RZX and memes;
+- RZX and ActionProgram;
+- RZX and cards;
+- cards and physical execution;
+- construction and economy;
+- crafting and inventories;
+- items and equipment;
+- equipment and appearance;
+- equipment and capacity;
+- trade and ownership;
+- material possessions and reputation;
+- social beliefs and communication;
+- knowledge and cultural transmission;
+- subjective world models and prediction;
+- world events and feedback;
+- factions and individual NPC behavior;
+- institutions and physical actions;
+- world state and visual representation.
+
+Do not assume a connection exists because two modules refer to similar concepts.
+
+Trace actual runtime execution.
+
+## 17. Preserve the RZX causal architecture
+
+RZX must remain the cognitive and organizational foundation.
+
+Preserve the established separation between:
+
+- objective world state;
+- NPC perception;
+- subjective world models;
+- memory;
+- memes and knowledge;
+- DialecticField;
+- motivation and emotion;
+- PFC evaluation and inhibition;
+- SharedIntent;
+- ActionProgram execution;
+- physical outcomes;
+- FeedbackLoop.
+
+Do not bypass RZX with direct scripted NPC decisions.
+
+Do not replace cognitive behavior with hardcoded faction rules.
+
+Do not turn the project into a conventional collection of independent FSMs or scripted behaviors.
+
+When an integration requires a new decision, route it through the existing cognitive and action architecture.
+
+---
+
+# PART VIII — REVISIT PREVIOUSLY REQUESTED SYSTEMS
+
+## 18. Explicitly check all previously specified major systems
+
+Use the complete available development history to determine the applicable requirements.
+
+At minimum, check the status and actual integration of:
+
+- RZX core and DialecticField;
+- tokens and operators;
+- Mirror;
+- PFC;
+- memory systems;
+- FeedbackLoop;
+- SharedIntent;
+- programmable action and knowledge systems;
+- subjective world model and predictive rollouts;
+- NPC communication;
+- rumors and social epistemics;
+- fear propagation and social information buffering;
+- friendship and social behavior;
+- accusation, defense and reputation;
+- emergent justice and courts;
+- rulers, judges and guards;
+- decrees and revocations;
+- card system and card lifecycle;
+- RZX Advisor;
+- construction and housing;
+- physical economy;
+- resource ownership and transport;
+- crafting and tools;
+- inventory and equipment;
+- material culture and trade;
+- faction biology and culture;
+- expedition ecology;
+- corpses and undead ecology;
+- armies and military coordination;
+- diplomacy and political organization;
+- roads and logistics;
+- population survival;
+- economy and settlement autonomy;
+- Observatory and diagnostics;
+- player-facing strategic and physical interfaces.
+
+This list is a minimum audit checklist, not a declaration that all items are implemented or that every speculative concept must be activated.
+
+If an item was rejected or superseded, document that status instead of implementing it.
+
+If a system was implemented after an earlier prompt, verify the latest implementation rather than relying on old audit findings.
+
+## 19. Check the complete history of unresolved work
+
+Search the development history for requirements that were:
+
+- postponed;
+- deferred;
+- marked as future work;
+- implemented only in a limited version;
+- described as a prototype;
+- reported as partially complete;
+- discovered to be broken;
+- scheduled for a later phase;
+- accidentally omitted from later master prompts.
+
+Recover them and incorporate them into the master registry.
+
+Do not assume that the newest master prompt contains every requirement from previous discussions.
+
+---
+
+# PART IX — IMPLEMENTATION PRIORITY AND EXECUTION
+
+## 20. Build a dependency-aware completion plan
+
+Do not fix features in arbitrary order.
+
+Prioritize:
+
+1. broken foundational contracts;
+2. missing canonical entities;
+3. invalid or dangling references;
+4. disconnected runtime systems;
+5. incomplete physical execution paths;
+6. missing persistence;
+7. missing visual representations;
+8. missing animations;
+9. missing interfaces;
+10. balancing and polish.
+
+A missing foundational entity may block several downstream systems.
+
+Resolve root dependencies before cosmetic symptoms.
+
+## 21. Implement in vertical slices
+
+For each significant system, complete one real end-to-end path.
+
+Example:
+
+NPC motivation → selected intent → physical requirements → object availability → ActionProgram → physical action → state change → visual feedback → persistence → tests.
+
+Do not mark a system complete after implementing only its data model.
+
+For each slice, verify:
+
+- real inputs;
+- real runtime execution;
+- real state change;
+- actual dependent-system consumption;
+- visual representation;
+- save/load;
+- failure handling;
+- deterministic tests.
+
+## 22. Avoid destructive mass rewrites
+
+Preserve working architecture and data.
+
+Before replacing a subsystem:
+
+- inspect all consumers;
+- identify compatibility requirements;
+- identify save migration requirements;
+- identify visual dependencies;
+- identify tests;
+- establish a rollback path.
+
+Do not delete an old system simply because a new one appears cleaner.
+
+First prove that the replacement covers the existing functionality.
+
+Do not create parallel systems that compete to own the same state.
+
+---
+
+# PART X — AUTOMATED VALIDATION AND CONTINUOUS RECONCILIATION
+
+## 23. Create integrity checks
+
+Where practical, add automated checks for:
+
+- entities without required definitions;
+- missing runtime registration;
+- dangling references;
+- unused definitions;
+- unresolved asset references;
+- missing visual representations;
+- missing animations;
+- invalid dependency cycles;
+- duplicate canonical entities;
+- invalid ownership relationships;
+- item duplication;
+- missing persistence;
+- unhandled lifecycle states;
+- systems with no consumers;
+- declared actions with no executor;
+- executable actions with no physical effect;
+- visual objects with no authoritative entity.
+
+Use static checks where possible and runtime tests where necessary.
+
+## 24. Add a project completion Observatory
+
+Extend the existing developer tools with a project-wide reconciliation view.
+
+It should expose:
+
+### Entity registry
+- total entities;
+- status distribution;
+- implemented;
+- partial;
+- prototype;
+- missing;
+- disconnected;
+- visually missing;
+- broken;
+- duplicated.
+
+### Relationship registry
+- valid relationships;
+- missing relationships;
+- unresolved dependencies;
+- broken runtime paths;
+- unused consumers;
+- incomplete chains.
+
+### Visual registry
+- entities requiring models;
+- missing models;
+- missing textures;
+- missing animations;
+- unresolved asset references;
+- assets not instantiated;
+- visual states inconsistent with simulation state.
+
+### Requirement traceability
+- recovered historical requirements;
+- implementation status;
+- source prompt or specification;
+- current evidence;
+- unresolved work.
+
+### Completion evidence
+- test status;
+- runtime scenario results;
+- screenshots or captured views where available;
+- build status;
+- simulation results;
+- known limitations.
+
+This panel is a developer tool and may expose information unavailable to the player.
+
+It must read actual project state and audit results rather than display manually invented completion percentages.
+
+---
+
+# PART XI — FINAL RECURSIVE AUDIT
+
+## 25. Repeat the reconciliation after implementation
+
+The first audit will reveal missing entities and relationships.
+
+Implementing them may reveal additional missing dependencies.
+
+Therefore, perform recursive passes.
+
+For every new entity:
+
+1. Register it.
+2. Identify its dependencies.
+3. Identify its consumers.
+4. Connect it.
+5. Add persistence.
+6. Add visual representation.
+7. Add animation where required.
+8. Add tests.
+9. Re-run relationship validation.
+
+Repeat until newly discovered dependencies no longer reveal unaddressed mandatory requirements.
+
+Do not stop after the first report.
+
+Do not stop after adding the initial missing elements.
+
+Do not stop after the first successful build.
+
+The final pass must examine the entire project again.
+
+---
+
+# PART XII — ACCEPTANCE CRITERIA
+
+## 26. The project is not complete merely because it compiles
+
+A successful build is necessary but insufficient.
+
+The work is complete only when:
+
+- all available historical requirements have been classified;
+- mandatory requirements have been reconciled with the implementation;
+- superseded requirements are documented;
+- missing entities have been created or correctly mapped to existing entities;
+- duplicate representations have been reconciled;
+- required relationships have been connected;
+- important runtime chains have been traced;
+- partially implemented systems have been completed or explicitly documented as blocked;
+- visual representations match actual simulation entities;
+- animations match actual actions;
+- UI reflects real state;
+- persistence is correct;
+- deterministic behavior is preserved where required;
+- regression tests pass;
+- representative scenarios demonstrate the integrated systems;
+- unresolved issues are explicitly listed.
+
+A feature is FUNCTIONALLY VERIFIED only if a test or reproducible runtime scenario demonstrates its actual behavior.
+
+A feature is VISUALLY VERIFIED only if its real representation is instantiated and correctly reflects its authoritative simulation state.
+
+A feature is INTEGRATED only if its expected producers and consumers are connected through actual runtime paths.
+
+---
+
+# PART XIII — FINAL REPORT
+
+## 27. Deliver a complete reconstruction report
+
+Provide:
+
+1. Development history recovered.
+2. All historical requirements classified.
+3. Canonical entity registry.
+4. Relationship and dependency graph.
+5. Existing functional systems.
+6. Existing visual systems.
+7. Missing entities.
+8. Missing relationships.
+9. Disconnected implementations.
+10. Abandoned prototypes.
+11. Incomplete implementations.
+12. Incorrect implementations.
+13. Duplicated implementations.
+14. Missing graphics and animations.
+15. Missing interfaces.
+16. Systems completed.
+17. New entities created.
+18. Existing entities reused.
+19. Integration work performed.
+20. Tests and simulation evidence.
+21. Build and performance results.
+22. Remaining blockers and unresolved work.
+
+For every major completed item, provide evidence.
+
+Clearly distinguish:
+
+- implemented and verified;
+- implemented but not verified;
+- partially implemented;
+- visually complete but functionally incomplete;
+- functionally complete but visually incomplete;
+- blocked;
+- not implemented;
+- intentionally excluded.
+
+Never report an implementation as complete merely because a type, interface, asset file or UI element exists.
+
+---
+
+# FINAL DIRECTIVE
+
+Treat the entire project as one evolving network of entities, relationships, behaviors, knowledge, physical objects and visual representations.
+
+The development history describes the intended system.
+
+The source code describes what was attempted.
+
+The runtime describes what actually happens.
+
+The graphics describe what the player can perceive.
+
+These four views must be reconciled.
+
+If a system references an entity that does not exist, create or locate the correct entity.
+
+If an entity exists but is disconnected, connect it.
+
+If an entity is implemented only as a prototype, complete or properly replace it.
+
+If a system works but is invisible, create the correct visual representation.
+
+If a visual object exists without functional backing, connect it to the real simulation.
+
+If two systems represent the same concept differently, reconcile them.
+
+If a previous requirement was forgotten during later development, recover it and integrate it.
+
+If a requirement was superseded, preserve the newer decision.
+
+Do not merely document missing work. Perform the implementation.
+
+Do not merely add graphics. Make them represent actual entities and actions.
+
+Do not merely connect modules by imports. Verify runtime causality.
+
+Do not merely pass tests. Demonstrate complete integrated behavior.
+
+**The goal is not to make the project look finished. The goal is to make the project actually become the system that its entire development history describes — and then make that real system visible, understandable and verifiable inside the game.**

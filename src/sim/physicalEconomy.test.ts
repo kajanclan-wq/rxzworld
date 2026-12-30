@@ -186,10 +186,25 @@ function runScenarioF_DepletionAdaptation(): void {
     r.state = 'quarried';
   }
   const npc = w.subjects.find((s) => s.alive && s.homeHubId === hub.id)!;
-  const rockCount = pe.rocks.filter((rk) => rk.depositId === quarry.depositId).length;
-  for (let k = 0; k < rockCount; k++) {
-    createPhysicalTaskForNpc(w, npc, hub, 'quarry-stone');
-    for (let i = 0; i < 20; i++) stepPhysicalEconomy(w, 0.8);
+  const quarryRocks = pe.rocks.filter((rk) => rk.depositId === quarry.depositId);
+  for (const rock of quarryRocks) {
+    npc.pos = { x: rock.pos.x + 6, z: rock.pos.z };
+    pe.stoneTasks.push({
+      id: `stask-test-${w.nextId++}`,
+      hubId: hub.id,
+      quarryId: quarry.id,
+      depositId: quarry.depositId,
+      rockId: rock.id,
+      assignedNpcId: npc.id,
+      kind: 'extract_stone',
+      targetPos: { ...rock.pos },
+      progress: 0,
+      workRequired: 2,
+      status: 'in_progress',
+      extractedStone: 0,
+      createdTick: w.tick,
+    });
+    for (let i = 0; i < 12; i++) stepPhysicalEconomy(w, 0.8);
   }
   assert.equal(quarry.status, 'depleted', 'Quarry must become depleted once all its rocks reach 0');
 

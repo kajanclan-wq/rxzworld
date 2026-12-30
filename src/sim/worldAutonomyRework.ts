@@ -17,6 +17,10 @@
  */
 
 import { hashString } from './rzx';
+import {
+  ensureCargoOwnershipState,
+  recordDefenseIncident,
+} from './physicalCargoAndOwnership';
 import type {
   Field,
   SettlementHub,
@@ -29,7 +33,17 @@ import {
   BUILDING_CATALOG,
   type EconomyResourceId,
 } from './settlementCatalogs';
-import { getSettlementEconomy, type ConstructionProject } from './settlementEconomy';
+import {
+  chooseAutonomousBuildingProposal,
+  computeSettlementNeeds,
+  getSettlementEconomy,
+  proposeConstructionProject,
+  type ConstructionProject,
+} from './settlementEconomy';
+import {
+  ensurePoliticsAndArmiesState,
+  formFractionalArmy,
+} from './politicsAndArmies';
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 const dist2 = (a: Vec2, b: Vec2): number => Math.hypot(a.x - b.x, a.z - b.z);
@@ -1362,8 +1376,25 @@ function triggerCrisisCouncil(state: WorldState, wa: WorldAutonomyState, msg: Me
         : residents.slice(0, 2);
 
   // ACTUALLY execute physical council orders on NPCs (march to intercept / shelter inside keep / negotiate!)
+  // Each NPC individually evaluates willingness via RZX (fear, loyalty, wounds) — never forced mindless obedience!
+  const joinedIds: string[] = [];
+  const refused: Array<{ npcId: string; reason: string }> = [];
   for (const npc of assignedNpcs) {
     if (chosenOption === 'send_warriors' || chosenOption === 'reinforce_patrol') {
+      const spNpc = npc.species ?? 'human';
+      const fear = npc.rzx?.limbic?.threat ?? 0.35;
+      const loy = npc.loyalty ?? 0.65;
+      const wounded = npc.integrity < 0.38;
+      if (spNpc !== 'undead' && ((wounded && fear > 0.45) || (loy < 0.3 && fear > 0.55))) {
+        refused.push({
+          npcId: npc.id,
+          reason: wounded ? `тяжёлое ранение (${Math.round(npc.integrity * 100)}%)` : `низкая лояльность (${Math.round(loy * 100)}%) и страх`,
+        });
+        const home = hub;
+        if (home) npc.targetPos = { ...home.pos };
+        continue;
+      }
+      joinedIds.push(npc.id);
       npc.targetPos = { ...msg.payload.pos };
       npc.aggression = clamp01(Math.max(npc.aggression ?? 0.3, 0.62));
       if (npc.rzx?.prefrontal) npc.rzx.prefrontal.focus = clamp01(npc.rzx.prefrontal.focus + 0.14);
@@ -1381,6 +1412,7 @@ function triggerCrisisCouncil(state: WorldState, wa: WorldAutonomyState, msg: Me
         mutated: false,
       });
     } else if (chosenOption === 'shelter_peasants' && hub) {
+      joinedIds.push(npc.id);
       npc.targetPos = { x: hub.pos.x, z: hub.pos.z };
       if (npc.rzx?.limbic) npc.rzx.limbic.threat = clamp01(npc.rzx.limbic.threat + 0.16);
       npc.memories.push({
@@ -1397,8 +1429,38 @@ function triggerCrisisCouncil(state: WorldState, wa: WorldAutonomyState, msg: Me
         mutated: false,
       });
     } else if (chosenOption === 'negotiate') {
+      joinedIds.push(npc.id);
       npc.targetPos = { ...msg.payload.pos };
       npc.aggression = clamp01(Math.min(npc.aggression ?? 0.25, 0.22));
+    }
+  }
+
+  // Connect Crisis Council defense decisions directly to causal Army mobilization:
+  // Threat -> Report -> Council -> Decision -> Mobilization -> Recruitment -> Army
+  let councilNote = '';
+  if (
+    hub &&
+    (chosenOption === 'send_warriors' || chosenOption === 'reinforce_patrol') &&
+    msg.payload.threatLevel >= 0.48
+  ) {
+    const pa = ensurePoliticsAndArmiesState(state);
+    const hasArmy = pa.armies.some((a) => a.ownerHubId === hub.id && a.memberIds.length > 0);
+    const loyalAvail = state.subjects.filter(
+      (s) => s.alive && s.homeHubId === hub.id && !pa.npcToArmyId[s.id] && (s.loyalty ?? 0.65) >= 0.35,
+    );
+    const isUndeadHub = (hub.foundingSpecies ?? 'human') === 'undead';
+    if (!hasArmy && loyalAvail.length >= 4 && (isUndeadHub || hub.stores.grain >= 14)) {
+      const mRes = formFractionalArmy(
+        state,
+        hub.id,
+        `Дружина «${hub.name}»`,
+        [hub.id],
+        0.4,
+      );
+      if (mRes.ok && mRes.army) {
+        mRes.army.targetPos = { ...msg.payload.pos };
+        councilNote = ` · созвана ${mRes.army.name} (${mRes.army.memberIds.length} бойцов)`;
+      }
     }
   }
 
@@ -1412,11 +1474,31 @@ function triggerCrisisCouncil(state: WorldState, wa: WorldAutonomyState, msg: Me
     chosenOption,
     assignedNpcIds: assignedNpcs.map((s) => s.id),
     status: 'executing',
-    summary: `Совет выбрал: ${chosenOption} (${assignedNpcs.length} исп.)`,
+    summary: `Совет выбрал: ${chosenOption} (присоединилось ${joinedIds.length}, отказалось ${refused.length})${councilNote}`,
   };
   wa.crisisResponses.push(cr);
   if (wa.crisisResponses.length > 30) wa.crisisResponses.shift();
   wa.telemetry.crisisResponsesCount += 1;
+
+  // Update linked DefenseIncident with council decision and real joined/refused counts
+  const co = ensureCargoOwnershipState(state);
+  const inc = co.defenseIncidents.find((d) => d.messengerTaskId === msg.id || (d.hubId === msg.targetHubId && d.status === 'active'));
+  if (inc) {
+    inc.councilId = cr.id;
+    inc.chosenOption = chosenOption;
+    inc.messengerOutcome = 'delivered';
+    for (const a of advisors) if (!inc.informedNpcIds.includes(a.id)) inc.informedNpcIds.push(a.id);
+    inc.mobilizedNpcIds = assignedNpcs.map((s) => s.id);
+    for (const id of joinedIds) {
+      if (!inc.joinedNpcIds.includes(id)) inc.joinedNpcIds.push(id);
+      co.telemetry.defenseJoinedCount += 1;
+    }
+    for (const rf of refused) {
+      inc.refusedNpcIds.push(rf);
+      co.telemetry.defenseRefusedCount += 1;
+    }
+    inc.outcomeNote = cr.summary;
+  }
   return cr;
 }
 
@@ -1484,7 +1566,17 @@ function stepPatrolsAndMessengers(state: WorldState, wa: WorldAutonomyState): vo
       if (wa.observations.length > 60) wa.observations.shift();
       wa.telemetry.threatsObserved += 1;
       if (reaction === 'send_messenger') {
-        dispatchPatrolMessenger(state, p, obs);
+        const msgTask = dispatchPatrolMessenger(state, p, obs);
+        recordDefenseIncident(state, {
+          hubId: p.hubId,
+          factionId: p.factionId,
+          threatPos: obs.pos,
+          threatActorIds: obs.strangerIds,
+          threatLevel: obs.perceivedThreat,
+          discoveredByNpcId: lead.id,
+          messengerTaskId: msgTask?.id,
+          causeIds: [obs.id],
+        });
       }
     }
   }
@@ -1497,6 +1589,13 @@ function stepPatrolsAndMessengers(state: WorldState, wa: WorldAutonomyState): vo
     if (!npc || !hub) {
       mt.status = 'intercepted';
       wa.telemetry.messengersIntercepted += 1;
+      const co = ensureCargoOwnershipState(state);
+      const inc = co.defenseIncidents.find((d) => d.messengerTaskId === mt.id);
+      if (inc) {
+        inc.messengerOutcome = 'intercepted';
+        inc.status = 'missed_warning';
+        inc.outcomeNote = 'Гонец погиб или перехвачен — поселение не получило предупреждение';
+      }
       continue;
     }
     npc.targetPos = { ...hub.pos };
@@ -1772,6 +1871,83 @@ function stepEmergentConflicts(state: WorldState, wa: WorldAutonomyState): void 
   }
 }
 
+/**
+ * NPC-motivated building project initiation (Need → Initiative → Project → Site → Resources → Workers → Construction).
+ * Keeps autoBuildingEnabled === false: NEVER spawns anonymous timer buildings! Only runs when a real living
+ * resident perceives a concrete hub deficit AND their RZX motivation/horizon supports initiating a project.
+ */
+export function maybeInitiateAutonomousBuildingProject(
+  state: WorldState,
+  _wa: WorldAutonomyState,
+): ConstructionProject | null {
+  const se = getSettlementEconomy(state);
+  let initiated: ConstructionProject | null = null;
+  for (const hub of state.hubs) {
+    if ((hub.foundingSpecies ?? 'human') === 'undead') continue;
+    const openProjects = se.projects.filter(
+      (p) => p.hubId === hub.id && !['operational', 'completed', 'abandoned', 'rejected', 'ruined'].includes(p.status),
+    );
+    if (openProjects.length >= 2) continue;
+
+    const needs = computeSettlementNeeds(state, hub);
+    const highestUrgency = Math.max(
+      needs.foodUrgency,
+      needs.housingUrgency,
+      needs.storageUrgency,
+      needs.defenseUrgency,
+      needs.toolUrgency,
+    );
+    if (highestUrgency < 0.5) continue;
+
+    const residents = state.subjects.filter((s) => s.alive && s.homeHubId === hub.id && !s.expeditionId);
+    if (residents.length === 0) continue;
+
+    // Pick a motivated resident whose RZX focus + horizon + intent actually favor building/planning
+    const candidate = residents
+      .map((s) => ({
+        s,
+        score:
+          (s.rzx.sharedIntent.actionKind === 'build' || s.rzx.sharedIntent.actionKind === 'craft-tools' ? 0.35 : 0) +
+          s.rzx.prefrontal.horizon * 0.3 +
+          s.rzx.prefrontal.focus * 0.25 +
+          (1 - s.fatigue) * 0.2,
+      }))
+      .sort((a, b) => b.score - a.score)[0];
+    if (!candidate || candidate.score < 0.48) continue;
+
+    const proposal = chooseAutonomousBuildingProposal(state, candidate.s, hub);
+    if (!proposal) continue;
+
+    const spec = BUILDING_CATALOG[proposal.buildingType];
+    const minTimber = spec?.cost?.timber ?? 4;
+    if (hub.stores.timber < Math.min(2, minTimber * 0.25)) continue;
+
+    const res = proposeConstructionProject(
+      state,
+      hub,
+      candidate.s,
+      proposal.buildingType,
+      proposal.orderId ? 'ruler_order' : 'autonomous_npc',
+      proposal.reason,
+      {
+        need: `${proposal.reason} (срочность=${highestUrgency.toFixed(2)})`,
+        perception: `${candidate.s.name} оценил дефицит в «${hub.name}»`,
+        memoryOrKnowledge: `опыт RZX (${candidate.s.memories.length} воспом.)`,
+        rzxState: `mode=${candidate.s.rzx.mode}, horizon=${candidate.s.rzx.prefrontal.horizon.toFixed(2)}, focus=${candidate.s.rzx.prefrontal.focus.toFixed(2)}`,
+        intent: `инициировать ${spec?.nameRu ?? proposal.buildingType}`,
+        resourceRequest: JSON.stringify(spec?.cost ?? {}),
+        projectNote: 'мотивированная инициатива жителя (autoBuildingEnabled=false)',
+      },
+      proposal.orderId,
+    );
+    if (res.project) {
+      initiated = res.project;
+      break; // At most 1 new project per hub check interval to stay organic
+    }
+  }
+  return initiated;
+}
+
 export function stepWorldAutonomyRework(state: WorldState, _dt: number): void {
   const wa = ensureWorldAutonomyState(state);
   stepFieldInfections(state, wa);
@@ -1780,6 +1956,9 @@ export function stepWorldAutonomyRework(state: WorldState, _dt: number): void {
   if (state.tick - wa.lastPatrolTick >= 6) {
     wa.lastPatrolTick = state.tick;
     stepPatrolsAndMessengers(state, wa);
+  }
+  if (state.tick > 0 && state.tick % 36 === 0) {
+    maybeInitiateAutonomousBuildingProject(state, wa);
   }
 }
 

@@ -25,12 +25,12 @@ import {
   chooseAutonomousBuildingProposal,
   computeSettlementNeeds,
   equipItemFromInventory,
-  executeCraftRecipe,
   getSettlementEconomy,
   proposeConstructionProject,
   repairItem,
   withdrawFromSettlementToNpc,
 } from './settlementEconomy';
+import { executeUnifiedCraftingProcess } from './programmableSkills';
 import { BUILDING_CATALOG } from './settlementCatalogs';
 
 function unitNoise(seed: number): number {
@@ -257,11 +257,11 @@ export function executeSettlementEconomyCard(
   }
 
   if (spec.actionKey === 'craft' && spec.recipeId) {
-    const r = executeCraftRecipe(state, actor, hub, spec.recipeId);
+    const r = executeUnifiedCraftingProcess(state, actor, hub, spec.recipeId, { autoEnsureProgram: true });
     if (r.ok && r.createdItem && (spec.recipeId === 'craft_wooden_spear' || spec.recipeId === 'craft_iron_sword')) {
       equipItemFromInventory(state, actor.id, r.createdItem.instanceId);
     }
-    return { outcome: r.ok ? 'completed' : 'blocked', note: r.reason };
+    return { outcome: r.ok ? 'completed' : 'blocked', note: r.reasonRu };
   }
 
   if (spec.actionKey === 'repair_tool') {

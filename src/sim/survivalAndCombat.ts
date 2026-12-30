@@ -159,6 +159,10 @@ export interface CombatExchangeInput {
   defenderWeaponDamage?: number;
   attackerArmorBonus?: number;
   defenderArmorBonus?: number;
+  attackerUnarmed?: boolean;
+  defenderUnarmed?: boolean;
+  attackerWeaponPenetration?: number; // 0..0.6
+  defenderWeaponPenetration?: number; // 0..0.6
   attackerGroupSize?: number;
   defenderGroupSize?: number;
   seed: number;
@@ -247,16 +251,27 @@ export function resolveBalancedCombatExchange(input: CombatExchangeInput): Comba
     rB,
   );
 
-  // Simultaneous combat exchange — loser ALWAYS strikes back effectively!
-  const mitigationB = Math.min(0.72, cB.armorRating + (input.defenderArmorBonus ?? 0));
-  const mitigationA = Math.min(0.72, cA.armorRating + (input.attackerArmorBonus ?? 0));
+  // Realistic armor mitigation (allows plate armor to meaningfully protect against ordinary strikes!)
+  const penA = clamp01(input.attackerWeaponPenetration ?? ((input.attackerWeaponDamage ?? 0) >= 12 ? 0.16 : 0));
+  const penB = clamp01(input.defenderWeaponPenetration ?? ((input.defenderWeaponDamage ?? 0) >= 12 ? 0.16 : 0));
+  const rawMitB = Math.min(0.86, cB.armorRating + (input.defenderArmorBonus ?? 0));
+  const rawMitA = Math.min(0.86, cA.armorRating + (input.attackerArmorBonus ?? 0));
+  const mitigationB = input.attackerUnarmed ? Math.min(0.92, rawMitB * 1.15) : Math.max(0, rawMitB - penA);
+  const mitigationA = input.defenderUnarmed ? Math.min(0.92, rawMitA * 1.15) : Math.max(0, rawMitA - penB);
+
+  // Explicit unarmed vs blunt vs lethal weapon balance:
+  // bare hands bruise (0.42x), primitive clubs bruise (0.85x), sharp/iron weapons threaten lethal wounds (1.25-1.55x)!
+  const dmgA = input.attackerWeaponDamage ?? 0;
+  const dmgB = input.defenderWeaponDamage ?? 0;
+  const unarmedScaleA = input.attackerUnarmed ? 0.42 : dmgA >= 12 ? 1.55 : dmgA >= 7 ? 1.25 : dmgA > 0 ? 0.85 : 1.0;
+  const unarmedScaleB = input.defenderUnarmed ? 0.42 : dmgB >= 12 ? 1.55 : dmgB >= 7 ? 1.25 : dmgB > 0 ? 0.85 : 1.0;
 
   const aWon = pA.attackPower - pB.defensePower * 0.28 >= pB.attackPower - pA.defensePower * 0.28;
   const edgeA = aWon ? 1.14 : 0.86;
   const edgeB = aWon ? 0.86 : 1.14;
 
-  const rawToB = (pA.rawOutput * 1.42 * edgeA * (1 - mitigationB)) / cB.damageResilience;
-  const rawToA = (pB.rawOutput * 1.42 * edgeB * (1 - mitigationA)) / cA.damageResilience;
+  const rawToB = (pA.rawOutput * 1.42 * edgeA * unarmedScaleA * (1 - mitigationB)) / cB.damageResilience;
+  const rawToA = (pB.rawOutput * 1.42 * edgeB * unarmedScaleB * (1 - mitigationA)) / cA.damageResilience;
 
   return {
     attackerWonExchange: aWon,
@@ -1171,10 +1186,22 @@ export function stepNpcSurvivalMetabolism(
     s.hydration = clamp01(s.hydration - dt * totalThirst);
   }
 
-  // Warmth with home shelter or expedition campfire
-  const hubWarmth = nearHome ? nearestHub.shelterLevel * 0.015 : 0;
-  const campWarmth = isCamping && camp?.hasCampfire ? 0.016 : activeExp && activeExp.cargo.timber > 0 ? 0.01 : 0;
-  s.warmth = clamp01(s.warmth - dt * (nightCold - Math.max(hubWarmth, campWarmth)));
+  // Warmth with home shelter/beacon or expedition campfire (undead are immune to biological hypothermia)
+  if (sp === 'undead') {
+    s.warmth = 1;
+  } else {
+    const hubWarmth = nearHome
+      ? nearestHub.shelterLevel * 0.026 + (nearestHub.beaconLit ? 0.012 : 0)
+      : 0;
+    const campWarmth = isCamping && camp?.hasCampfire ? 0.028 : activeExp && activeExp.cargo.timber > 0 ? 0.016 : 0;
+    s.warmth = clamp01(s.warmth - dt * (nightCold - Math.max(hubWarmth, campWarmth)));
+    if (s.warmth < 0.35 && !nearHome && !isCamping && (nearestHub.shelterLevel >= 0.25 || nearestHub.beaconLit)) {
+      const hd = Math.hypot(s.pos.x - nearestHub.pos.x, s.pos.z - nearestHub.pos.z);
+      if (hd <= 140) {
+        s.targetPos = { x: nearestHub.pos.x, z: nearestHub.pos.z };
+      }
+    }
+  }
 
   // Rest & fatigue handling (undead NEVER accumulate fatigue or sleep!)
   let recoveryRate = 0;

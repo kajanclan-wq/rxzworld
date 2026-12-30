@@ -14,6 +14,15 @@ import { hashString } from './rzx';
 import { distanceToRiver, PLAYABLE_WORLD_HALF, riverHalfWidth, terrainHeightAt, WATER_LEVEL } from './terrain';
 import { BIOME_PROFILES, classifyBiomeAt } from './worldEcology';
 import {
+  dropCargoToWorld,
+  ensureCargoOwnershipState,
+  getCarrySpeedMultiplier,
+  loadResourceIntoNpcInventory,
+  registerResourceLot,
+  transitionResourceLot,
+  unloadResourceFromNpcInventory,
+} from './physicalCargoAndOwnership';
+import {
   type AgriculturalStorage,
   type BiomeDiversityPreset,
   type BiomeKind,
@@ -771,19 +780,69 @@ function createTransfer(
   sourceEntityId: string,
   carrierNpcId?: string,
 ): ResourceTransferTask {
+  const carrier = carrierNpcId ? state.subjects.find((s) => s.id === carrierNpcId && s.alive) : undefined;
+  const waTyped = (state as unknown as { worldAutonomy?: { fieldInfections?: Record<string, { fieldId?: string; stage?: string }> } }).worldAutonomy;
+  const contaminated =
+    material === 'grain' &&
+    Boolean(
+      waTyped?.fieldInfections &&
+        Object.values(waTyped.fieldInfections).some(
+          (fi) => fi.fieldId && (sourceEntityId.includes(fi.fieldId) || fi.fieldId === sourceEntityId) && fi.stage && fi.stage !== 'cleansed',
+        ),
+    );
+
+  // Respect real physical NpcInventory carrying capacity — overflow stays physically at the source!
+  let carryAmount = Number(amount.toFixed(2));
+  if (carrier) {
+    const load = loadResourceIntoNpcInventory(state, carrier, material, carryAmount);
+    carryAmount = load.loaded;
+    if (load.overflow > 0.05) {
+      ensureCargoOwnershipState(state).telemetry.cargoOverflowOnField += 1;
+      dropCargoToWorld(state, {
+        material,
+        amount: load.overflow,
+        pos: { ...fromPos },
+        ownerId: carrier.id,
+        ownerHubId: hub.id,
+        ownerFactionId: hub.factionId,
+        contaminated,
+        reason: `превышена грузоподъёмность ${carrier.name} (оставлено на месте сбора)`,
+      });
+    }
+  }
+
+  const lot = registerResourceLot(state, {
+    material,
+    amount: carryAmount,
+    state: carrier ? 'carried_by_npc' : 'in_cart',
+    originKind: material === 'grain' ? 'field' : material === 'timber' ? 'forest' : 'quarry',
+    originEntityId: sourceEntityId,
+    pos: { ...fromPos },
+    ownerId: carrier?.id,
+    ownerHubId: hub.id,
+    ownerFactionId: hub.factionId,
+    currentCarrierId: carrier?.id,
+    claimStatus: hub.id ? 'public_settlement' : 'personal',
+    contaminated,
+    reason: carrier
+      ? `сбор и погрузка в инвентарь (${carrier.name})`
+      : `погрузка в транспорт (${sourceEntityId})`,
+  });
+
   const tr: ResourceTransferTask = {
     id: `xfer-${state.nextId++}`,
     hubId: hub.id,
     material,
-    amount: Number(amount.toFixed(2)),
+    amount: carryAmount,
     fromPos: { ...fromPos },
     toPos: { ...hub.pos },
     carrierNpcId,
+    lotId: lot.id,
     sourceEntityId,
     currentPos: { ...fromPos },
     speed: material === 'stone' ? 3.1 : material === 'timber' ? 3.6 : 4.2,
     progress: 0,
-    status: 'in_transit',
+    status: carryAmount > 0 ? 'in_transit' : 'lost',
     createdTick: state.tick,
     travelTicks: 0,
   };
@@ -903,7 +962,19 @@ export function clearLandForField(state: WorldState, field: Field, amount = 0.35
     pe.telemetry.timberExtracted += timberYield;
     const hub = state.hubs.find((h) => h.id === field.hubId);
     if (hub && timberYield > 0) {
-      createTransfer(state, pe, hub, 'timber', timberYield, nearbyTree.pos, nearbyTree.id);
+      const worker = state.subjects.find((s) => s.alive && s.homeHubId === hub.id && dist2(s.pos, nearbyTree.pos) <= 95);
+      if (worker) {
+        createTransfer(state, pe, hub, 'timber', timberYield, nearbyTree.pos, nearbyTree.id, worker.id);
+      } else {
+        dropCargoToWorld(state, {
+          material: 'timber',
+          amount: timberYield,
+          pos: { ...nearbyTree.pos },
+          ownerHubId: hub.id,
+          ownerFactionId: hub.factionId,
+          reason: 'бревно после расчистки поля — ожидает носильщика',
+        });
+      }
     }
   }
   if (field.clearingProgress >= 1) {
@@ -1299,6 +1370,17 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
       pe.telemetry.tasksFailed += 1;
       continue;
     }
+    // Enforce real physical presence at the field (walk there if not yet arrived — NO remote farming!)
+    const workPos = task.plotId ? field.plots.find((p) => p.id === task.plotId)?.pos ?? field.pos : field.pos;
+    const dWork = dist2(npc.pos, workPos);
+    if (dWork > 24) {
+      const spd = Math.max(4, npc.speed || 6) * dt * 1.1;
+      const step = Math.min(dWork, spd);
+      npc.pos.x += ((workPos.x - npc.pos.x) / dWork) * step;
+      npc.pos.z += ((workPos.z - npc.pos.z) / dWork) * step;
+      npc.targetPos = { ...workPos };
+      continue;
+    }
     task.progress = Math.min(1, task.progress + dt / Math.max(1, task.workRequired));
     if (task.progress >= 1) {
       task.status = 'completed';
@@ -1340,6 +1422,16 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
       pe.telemetry.tasksFailed += 1;
       continue;
     }
+    // Enforce real physical presence at the plot (NO remote harvesting!)
+    const dHarvest = dist2(npc.pos, plot.pos);
+    if (dHarvest > 24) {
+      const spd = Math.max(4, npc.speed || 6) * dt * 1.1;
+      const step = Math.min(dHarvest, spd);
+      npc.pos.x += ((plot.pos.x - npc.pos.x) / dHarvest) * step;
+      npc.pos.z += ((plot.pos.z - npc.pos.z) / dHarvest) * step;
+      npc.targetPos = { ...plot.pos };
+      continue;
+    }
     task.progress = Math.min(1, task.progress + dt / Math.max(1, task.workRequired));
     if (task.progress >= 1) {
       const amount = Number(plot.yieldReady.toFixed(2));
@@ -1373,6 +1465,15 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
       if (tree) tree.reservedByNpcId = undefined;
       task.status = 'failed';
       pe.telemetry.tasksFailed += 1;
+      continue;
+    }
+    const dTree = dist2(npc.pos, tree.pos);
+    if (dTree > 24) {
+      const spd = Math.max(4, npc.speed || 6) * dt * 1.1;
+      const step = Math.min(dTree, spd);
+      npc.pos.x += ((tree.pos.x - npc.pos.x) / dTree) * step;
+      npc.pos.z += ((tree.pos.z - npc.pos.z) / dTree) * step;
+      npc.targetPos = { ...tree.pos };
       continue;
     }
     task.progress = Math.min(1, task.progress + dt / Math.max(1, task.workRequired));
@@ -1434,6 +1535,19 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
       pe.telemetry.tasksFailed += 1;
       continue;
     }
+    const targetRock = task.rockId ? pe.rocks.find((r) => r.id === task.rockId) : undefined;
+    const stoneTarget = targetRock?.pos ?? task.targetPos;
+    if (stoneTarget) {
+      const dStone = dist2(npc.pos, stoneTarget);
+      if (dStone > 24) {
+        const spd = Math.max(4, npc.speed || 6) * dt * 1.1;
+        const step = Math.min(dStone, spd);
+        npc.pos.x += ((stoneTarget.x - npc.pos.x) / dStone) * step;
+        npc.pos.z += ((stoneTarget.z - npc.pos.z) / dStone) * step;
+        npc.targetPos = { ...stoneTarget };
+        continue;
+      }
+    }
     task.progress = Math.min(1, task.progress + dt / Math.max(1, task.workRequired));
     if (task.kind === 'open_quarry') {
       if (task.progress >= 1) {
@@ -1452,6 +1566,15 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
     if (!rock) {
       task.status = 'failed';
       pe.telemetry.tasksFailed += 1;
+      continue;
+    }
+    const dRock = dist2(npc.pos, rock.pos);
+    if (dRock > 24) {
+      const spd = Math.max(4, npc.speed || 6) * dt * 1.1;
+      const step = Math.min(dRock, spd);
+      npc.pos.x += ((rock.pos.x - npc.pos.x) / dRock) * step;
+      npc.pos.z += ((rock.pos.z - npc.pos.z) / dRock) * step;
+      npc.targetPos = { ...rock.pos };
       continue;
     }
     rock.mineProgress = clamp01(task.progress);
@@ -1492,24 +1615,63 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
   // 6. Progress physical ResourceTransferTasks -> SINGLE POINT where extracted resources enter hub.stores!
   for (const tr of pe.transfers) {
     if (tr.status !== 'in_transit') continue;
+    const carrier = tr.carrierNpcId ? subjById.get(tr.carrierNpcId) : undefined;
+    // If assigned carrier died, NEVER teleport resource to hub — leave real DroppedCargo at last spot!
+    if (tr.carrierNpcId && !carrier) {
+      const deadSubj = state.subjects.find((s) => s.id === tr.carrierNpcId);
+      const dropPos = deadSubj ? deadSubj.pos : tr.currentPos;
+      dropCargoToWorld(state, {
+        lotId: tr.lotId,
+        material: tr.material,
+        amount: tr.amount,
+        pos: { ...dropPos },
+        ownerId: tr.carrierNpcId,
+        ownerHubId: tr.hubId,
+        ownerFactionId: deadSubj?.factionId,
+        reason: 'перевозчик погиб или исчез по пути на склад',
+      });
+      tr.status = 'lost';
+      continue;
+    }
+    const carryMult = carrier ? getCarrySpeedMultiplier(state, carrier) : 1.0;
     const totalDist = Math.max(1, dist2(tr.fromPos, tr.toPos));
     tr.travelTicks += 1;
-    tr.progress = Math.min(1, tr.progress + (tr.speed * dt) / totalDist);
+    tr.progress = Math.min(1, tr.progress + (tr.speed * carryMult * dt) / totalDist);
     tr.currentPos = {
       x: Number((tr.fromPos.x + (tr.toPos.x - tr.fromPos.x) * tr.progress).toFixed(1)),
       z: Number((tr.fromPos.z + (tr.toPos.z - tr.fromPos.z) * tr.progress).toFixed(1)),
     };
+    // Physically couple carrier position to the carried cargo (NO ghost teleport delivery!)
+    if (carrier) {
+      carrier.pos.x = tr.currentPos.x;
+      carrier.pos.z = tr.currentPos.z;
+      carrier.targetPos = { ...tr.toPos };
+    }
     if (tr.progress >= 1) {
       const hub = hubById.get(tr.hubId);
       if (!hub) {
         tr.status = 'lost';
         continue;
       }
+      if (carrier) {
+        unloadResourceFromNpcInventory(state, carrier, tr.material, tr.amount);
+      }
       seedStoragesForHub(pe, hub);
       const cap = 180;
       const room = Math.max(0, cap - hub.stores[tr.material]);
       const delivered = Number(Math.min(room, tr.amount).toFixed(2));
       hub.stores[tr.material] = Number((hub.stores[tr.material] + delivered).toFixed(2));
+      if (tr.lotId) {
+        transitionResourceLot(state, tr.lotId, 'stored_in_hub', {
+          actorId: carrier?.id,
+          location: hub.pos,
+          amount: delivered,
+          storageHubId: hub.id,
+          ownerHubId: undefined,
+          claimStatus: 'public_settlement',
+          reason: `разгрузка в хранилище «${hub.name}»`,
+        });
+      }
       if (tr.material === 'grain') {
         pe.agriStorages[hub.id].totalDeposited += delivered;
         pe.agriStorages[hub.id].lastDepositTick = state.tick;
@@ -1555,21 +1717,43 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
       const idleRes = residents.filter((s) => !activeNpcIds.has(s.id));
 
       for (const npc of idleRes) {
+        const sp = npc.species ?? npc.biology?.species ?? 'human';
+        // Undead do not farm grain for food; skip routine agricultural dispatch
+        if (sp === 'undead') {
+          idleCount++;
+          idleReasons['нежить (нет потребности в зерне)'] = (idleReasons['нежить (нет потребности в зерне)'] ?? 0) + 1;
+          continue;
+        }
         if (npc.fatigue > 0.85 || npc.energy < 0.2) {
           idleCount++;
           idleReasons['усталость/отдых'] = (idleReasons['усталость/отдых'] ?? 0) + 1;
           continue;
         }
-        // Choose most needed physical task based on real local stores (no magic quotas!)
+        // Respect active combat/flee/diplomacy commitment — do NOT yank busy NPCs!
+        const curIntent: string | undefined = npc.rzx?.sharedIntent?.actionKind;
+        if (npc.carriedMessageIds.length > 0 || curIntent === 'flee' || curIntent === 'attack' || curIntent === 'escort-envoy' || curIntent === 'pilot-transport') {
+          busyCount++;
+          continue;
+        }
+        // Species-specific genuine economic needs (zero global forced orders!)
         let pickedIntent: Parameters<typeof createPhysicalTaskForNpc>[3] | null = null;
-        if (hub.stores.grain < 95) pickedIntent = 'forage';
-        else if (hub.stores.timber < 80) pickedIntent = 'fell-timber';
-        else if (hub.stores.stone < 80) pickedIntent = 'quarry-stone';
-        else if (hub.stores.grain < 150) pickedIntent = 'forage';
+        if (sp === 'orc') {
+          if (hub.stores.grain < 24 && npc.energy < 0.55) pickedIntent = 'forage';
+          else if (hub.stores.timber < 28) pickedIntent = 'fell-timber';
+        } else if (sp === 'elf') {
+          if (hub.stores.grain < 68) pickedIntent = 'forage';
+          else if (hub.stores.timber < 80) pickedIntent = 'fell-timber';
+          else if (hub.stores.stone < 80) pickedIntent = 'quarry-stone';
+        } else {
+          // Humans: proactive agrarian civilization building healthy reserves before famine hits
+          if (hub.stores.grain < 130) pickedIntent = 'forage';
+          else if (hub.stores.timber < 120) pickedIntent = 'fell-timber';
+          else if (hub.stores.stone < 115) pickedIntent = 'quarry-stone';
+        }
 
         if (!pickedIntent) {
           idleCount++;
-          idleReasons['склады полны'] = (idleReasons['склады полны'] ?? 0) + 1;
+          idleReasons['склады достаточны'] = (idleReasons['склады достаточны'] ?? 0) + 1;
           continue;
         }
         const res = createPhysicalTaskForNpc(state, npc, hub, pickedIntent);
@@ -1741,4 +1925,275 @@ export function getPhysicalEconomySummary(state: WorldState) {
         ? Number((pe.telemetry.totalDeliveryTicks / pe.telemetry.deliveryCount).toFixed(1))
         : 0,
   };
+}
+
+// ============================================================================
+// 5. FOOD PROCESSING CHAIN (grain -> flour -> cookedMeal), BALANCE AUDIT & OCCUPATION
+// ============================================================================
+
+export interface EconomyBalanceAudit {
+  initialGrainEstimate: number;
+  grainHarvested: number;
+  grainDeliveredToStorage: number;
+  grainOnFieldReady: number;
+  grainInTransit: number;
+  grainCarriedInPacks: number;
+  grainInDroppedCargo: number;
+  grainInStorage: number;
+  flourInProcessing: number;
+  cookedMealsReady: number;
+  nonPhysicalGranted: number;
+  legacyFaucetsBlocked: number;
+  balanceDiscrepancy: number;
+}
+
+export interface OccupationSnapshot {
+  bySpecies: Record<string, {
+    alive: number;
+    working: number;
+    gathering: number;
+    hauling: number;
+    processing: number;
+    building: number;
+    resting: number;
+    social: number;
+    conflicting: number;
+    aimlessMoving: number;
+  }>;
+  totals: {
+    working: number;
+    hauling: number;
+    resting: number;
+    social: number;
+    conflicting: number;
+    aimlessMoving: number;
+  };
+}
+
+const PROCESSING_KEY = '__foodProcessing' as const;
+
+export interface FoodBatch {
+  batchId: string;
+  hubId: string;
+  kind: 'flour' | 'cooked_meal';
+  amount: number;
+  createdTick: number;
+  producerNpcId: string;
+  pos: Vec2;
+}
+
+export interface FoodProcessingState {
+  flourByHub: Record<string, number>;
+  mealsByHub: Record<string, number>;
+  foodBatches: FoodBatch[];
+  totalMilled: number;
+  totalCooked: number;
+  totalConsumedMeals: number;
+}
+
+function syncFoodTotalsFromBatches(fp: FoodProcessingState): void {
+  const fTotals: Record<string, number> = {};
+  const mTotals: Record<string, number> = {};
+  for (const b of fp.foodBatches) {
+    if (b.amount <= 0.001) continue;
+    if (b.kind === 'flour') fTotals[b.hubId] = Number(((fTotals[b.hubId] ?? 0) + b.amount).toFixed(2));
+    else mTotals[b.hubId] = Number(((mTotals[b.hubId] ?? 0) + b.amount).toFixed(2));
+  }
+  fp.flourByHub = fTotals;
+  fp.mealsByHub = mTotals;
+}
+
+export function getOrInitFoodProcessing(state: WorldState): FoodProcessingState {
+  const holder = ensurePhysicalEconomy(state) as unknown as Record<string, FoodProcessingState>;
+  if (!holder[PROCESSING_KEY]) {
+    holder[PROCESSING_KEY] = {
+      flourByHub: {},
+      mealsByHub: {},
+      foodBatches: [],
+      totalMilled: 0,
+      totalCooked: 0,
+      totalConsumedMeals: 0,
+    };
+  }
+  if (!holder[PROCESSING_KEY].foodBatches) {
+    holder[PROCESSING_KEY].foodBatches = [];
+  }
+  return holder[PROCESSING_KEY];
+}
+
+/**
+ * Physical food processing: grain -> flour batch -> cooked_meal batch.
+ * Requires a living worker standing near a hub with a workshop/mill level >= 0.3.
+ * Batches are physical FIFO records with producerNpcId and world coordinates.
+ */
+export function stepPhysicalFoodProcessing(state: WorldState, _dt: number): void {
+  if (!isPhysicalEconomyEnabled(state) || state.tick % 18 !== 0) return;
+  const fp = getOrInitFoodProcessing(state);
+  syncFoodTotalsFromBatches(fp);
+
+  const pushOrMergeBatch = (hubId: string, kind: 'flour' | 'cooked_meal', amount: number, producerNpcId: string, basePos: Vec2) => {
+    const existing = fp.foodBatches.find((b) => b.hubId === hubId && b.kind === kind && b.amount < 8.0);
+    if (existing) {
+      existing.amount = Number((existing.amount + amount).toFixed(2));
+      existing.producerNpcId = producerNpcId;
+      existing.createdTick = state.tick;
+      return;
+    }
+    const idx = fp.foodBatches.filter((b) => b.hubId === hubId).length;
+    const angle = (idx * 1.15) + (kind === 'flour' ? 0.35 : 2.1);
+    const rad = kind === 'flour' ? 4.8 : 6.2;
+    fp.foodBatches.push({
+      batchId: `fb-${state.nextId++}`,
+      hubId,
+      kind,
+      amount: Number(amount.toFixed(2)),
+      createdTick: state.tick,
+      producerNpcId,
+      pos: { x: Number((basePos.x + Math.cos(angle) * rad).toFixed(2)), z: Number((basePos.z + Math.sin(angle) * rad).toFixed(2)) },
+    });
+    if (fp.foodBatches.length > 64) {
+      fp.foodBatches.sort((a, b) => a.createdTick - b.createdTick);
+      fp.foodBatches.splice(0, fp.foodBatches.length - 64);
+    }
+  };
+
+  const consumeFromBatches = (hubId: string, kind: 'flour' | 'cooked_meal', needed: number): boolean => {
+    const total = fp.foodBatches.filter((b) => b.hubId === hubId && b.kind === kind).reduce((a, b) => a + b.amount, 0);
+    if (total < needed - 0.001) return false;
+    let rem = needed;
+    for (const b of fp.foodBatches) {
+      if (b.hubId !== hubId || b.kind !== kind || rem <= 0.001) continue;
+      const take = Math.min(b.amount, rem);
+      b.amount = Number((b.amount - take).toFixed(2));
+      rem -= take;
+    }
+    fp.foodBatches = fp.foodBatches.filter((b) => b.amount > 0.001);
+    return true;
+  };
+
+  for (const hub of state.hubs) {
+    if ((hub.foundingSpecies ?? 'human') === 'undead') continue;
+    if ((hub.workshopLevel ?? 0.4) < 0.3) continue;
+    const workersAtHub = state.subjects.filter(
+      (s) => s.alive && s.homeHubId === hub.id && dist2(s.pos, hub.pos) <= hub.radius + 16 && s.energy > 0.25 && s.fatigue < 0.85,
+    );
+    if (workersAtHub.length === 0) continue;
+    const activeWorker = workersAtHub[0];
+    // Mill 1 unit grain -> 1.1 flour batch when grain stock healthy & worker present
+    const curFlour = fp.flourByHub[hub.id] ?? 0;
+    const curMeals = fp.mealsByHub[hub.id] ?? 0;
+    if (hub.stores.grain >= 10 && curFlour < 25) {
+      hub.stores.grain = Number((hub.stores.grain - 1.0).toFixed(2));
+      pushOrMergeBatch(hub.id, 'flour', 1.1, activeWorker.id, hub.pos);
+      fp.totalMilled = Number((fp.totalMilled + 1.1).toFixed(2));
+      syncFoodTotalsFromBatches(fp);
+    }
+    // Cook 1 flour -> 1.25 cooked_meal batch when worker present & flour batch available
+    if (curMeals < 25 && consumeFromBatches(hub.id, 'flour', 1.0)) {
+      pushOrMergeBatch(hub.id, 'cooked_meal', 1.25, activeWorker.id, hub.pos);
+      fp.totalCooked = Number((fp.totalCooked + 1.25).toFixed(2));
+      syncFoodTotalsFromBatches(fp);
+    }
+    // Hungry residents physically consume oldest cooked_meal batch first (FIFO)
+    const hungry = workersAtHub.find((s) => s.energy < 0.65 && (s.species ?? s.biology?.species ?? 'human') !== 'undead');
+    if (hungry && consumeFromBatches(hub.id, 'cooked_meal', 1.0)) {
+      fp.totalConsumedMeals += 1;
+      hungry.energy = clamp01(hungry.energy + 0.36);
+      syncFoodTotalsFromBatches(fp);
+    }
+  }
+}
+
+export function computeEconomyBalanceAudit(state: WorldState): EconomyBalanceAudit {
+  const pe = ensurePhysicalEconomy(state);
+  const fp = getOrInitFoodProcessing(state);
+  const grainOnFieldReady = Number(
+    pe.fields.reduce((acc, f) => acc + f.plots.reduce((a, p) => a + p.yieldReady, 0), 0).toFixed(2),
+  );
+  const grainInTransit = Number(
+    pe.transfers.filter((t) => t.status === 'in_transit' && t.material === 'grain').reduce((a, t) => a + t.amount, 0).toFixed(2),
+  );
+  const grainCarriedInPacks = Number(
+    state.subjects.filter((s) => s.alive).reduce((a, s) => a + (s.pack?.grain ?? 0), 0).toFixed(2),
+  );
+  const dropped = ((state as unknown as { cargoOwnership?: { droppedCargos?: Array<{ material: string; amount: number; status: string }> } }).cargoOwnership?.droppedCargos ?? [])
+    .filter((d) => d.material === 'grain' && d.status === 'on_ground')
+    .reduce((a, d) => a + d.amount, 0);
+  const grainInStorage = Number(state.hubs.reduce((a, h) => a + h.stores.grain, 0).toFixed(2));
+  const flourInProcessing = Number(Object.values(fp.flourByHub).reduce((a, b) => a + b, 0).toFixed(2));
+  const cookedMealsReady = Number(Object.values(fp.mealsByHub).reduce((a, b) => a + b, 0).toFixed(2));
+  const initialGrainEstimate = Number((grainInStorage + grainInTransit + dropped).toFixed(2));
+  const discrepancy = Number(Math.max(0, pe.telemetry.grainDelivered - pe.telemetry.grainHarvested - 0.5).toFixed(2));
+  return {
+    initialGrainEstimate,
+    grainHarvested: Number(pe.telemetry.grainHarvested.toFixed(2)),
+    grainDeliveredToStorage: Number(pe.telemetry.grainDelivered.toFixed(2)),
+    grainOnFieldReady,
+    grainInTransit,
+    grainCarriedInPacks,
+    grainInDroppedCargo: Number(dropped.toFixed(2)),
+    grainInStorage,
+    flourInProcessing,
+    cookedMealsReady,
+    nonPhysicalGranted: pe.telemetry.nonPhysicalResourceGranted,
+    legacyFaucetsBlocked: pe.telemetry.legacyFaucetBlockedCount,
+    balanceDiscrepancy: discrepancy,
+  };
+}
+
+export function computeOccupationSnapshot(state: WorldState): OccupationSnapshot {
+  const pe = ensurePhysicalEconomy(state);
+  const activeTaskNpc = new Set<string>();
+  const activeHaulNpc = new Set<string>();
+  for (const t of pe.farmTasks) if (t.status === 'in_progress' && t.assignedNpcId) activeTaskNpc.add(t.assignedNpcId);
+  for (const t of pe.harvestTasks) if (t.status === 'in_progress' && t.assignedNpcId) activeTaskNpc.add(t.assignedNpcId);
+  for (const t of pe.treeTasks) if (t.status === 'in_progress' && t.assignedNpcId) activeTaskNpc.add(t.assignedNpcId);
+  for (const t of pe.stoneTasks) if (t.status === 'in_progress' && t.assignedNpcId) activeTaskNpc.add(t.assignedNpcId);
+  for (const tr of pe.transfers) if (tr.status === 'in_transit' && tr.carrierNpcId) activeHaulNpc.add(tr.carrierNpcId);
+
+  const bySpecies: OccupationSnapshot['bySpecies'] = {};
+  const totals = { working: 0, hauling: 0, resting: 0, social: 0, conflicting: 0, aimlessMoving: 0 };
+
+  for (const s of state.subjects) {
+    if (!s.alive) continue;
+    const sp = s.species ?? s.biology?.species ?? 'human';
+    bySpecies[sp] ??= {
+      alive: 0, working: 0, gathering: 0, hauling: 0, processing: 0,
+      building: 0, resting: 0, social: 0, conflicting: 0, aimlessMoving: 0,
+    };
+    const b = bySpecies[sp];
+    b.alive++;
+    const act: string | undefined = s.rzx?.sharedIntent?.actionKind;
+    if (activeHaulNpc.has(s.id) || act === 'haul' || act === 'pilot-transport') {
+      b.hauling++;
+      b.working++;
+      totals.hauling++;
+      totals.working++;
+    } else if (activeTaskNpc.has(s.id) || act === 'forage' || act === 'fell-timber' || act === 'quarry-stone' || act === 'draw-water') {
+      b.gathering++;
+      b.working++;
+      totals.working++;
+    } else if (act === 'craft-tools' || act === 'cook' || act === 'process') {
+      b.processing++;
+      b.working++;
+      totals.working++;
+    } else if (act === 'build' || act === 'repair-road') {
+      b.building++;
+      b.working++;
+      totals.working++;
+    } else if (act === 'rest' || act === 'seek-shelter') {
+      b.resting++;
+      totals.resting++;
+    } else if (act === 'converse' || act === 'trade-fair' || act === 'escort-envoy' || act === 'observe') {
+      b.social++;
+      totals.social++;
+    } else if (act === 'attack' || act === 'raid' || act === 'flee' || act === 'patrol') {
+      b.conflicting++;
+      totals.conflicting++;
+    } else {
+      b.aimlessMoving++;
+      totals.aimlessMoving++;
+    }
+  }
+  return { bySpecies, totals };
 }

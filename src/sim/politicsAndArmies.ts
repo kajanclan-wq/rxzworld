@@ -22,6 +22,17 @@ import type {
   Vec2,
   WorldState,
 } from './types';
+import {
+  bumpHubContextVersion,
+  dispatchPoliticalMessage,
+  ensurePoliticalEscalationState,
+  evaluateLeaderPoliticalCrisis,
+  getOrCreateLeaderRelation,
+  interpretPoliticalActionCulturally,
+  recordConflictOrigin,
+  recordDivergentPoliticalEvent,
+  type ConflictOriginCategory,
+} from './politicalEscalation';
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 const dist2 = (a: Vec2, b: Vec2): number => Math.hypot(a.x - b.x, a.z - b.z);
@@ -871,6 +882,33 @@ export function secedeFromSuzerain(
   if (!edge.warReasons.includes('secession_attempt')) edge.warReasons.push('secession_attempt');
   edge.grievanceBtoA = clamp01(edge.grievanceBtoA + 0.45);
   pa.telemetry.secessionsCount += 1;
+  bumpHubContextVersion(state, vassalHubId);
+  bumpHubContextVersion(state, prevId);
+  const rel = getOrCreateLeaderRelation(state, vassalHubId, prevId);
+  rel.legitimacyRecognition = clamp01(rel.legitimacyRecognition - 0.35);
+  rel.trust = clamp01(rel.trust - 0.25);
+  rel.historicalGrudge = clamp01(rel.historicalGrudge + 0.22);
+  rel.stanceTowardRuler = Math.max(-1, rel.stanceTowardRuler - 0.4);
+  recordDivergentPoliticalEvent(state, {
+    kind: 'succession',
+    hubA: vassalHubId,
+    hubB: prevId,
+    summary: `Отделение «${vassalHubId}» от сюзерена «${prevId}»: ${reason}`,
+    beliefA: 'expired',
+    beliefB: 'violated',
+    distortionB: 0.35,
+  });
+  recordConflictOrigin(state, {
+    categories: ['political', 'broken_obligation', 'distant_settlement'],
+    hubA: vassalHubId,
+    hubB: prevId,
+    actorIds: [vas.leaderId, prev?.leaderId].filter(Boolean) as string[],
+    immediateReason: reason,
+    brokenObligation: true,
+    politicalMotives: ['secession', 'autonomy_claim'],
+    resolution: 'split',
+    outcomeNote: `Поселение «${vassalHubId}» вышло из вассалитета «${prevId}»`,
+  });
   return { ok: true, previousSuzerainId: prevId };
 }
 
@@ -956,22 +994,53 @@ export function evaluateProposalByRzx(
   const isA = edge.hubA === prop.toHubId;
   const trust = isA ? edge.trustAtoB : edge.trustBtoA;
   const grievance = isA ? edge.grievanceAtoB : edge.grievanceBtoA;
-  const fear = leader?.rzx?.limbic?.threat ?? 0.3;
+  const lRel = getOrCreateLeaderRelation(state, prop.toHubId, prop.fromHubId);
+  const fear = Math.max(leader?.rzx?.limbic?.threat ?? 0.3, lRel.fear * 0.65);
   const pride = 1 - (leader?.rzx?.limbic?.valence ?? 0.5) * 0.3;
   const powerRatio = from.militaryPower / Math.max(1, to.militaryPower);
   const grainNeed = (state.hubs.find((h) => h.id === prop.toHubId)?.stores.grain ?? 30) < 25 ? 0.25 : 0;
+  const cultGap = 1 - lRel.culturalAffinity;
 
-  // Non-automatic RZX decision: pride can reject even good offers, fear can accept harsh ones!
+  // Cultural interpretation modifies perceived fairness & offense on sensitive demands
+  let culturalPenalty = 0;
+  let culturalLabelNote = '';
+  if (prop.kind === 'demand_submission' || prop.kind === 'ultimatum' || prop.kind === 'demand_surrender') {
+    const ci = interpretPoliticalActionCulturally(state, prop.fromHubId, prop.toHubId, 'levy_demand');
+    culturalPenalty = ci.perceivedOffense * 0.35;
+    culturalLabelNote = ci.labelRu;
+  } else if (prop.kind === 'trade_agreement' && cultGap >= 0.35) {
+    culturalPenalty = cultGap * 0.14;
+  }
+
+  // Non-automatic RZX decision using 14-axis leader relation vector (NOT flipping citizens globally!)
   if (prop.kind === 'declare_war') {
     return { response: 'reject', reason: 'объявление войны получено' };
   }
-  let score = trust * 0.55 - grievance * 0.45 + grainNeed + (prop.coinInTransit > 0 ? Math.min(0.25, prop.coinInTransit * 0.02) : 0);
+  const blendedTrust = trust * 0.5 + lRel.trust * 0.25 + lRel.reliabilityRating * 0.25;
+  const blendedGrievance = grievance * 0.45 + lRel.historicalGrudge * 0.3 + lRel.suspicion * 0.25;
+  let score =
+    blendedTrust * 0.52 -
+    blendedGrievance * 0.42 +
+    lRel.respect * 0.1 +
+    lRel.fairnessView * 0.08 +
+    lRel.stanceTowardRuler * 0.08 -
+    culturalPenalty +
+    grainNeed +
+    (prop.coinInTransit > 0 ? Math.min(0.25, prop.coinInTransit * 0.02) : 0);
   if (prop.kind === 'demand_submission' || prop.kind === 'ultimatum' || prop.kind === 'demand_surrender') {
-    score = fear * 0.45 + (powerRatio - 1) * 0.35 - pride * 0.45 - to.autonomyScore * 0.35;
+    score =
+      fear * 0.42 +
+      (powerRatio - 1) * 0.35 +
+      lRel.legitimacyRecognition * 0.22 -
+      pride * 0.42 -
+      to.autonomyScore * 0.32 -
+      culturalPenalty;
   } else if (prop.kind === 'trade_agreement' || prop.kind === 'joint_road' || prop.kind === 'shared_route') {
     score += 0.22;
+  } else if (prop.kind === 'mutual_defense' || prop.kind === 'alliance' || prop.kind === 'military_coop') {
+    score += lRel.mutualObligations * 0.18 + lRel.legitimacyRecognition * 0.12 - lRel.influenceRivalry * 0.15;
   } else if (prop.kind === 'offer_peace' || prop.kind === 'offer_truce') {
-    score += to.warExhaustion * 0.55 + fear * 0.25;
+    score += to.warExhaustion * 0.55 + fear * 0.25 + lRel.fairnessView * 0.12;
   } else if (prop.kind === 'declare_secession') {
     score -= 0.45 - to.warExhaustion * 0.25;
   } else if (prop.kind === 'offer_vassalage' || prop.kind === 'request_protection') {
@@ -985,16 +1054,16 @@ export function evaluateProposalByRzx(
   let reason: string;
   if (score >= 0.42) {
     response = 'accept';
-    reason = `принято по RZX (score=${score.toFixed(2)}, доверие=${Math.round(trust * 100)}%, страх=${Math.round(fear * 100)}%)`;
+    reason = `принято по RZX (score=${score.toFixed(2)}, доверие=${Math.round(blendedTrust * 100)}%, уваж=${Math.round(lRel.respect * 100)}%, страх=${Math.round(fear * 100)}%)`;
   } else if (score >= 0.25) {
     response = prop.kind === 'trade_agreement' ? 'counteroffer' : 'conditional_accept';
-    reason = `принято с оговорками/встречными условиями (score=${score.toFixed(2)})`;
+    reason = `принято с оговорками/встречными условиями (score=${score.toFixed(2)}${culturalLabelNote ? `, восприятие: ${culturalLabelNote}` : ''})`;
   } else if (score >= 0.08) {
     response = 'defer';
     reason = `решение отложено советом (score=${score.toFixed(2)})`;
   } else {
     response = 'reject';
-    reason = `отклонено из-за гордости/недоверия (score=${score.toFixed(2)}, обида=${Math.round(grievance * 100)}%)`;
+    reason = `отклонено (score=${score.toFixed(2)}, обида=${Math.round(blendedGrievance * 100)}%, подозр=${Math.round(lRel.suspicion * 100)}%${culturalLabelNote ? `, ${culturalLabelNote}` : ''})`;
   }
 
   recordTrace(
@@ -1004,7 +1073,14 @@ export function evaluateProposalByRzx(
     prop.toHubId,
     'diplomacy',
     `${prop.kind}:${response}`,
-    [`доверие=${trust.toFixed(2)}`, `страх=${fear.toFixed(2)}`, `сила_соперника=${powerRatio.toFixed(2)}`],
+    [
+      `доверие=${blendedTrust.toFixed(2)}`,
+      `уважение=${lRel.respect.toFixed(2)}`,
+      `легитим=${lRel.legitimacyRecognition.toFixed(2)}`,
+      `подозр=${lRel.suspicion.toFixed(2)}`,
+      `культ_разрыв=${cultGap.toFixed(2)}`,
+      `сила_соперника=${powerRatio.toFixed(2)}`,
+    ],
     ['accept', 'reject', 'defer', 'counteroffer'],
     reason,
   );
@@ -1083,6 +1159,56 @@ function applyAcceptedProposalEffects(state: WorldState, pa: PoliticsAndArmiesSt
     default:
       break;
   }
+
+  // Update 14-axis leader relation vectors & divergent/shared memory
+  const rAB = getOrCreateLeaderRelation(state, prop.fromHubId, prop.toHubId);
+  const rBA = getOrCreateLeaderRelation(state, prop.toHubId, prop.fromHubId);
+  rAB.trust = clamp01(rAB.trust + 0.08);
+  rBA.trust = clamp01(rBA.trust + 0.08);
+  rAB.reliabilityRating = clamp01(rAB.reliabilityRating + 0.06);
+  rBA.reliabilityRating = clamp01(rBA.reliabilityRating + 0.06);
+  if (prop.kind === 'alliance' || prop.kind === 'mutual_defense' || prop.kind === 'confederation') {
+    rAB.mutualObligations = clamp01(rAB.mutualObligations + 0.28);
+    rBA.mutualObligations = clamp01(rBA.mutualObligations + 0.28);
+    rAB.respect = clamp01(rAB.respect + 0.12);
+    rBA.respect = clamp01(rBA.respect + 0.12);
+    recordDivergentPoliticalEvent(state, {
+      kind: 'treaty',
+      hubA: prop.fromHubId,
+      hubB: prop.toHubId,
+      summary: `Договор (${prop.kind}) между «${prop.fromHubId}» и «${prop.toHubId}»`,
+      beliefA: 'active',
+      beliefB: prop.response === 'conditional_accept' ? 'preliminary' : 'active',
+    });
+  } else if (prop.kind === 'offer_peace' || prop.kind === 'offer_truce') {
+    bumpHubContextVersion(state, prop.fromHubId);
+    bumpHubContextVersion(state, prop.toHubId);
+    rAB.historicalGrudge = clamp01(rAB.historicalGrudge - 0.18);
+    rBA.historicalGrudge = clamp01(rBA.historicalGrudge - 0.18);
+    recordDivergentPoliticalEvent(state, {
+      kind: 'treaty',
+      hubA: prop.fromHubId,
+      hubB: prop.toHubId,
+      summary: `Перемирие/мир (${prop.kind})`,
+      beliefA: 'active',
+      beliefB: 'active',
+    });
+    recordConflictOrigin(state, {
+      categories: ['political', 'distant_settlement'],
+      hubA: prop.fromHubId,
+      hubB: prop.toHubId,
+      actorIds: [from.leaderId, to.leaderId].filter(Boolean) as string[],
+      immediateReason: `заключено соглашение ${prop.kind}`,
+      politicalMotives: ['diplomatic_settlement'],
+      resolution: 'negotiated',
+      outcomeNote: `Конфликт урегулирован соглашением (${prop.kind})`,
+    });
+  } else if (prop.kind === 'trade_agreement') {
+    rAB.dependency = clamp01(rAB.dependency + 0.1);
+    rBA.dependency = clamp01(rBA.dependency + 0.1);
+    rAB.fairnessView = clamp01(rAB.fairnessView + 0.06);
+    rBA.fairnessView = clamp01(rBA.fairnessView + 0.06);
+  }
 }
 
 export function declareWar(
@@ -1094,7 +1220,8 @@ export function declareWar(
   const pa = ensurePoliticsAndArmiesState(state);
   if (attackerHubId === defenderHubId) return { ok: false };
   const edge = getOrCreateRelationEdge(state, pa, attackerHubId, defenderHubId, attackerHubId);
-  if (!edge.tags.includes('war')) {
+  const newlyDeclared = !edge.tags.includes('war');
+  if (newlyDeclared) {
     removeRelationTag(edge, 'truce', state.tick, 'начало войны');
     removeRelationTag(edge, 'military_alliance', state.tick, 'разрыв союза войной');
     addRelationTag(edge, 'war', state.tick, `объявлена война: ${reason}`);
@@ -1107,6 +1234,73 @@ export function declareWar(
   edge.grievanceBtoA = clamp01(edge.grievanceBtoA + 0.4);
   edge.knownByA = true;
   edge.knownByB = true;
+
+  if (newlyDeclared) {
+    const hubA = state.hubs.find((h) => h.id === attackerHubId);
+    const hubB = state.hubs.find((h) => h.id === defenderHubId);
+    // Sync faction diplomacy map when distinct factions exist
+    if (hubA?.factionId && hubB?.factionId && hubA.factionId !== hubB.factionId) {
+      const fA = state.factions.find((f) => f.id === hubA.factionId);
+      const fB = state.factions.find((f) => f.id === hubB.factionId);
+      if (fA) {
+        fA.diplomacy ??= {};
+        fA.diplomacy[hubB.factionId] = 'war';
+      }
+      if (fB) {
+        fB.diplomacy ??= {};
+        fB.diplomacy[hubA.factionId] = 'war';
+      }
+    }
+    bumpHubContextVersion(state, attackerHubId);
+    bumpHubContextVersion(state, defenderHubId);
+    const rAB = getOrCreateLeaderRelation(state, attackerHubId, defenderHubId);
+    const rBA = getOrCreateLeaderRelation(state, defenderHubId, attackerHubId);
+    rAB.historicalGrudge = clamp01(rAB.historicalGrudge + 0.25);
+    rBA.historicalGrudge = clamp01(rBA.historicalGrudge + 0.3);
+    rAB.stanceTowardRuler = Math.max(-1, rAB.stanceTowardRuler - 0.45);
+    rBA.stanceTowardRuler = Math.max(-1, rBA.stanceTowardRuler - 0.5);
+
+    const pe = ensurePoliticalEscalationState(state);
+    const dist = hubA && hubB ? dist2(hubA.pos, hubB.pos) : 120;
+    const cats: ConflictOriginCategory[] = [
+      dist < 85 ? 'neighbor_settlement' : 'distant_settlement',
+      'political',
+    ];
+    if (1 - rAB.culturalAffinity >= 0.3 || reason === 'cultural_conflict') cats.push('cultural_gap');
+    if (reason === 'oath_breach' || reason === 'secession_attempt' || reason === 'refused_military_aid' || reason === 'trade_breach') {
+      cats.push('broken_obligation');
+    }
+    const desyncMsg = pe.messages.find(
+      (m) =>
+        ((m.fromHubId === attackerHubId && m.toHubId === defenderHubId) ||
+          (m.fromHubId === defenderHubId && m.toHubId === attackerHubId)) &&
+        (m.status === 'delivered_late' || m.status === 'distorted' || m.status === 'misinterpreted' || m.status === 'context_changed'),
+    );
+    if (desyncMsg) cats.push('info_desync');
+
+    recordDivergentPoliticalEvent(state, {
+      kind: 'aid_request',
+      hubA: attackerHubId,
+      hubB: defenderHubId,
+      summary: `Объявление войны (${reason})`,
+      beliefA: 'violated',
+      beliefB: 'disputed',
+      distortionB: 0.35,
+    });
+    recordConflictOrigin(state, {
+      categories: cats,
+      hubA: attackerHubId,
+      hubB: defenderHubId,
+      actorIds: [hubA?.leaderId, hubB?.leaderId].filter(Boolean) as string[],
+      immediateReason: `объявлена война: ${reason}`,
+      brokenObligation: cats.includes('broken_obligation'),
+      infoDelayTicks: desyncMsg?.deliveredTick ? Math.max(0, desyncMsg.deliveredTick - desyncMsg.expectedTick) : 0,
+      infoDistortion: desyncMsg?.distortionAmount ?? 0,
+      politicalMotives: [reason],
+      resolution: 'war',
+      outcomeNote: `Официальная война между «${hubA?.name ?? attackerHubId}» и «${hubB?.name ?? defenderHubId}» (${reason})`,
+    });
+  }
   return { ok: true, edge };
 }
 
@@ -1934,6 +2128,33 @@ function stepDiplomaticProposals(state: WorldState, pa: PoliticsAndArmiesState):
           from.treasuryCoin = Number((from.treasuryCoin + prop.coinInTransit).toFixed(2));
           prop.coinInTransit = 0;
         }
+        const rAB = getOrCreateLeaderRelation(state, prop.fromHubId, prop.toHubId);
+        rAB.suspicion = clamp01(rAB.suspicion + 0.1);
+        rAB.historicalGrudge = clamp01(
+          rAB.historicalGrudge +
+            (prop.kind === 'mutual_defense' || prop.kind === 'alliance' || prop.kind === 'ultimatum' || prop.kind === 'demand_submission'
+              ? 0.14
+              : 0.06),
+        );
+        rAB.reliabilityRating = clamp01(rAB.reliabilityRating - 0.06);
+        rAB.stanceTowardRuler = Math.max(-1, rAB.stanceTowardRuler - 0.12);
+        if (
+          prop.kind === 'mutual_defense' ||
+          prop.kind === 'alliance' ||
+          prop.kind === 'ultimatum' ||
+          prop.kind === 'demand_submission' ||
+          prop.kind === 'offer_peace'
+        ) {
+          recordDivergentPoliticalEvent(state, {
+            kind: prop.kind === 'mutual_defense' || prop.kind === 'alliance' ? 'aid_request' : 'refusal',
+            hubA: prop.fromHubId,
+            hubB: prop.toHubId,
+            summary: `Отказ по предложению ${prop.kind}`,
+            beliefA: 'violated',
+            beliefB: 'preliminary',
+            distortionB: 0.35,
+          });
+        }
       }
     }
   }
@@ -1943,6 +2164,7 @@ function stepDiplomaticProposals(state: WorldState, pa: PoliticsAndArmiesState):
 }
 
 function stepAutonomousInterSettlementDecisions(state: WorldState, pa: PoliticsAndArmiesState): void {
+  const hubCycle = Math.floor(state.tick / 24);
   for (const ps of Object.values(pa.settlements)) {
     const hub = state.hubs.find((h) => h.id === ps.hubId);
     if (!hub || ps.knownHubIds.length < 2) continue;
@@ -1962,25 +2184,158 @@ function stepAutonomousInterSettlementDecisions(state: WorldState, pa: PoliticsA
       }
     }
 
-    // 2. Autonomous Diplomacy (periodic contact / trade pact / road / secession check)
-    if (state.tick - ps.lastDiplomacyTick >= 96 && pa.proposals.filter((p) => p.status === 'in_transit').length < 10) {
-      const neighborId = ps.knownHubIds.find((oid) => oid !== hub.id);
-      if (neighborId) {
-        ps.lastDiplomacyTick = state.tick;
-        const edge = getOrCreateRelationEdge(state, pa, hub.id, neighborId, hub.id);
-        if (ps.immediateSuzerainId && ps.autonomyScore < 0.35 && ps.warExhaustion < 0.3) {
-          ps.secessionIntent = clamp01(ps.secessionIntent + 0.25);
-          if (ps.secessionIntent >= 0.75) {
-            sendDiplomaticProposal(state, hub.id, ps.immediateSuzerainId, 'declare_secession');
-          }
-        } else if (!edge.tags.includes('diplomatic_contact') && !edge.tags.includes('war')) {
-          sendDiplomaticProposal(state, hub.id, neighborId, 'contact');
-        } else if (edge.tags.includes('diplomatic_contact') && !edge.tags.includes('trade_agreement') && !edge.tags.includes('war')) {
-          sendDiplomaticProposal(state, hub.id, neighborId, 'trade_agreement');
+    // 2. Autonomous Multi-Target Diplomacy (rotate across ALL known hubs, including distant ones!)
+    if (state.tick - ps.lastDiplomacyTick >= 72 && pa.proposals.filter((p) => p.status === 'in_transit').length < 14) {
+      const candidates = ps.knownHubIds.filter((oid) => oid !== hub.id);
+      if (candidates.length === 0) continue;
+      const targetId = candidates[(hubCycle + hashString(hub.id)) % candidates.length];
+      const targetPs = pa.settlements[targetId];
+      if (!targetPs) continue;
+      ps.lastDiplomacyTick = state.tick;
+
+      const edge = getOrCreateRelationEdge(state, pa, hub.id, targetId, hub.id);
+      const lRel = getOrCreateLeaderRelation(state, hub.id, targetId);
+      const powerRatio = ps.militaryPower / Math.max(1, targetPs.militaryPower);
+      const atWar = edge.tags.includes('war');
+
+      // Check genuine leader political crisis first (emergent, zero forced timers!)
+      if (!atWar && (lRel.historicalGrudge >= 0.42 || lRel.suspicion >= 0.52 || (1 - lRel.culturalAffinity) >= 0.32)) {
+        const crisis = evaluateLeaderPoliticalCrisis(state, hub.id, targetId);
+        if (crisis.outcome === 'declare_war') {
+          const warReason: WarReasonKind =
+            (1 - lRel.culturalAffinity) >= 0.38
+              ? 'cultural_conflict'
+              : lRel.historicalGrudge >= 0.58
+                ? 'revenge_war'
+                : 'oath_breach';
+          declareWar(state, hub.id, targetId, warReason);
+          continue;
         }
+        if (crisis.outcome === 'clarify') {
+          dispatchPoliticalMessage(state, {
+            kind: 'clarification_request',
+            fromHubId: hub.id,
+            toHubId: targetId,
+            summary: `Дипломатический запрос разъяснения от «${hub.name}»`,
+          });
+          recordConflictOrigin(state, {
+            categories: ['political', 'info_desync', dist2(hub.pos, state.hubs.find((h) => h.id === targetId)?.pos ?? hub.pos) < 85 ? 'neighbor_settlement' : 'distant_settlement'],
+            hubA: hub.id,
+            hubB: targetId,
+            actorIds: [ps.leaderId, targetPs.leaderId].filter(Boolean) as string[],
+            immediateReason: crisis.reason,
+            politicalMotives: ['clarify_dispute'],
+            resolution: 'deescalated',
+          });
+          continue;
+        }
+      }
+
+      if (ps.immediateSuzerainId && ps.autonomyScore < 0.35 && ps.warExhaustion < 0.3) {
+        ps.secessionIntent = clamp01(ps.secessionIntent + 0.25);
+        if (ps.secessionIntent >= 0.75) {
+          sendDiplomaticProposal(state, hub.id, ps.immediateSuzerainId, 'declare_secession');
+          continue;
+        }
+      }
+
+      if (atWar) {
+        if (ps.warExhaustion >= 0.4 || lRel.trust >= 0.45) {
+          sendDiplomaticProposal(state, hub.id, targetId, ps.warExhaustion >= 0.6 ? 'offer_peace' : 'offer_truce');
+        }
+      } else if (!edge.tags.includes('diplomatic_contact')) {
+        sendDiplomaticProposal(state, hub.id, targetId, 'contact');
+      } else if (!edge.tags.includes('trade_agreement') && lRel.suspicion < 0.55) {
+        sendDiplomaticProposal(state, hub.id, targetId, 'trade_agreement');
+      } else if (
+        edge.tags.includes('trade_agreement') &&
+        !edge.tags.includes('mutual_defense') &&
+        !edge.tags.includes('military_alliance') &&
+        lRel.trust >= 0.52 &&
+        lRel.respect >= 0.48
+      ) {
+        sendDiplomaticProposal(state, hub.id, targetId, 'mutual_defense');
+      } else if (
+        edge.tags.includes('mutual_defense') &&
+        !edge.tags.includes('military_alliance') &&
+        lRel.trust >= 0.58
+      ) {
+        sendDiplomaticProposal(state, hub.id, targetId, 'alliance');
+      } else if (
+        lRel.influenceRivalry >= 0.48 &&
+        lRel.legitimacyRecognition < 0.45 &&
+        powerRatio >= 1.15
+      ) {
+        sendDiplomaticProposal(state, hub.id, targetId, 'ultimatum');
+      } else if (
+        lRel.historicalGrudge >= 0.35 &&
+        lRel.trust < 0.38 &&
+        powerRatio >= 1.25
+      ) {
+        sendDiplomaticProposal(state, hub.id, targetId, 'demand_submission');
       }
     }
   }
+}
+
+/**
+ * Causal, non-timer autonomous army mobilization.
+ * Calls formFractionalArmy ONLY when real war or sustained threat exists,
+ * a living leader perceives high threat/mobilization readiness in RZX,
+ * loyal citizens remain available without emptying the settlement, and stores allow provisioning.
+ */
+export function maybeAutonomousMilitaryMobilization(
+  state: WorldState,
+  pa: PoliticsAndArmiesState,
+): ArmyEntity | null {
+  if (pa.armies.length >= 12) return null;
+  for (const ps of Object.values(pa.settlements)) {
+    const hub = state.hubs.find((h) => h.id === ps.hubId);
+    if (!hub) continue;
+    const alreadyHasArmy = pa.armies.some((a) => a.ownerHubId === hub.id && a.memberIds.length > 0);
+    if (alreadyHasArmy) continue;
+
+    // 1. Check real war or high threat — NEVER spawn on a timer in peace!
+    const fac = state.factions.find((f) => f.id === hub.factionId);
+    const hasWarEdge = Object.values(pa.relations).some(
+      (e) => (e.hubA === hub.id || e.hubB === hub.id) && e.tags.includes('war'),
+    );
+    const facAtWar = fac ? Object.values(fac.diplomacy ?? {}).some((st) => st === 'war') : false;
+    const recentHostileSkirmish = state.skirmishes.some(
+      (k) => k.endsTick > state.tick && dist2(k.location, hub.pos) <= 90,
+    );
+    if (!hasWarEdge && !facAtWar && !recentHostileSkirmish) continue;
+
+    // 2. Check leader RZX intent/threat readiness
+    const leader = ps.leaderId
+      ? state.subjects.find((s) => s.id === ps.leaderId && s.alive)
+      : state.subjects.find((s) => s.alive && s.homeHubId === hub.id);
+    if (!leader) continue;
+    const pfcEnabled = state.ablation?.rzxPfcEnabled !== false;
+    const mobilizationDrive =
+      leader.rzx.limbic.threat * 0.55 +
+      (hasWarEdge || facAtWar ? 0.45 : 0.2) +
+      (pfcEnabled ? leader.rzx.prefrontal.horizon * 0.2 : 0);
+    if (mobilizationDrive < 0.52) continue;
+
+    // 3. Check loyal living population & minimum stores (undead exempt from grain)
+    const isUndead = (hub.foundingSpecies ?? 'human') === 'undead';
+    if (!isUndead && hub.stores.grain < 18) continue;
+    const avail = state.subjects.filter(
+      (s) => s.alive && s.homeHubId === hub.id && !pa.npcToArmyId[s.id] && (s.loyalty ?? 0.65) >= 0.35,
+    );
+    if (avail.length < 4) continue;
+
+    const res = formFractionalArmy(
+      state,
+      hub.id,
+      `Ополчение «${hub.name}»`,
+      [hub.id],
+      0.35,
+    );
+    if (res.ok && res.army) return res.army;
+  }
+  return null;
 }
 
 export function stepPoliticsAndArmies(state: WorldState, _dt: number): void {
@@ -1997,6 +2352,7 @@ export function stepPoliticsAndArmies(state: WorldState, _dt: number): void {
   stepArmiesAndOrders(state, pa);
   if (state.tick % 24 === 0) {
     stepAutonomousInterSettlementDecisions(state, pa);
+    maybeAutonomousMilitaryMobilization(state, pa);
   }
   pa.telemetry.lastStepMs = Number(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0).toFixed(3));
 }

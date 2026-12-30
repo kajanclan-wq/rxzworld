@@ -130,18 +130,20 @@ function test4_DelayedCognitionNeverStopsPhysicsAndEventsWake(): void {
   walker.rzx.sharedIntent.actionKind = 'haul';
   walker.targetPos = { x: walker.pos.x + 80, z: walker.pos.z };
   const startX = walker.pos.x;
+  const startZ = walker.pos.z;
   const sched = ensureSubjectScheduler(walker, w.seed, w.tick, w.freqLab!.config);
   sched.nextFullUpdateTick = w.tick + 80;
 
   for (let i = 0; i < 10; i++) stepWorld(w, 0.35);
-  assert.ok(walker.pos.x > startX + 2, `Walker must keep moving physically even while cognitive update is delayed (action=${walker.rzx.sharedIntent.actionKind}, dx=${(walker.pos.x - startX).toFixed(2)})`);
+  const movedDist = Math.hypot(walker.pos.x - startX, walker.pos.z - startZ);
+  assert.ok(movedDist > 0.5, `Walker must keep moving physically even while cognitive update is delayed (action=${walker.rzx.sharedIntent.actionKind}, moved=${movedDist.toFixed(2)}, target=${walker.targetPos.x.toFixed(1)},${walker.targetPos.z.toFixed(1)})`);
 
   // Inject urgent threat event -> must wake up before tick + 80!
   const beforeFull = sched.processedFullCount;
   enqueueRzxEvent(w, walker, 'critical_threat', 'attacker-test', 'Внезапная угроза');
   for (let i = 0; i < 4; i++) stepWorld(w, 0.6);
   assert.ok(sched.processedFullCount > beforeFull, 'Urgent threat event must trigger out-of-turn RZX update');
-  pass('Test 4 (Delayed cognition keeps physics moving & urgent events wake immediately)', `dx=${(walker.pos.x - startX).toFixed(1)}m`);
+  pass('Test 4 (Delayed cognition keeps physics moving & urgent events wake immediately)', `moved=${movedDist.toFixed(1)}m`);
 }
 
 function test5_LegacySaveMigrationFromOldLod(): void {

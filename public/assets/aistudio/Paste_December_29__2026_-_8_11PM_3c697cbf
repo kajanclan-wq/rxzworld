@@ -1,0 +1,1879 @@
+# RZX — SOCIAL EPISTEMICS, CULTURAL BEHAVIOR, FRIENDSHIP, FEAR PROPAGATION & EMERGENT JUSTICE
+## Unified Forensic Audit, Architecture Reconstruction & Implementation Prompt
+
+### РЕЖИМ РАБОТЫ
+
+Это не задача на создание концептуального GDD, не косметическое расширение библиотеки карточек и не добавление нескольких независимых симуляторов.
+
+Требуется провести глубокий аудит существующего проекта, проверить реальные связи между RZX, памятью, карточками, коммуникацией, социальными отношениями, поведением NPC, фракциями, институтами и физическим миром, а затем полноценно реконструировать и интегрировать недостающие механизмы.
+
+**Сначала аудит существующей реализации. Затем проектирование интеграции. Затем реализация. Затем проверка причинности и калибровка.**
+
+Не создавай параллельные системы, дублирующие уже существующие механизмы. Не считай подсистему реализованной только потому, что в проекте существует интерфейс, тип, файл, класс или название соответствующего модуля.
+
+Нужно проверить, вызывается ли механизм в реальном runtime, влияет ли он на выбор действий, передаёт ли последствия в RZX и сохраняется ли результат.
+
+Не удаляй работающие системы ради упрощения. Не переписывай архитектуру без доказанной необходимости. Сохраняй совместимость с существующими данными, сохранениями, тестами и инструментами Observatory.
+
+Все новые механизмы должны быть подключены к существующему причинному циклу RZX.
+
+---
+
+# PART 1. FORENSIC AUDIT — ИССЛЕДОВАНИЕ СУЩЕСТВУЮЩЕЙ АРХИТЕКТУРЫ
+
+До изменения кода исследуй:
+
+1. RZX Core, DialecticField, ResonantToken, FeedbackLoop, PFC и Mirror.
+2. Limbic System, мотивацию, эмоции, потребности, конфликт интересов и механизмы торможения.
+3. Integrated Memory, Left Memory Bank, Right Memory Bank, социальную память, реконструктивную память и забывание.
+4. Meme System, обучение, культурное распространение, передачу традиций и приобретение навыков.
+5. SharedIntent, речевые намерения, физические действия и конкуренцию между ними.
+6. Карточную библиотеку, механизм выбора карточек, условия активации, cooldown, длительность, последствия, конфликт карточек и обратную связь.
+7. Речь, слух, передачу информации, слухи, цепочки пересказов, искажения, доверие к источникам и знание других персонажей.
+8. Social Relations, Reputation, Trust, Familiarity, Fear, Resentment, Respect и остальные существующие параметры отношений.
+9. Системы фракций, биологии видов, культурной идентичности, поселений, лидеров и институтов.
+10. Охрану, патрули, аресты, приказы, физическое перемещение NPC и существующую систему наказаний, если она имеется.
+11. World Event Log, физические события, смерть, ранения, предметы, ресурсы, сохранение состояния и Observatory.
+
+Для каждого механизма установить:
+
+- где он определён;
+- кто его вызывает;
+- когда он вызывается;
+- какие данные получает;
+- какие данные изменяет;
+- влияет ли он на реальные действия NPC;
+- как его результат попадает в память;
+- как результат передаётся другим персонажам;
+- какие части являются заглушками;
+- какие части существуют, но не имеют рабочих call sites;
+- какие системы дублируют друг друга;
+- какие параметры фактически не влияют на результат.
+
+Особенно проверить существующие механизмы коммуникации, слухов, отношений, дружбы, доверия, страха, конфликтов и карточек.
+
+Не предполагать, что предыдущие интеграции полностью работают. Проверять фактическую цепочку выполнения.
+
+Сформировать карту существующих систем и таблицу:
+
+| Подсистема | Реализация | Runtime connection | Проблемы | План интеграции |
+|---|---|---|---|---|
+
+Только после этого переходить к реализации.
+
+---
+
+# PART 2. ЕДИНАЯ СОЦИАЛЬНАЯ ПРИЧИННОСТЬ
+
+Новая архитектура должна строиться вокруг общего механизма:
+
+World Event
+→ Perception
+→ Memory Encoding
+→ Interpretation
+→ Emotional & Motivational Response
+→ Social Communication
+→ Claim / Information Transmission
+→ Recipient Interpretation
+→ Belief / Doubt / Rejection
+→ RZX State Update
+→ SharedIntent
+→ Card Selection
+→ Physical or Communicative Action
+→ Consequences
+→ Social Feedback
+→ Memory & Reputation Update
+→ Future RZX Decisions.
+
+Это не жёсткая последовательность обязательных стадий для каждого действия. Некоторые события могут запускать частичные или параллельные процессы.
+
+Например, персонаж может испугаться до того, как полностью понял увиденное, начать убегать до завершения разговора или попытаться одновременно предупредить других и защититься.
+
+Все новые механизмы должны использовать существующие RZX-процессы, а не обходить их прямым изменением состояния NPC.
+
+---
+
+# PART 3. OBJECTIVE WORLD RECORD, CLAIMS, EVIDENCE & SUBJECTIVE BELIEFS
+
+Принципиально разделить четыре уровня реальности.
+
+### 3.1. Objective World Record
+
+Авторитетная история фактически произошедших событий:
+
+- кто что сделал;
+- где и когда;
+- кто пострадал;
+- кто умер;
+- кто украл предмет;
+- кто нарушил договор;
+- кто напал первым;
+- кто помог;
+- какие физические последствия произошли.
+
+Это объективная информация симуляции, а не коллективное знание NPC.
+
+NPC не должны автоматически получать доступ к World Record.
+
+### 3.2. Evidence
+
+Свидетельства, доступные персонажам:
+
+- личные наблюдения;
+- физические следы;
+- тела и повреждения;
+- украденные или найденные предметы;
+- документы;
+- показания свидетелей;
+- сообщения;
+- записи;
+- противоречия между версиями;
+- результаты расследования.
+
+Evidence имеет происхождение, доступность, достоверность, целостность и интерпретацию.
+
+### 3.3. Claims
+
+Любое утверждение о произошедшем событии или другом персонаже.
+
+Например:
+
+- «Он украл мой хлеб».
+- «Орки напали первыми».
+- «Этот человек убил соседа».
+- «Судья получил взятку».
+- «Нежить пыталась меня задушить».
+- «Он врёт».
+- «Я никого не убивал».
+
+Утверждения должны хранить:
+
+- содержание;
+- автора;
+- источник информации;
+- первоначальное событие, если известно;
+- время;
+- адресата;
+- цепочку передачи;
+- уверенность источника;
+- искажения;
+- контекст;
+- эмоциональную окраску;
+- интерпретацию получателя.
+
+### 3.4. Subjective Beliefs
+
+Каждый NPC имеет собственную картину происходящего.
+
+Он может:
+
+- верить утверждению;
+- сомневаться;
+- отвергать;
+- считать его частично правдивым;
+- неправильно понять;
+- забыть;
+- изменить мнение;
+- верить обвиняемому;
+- не доверять обвинителю;
+- ошибочно считать ложь доказанным фактом.
+
+Не создавать глобальный флаг `isLiar`.
+
+Правдивость события и убеждения конкретных NPC должны оставаться разными величинами.
+
+---
+
+# PART 4. SOCIAL EPISTEMICS — ВОСПРИЯТИЕ ИНФОРМАЦИИ
+
+Создать или интегрировать полноценную систему интерпретации информации.
+
+Разделить как минимум три независимых свойства:
+
+1. Cognitive Receptivity — насколько сильно внешний коммуникативный стимул способен изменить внутреннее состояние NPC.
+2. Epistemic Skepticism — насколько NPC склонен сомневаться, перепроверять и требовать подтверждения.
+3. Source Credibility — насколько конкретный источник заслуживает доверия в глазах конкретного получателя.
+
+Не сводить всё к одному параметру доверчивости.
+
+Восприимчивость зависит от:
+
+- личности;
+- текущего RZX;
+- эмоционального состояния;
+- опыта;
+- памяти;
+- доверия к источнику;
+- культурных норм;
+- социальной близости;
+- авторитета;
+- повторяемости сообщения;
+- независимых подтверждений;
+- противоречий с имеющимися знаниями;
+- личной заинтересованности.
+
+Сильная восприимчивость не означает обязательного согласия.
+
+Скептический NPC не должен автоматически знать правду. Он может ошибаться, не иметь ресурсов для проверки или неправильно интерпретировать доказательства.
+
+### Проверка утверждений
+
+Персонажи могут:
+
+- сравнивать информацию с собственными воспоминаниями;
+- искать свидетелей;
+- осматривать места;
+- искать документы;
+- проверять физические следы;
+- спрашивать других NPC;
+- обнаруживать противоречия;
+- проверять источник;
+- распространять сомнение;
+- обвинять собеседника во лжи.
+
+Проверка требует времени, знаний, доступности места и физических возможностей.
+
+Не превращать скептицизм в всезнание.
+
+---
+
+# PART 5. ACCUSATION, DEFENSE & REPUTATION DYNAMICS
+
+Создать полноценную динамику обвинений и защиты.
+
+Обвинение само является Claim и может быть правдивым, ошибочным, намеренно ложным или искажённым.
+
+Примеры:
+
+- обвинение в краже;
+- обвинение в убийстве;
+- обвинение во лжи;
+- обвинение в предательстве;
+- обвинение в нарушении договора;
+- обвинение в коррупции;
+- обвинение в трусости;
+- обвинение в оскорблении;
+- обвинение в намеренной провокации.
+
+Добавить общие карточки:
+
+- Accuse of Theft;
+- Accuse of Lying;
+- Accuse of Murder;
+- Accuse of Betrayal;
+- Publicly Challenge Claim;
+- Demand Explanation;
+- Request Evidence;
+- Verify Information;
+- Search for Witnesses;
+- Corroborate Witness;
+- Present Evidence;
+- Defend Yourself;
+- Justify Actions;
+- Deny Accusation;
+- Admit Wrongdoing;
+- Apologize;
+- Retract Claim;
+- Accuse False Witness;
+- Publicly Expose Deception;
+- Request Mediation;
+- Offer Compensation;
+- Accept Compensation.
+
+Карточки должны активироваться через RZX, контекст, доступную информацию, личные мотивы и отношения.
+
+### Reputation
+
+Репутация должна быть индивидуальной и многомерной.
+
+NPC A может считать NPC B лжецом, NPC C может ему доверять, NPC D может не иметь мнения.
+
+Разделить:
+
+- reputation for honesty;
+- reputation for reliability;
+- reputation for violence;
+- reputation for courage;
+- reputation for fairness;
+- reputation for betrayal;
+- reputation for competence;
+- reputation for keeping promises;
+- reputation for aggression;
+- reputation for generosity.
+
+Репутация обвинителя тоже может изменяться.
+
+Если обвинение оказалось ложным, это может ухудшить доверие к обвинителю.
+
+Если обвинение оказалось правдивым, доверие к обвинителю может вырасти.
+
+Если обвиняемый убедительно защищается, его сторонники могут укрепить доверие к нему и потерять доверие к обвинителю.
+
+Если обвиняемый действительно виновен, но большинство верит ему, он может сохранить хорошую репутацию.
+
+Не делать автоматического глобального пересчёта репутации по объективному World Record. Информация должна физически и социально распространяться.
+
+---
+
+# PART 6. EMERGENT JUSTICE — СУДЕБНАЯ СИСТЕМА
+
+Создать институциональную систему правосудия, вырастающую из существующей социальной динамики.
+
+### 6.1. Судья
+
+У каждого поселения или соответствующей юрисдикции может быть назначенный правителем судья.
+
+Судья — обычный NPC с:
+
+- собственной биологией;
+- личностью;
+- RZX;
+- памятью;
+- знаниями;
+- убеждениями;
+- репутацией;
+- отношениями;
+- личными интересами;
+- страхами;
+- предрассудками;
+- симпатиями и антипатиями;
+- культурными нормами;
+- ограниченной информацией.
+
+Судья не является всезнающим алгоритмом.
+
+Он может ошибаться, быть предвзятым, коррумпированным, испытывать давление, доверять ложному свидетелю, недооценивать доказательства или иметь личный конфликт интересов.
+
+Правитель назначает и может заменять судью, определяет общую политику правосудия, но не должен автоматически управлять каждым судебным решением.
+
+### 6.2. Физическое начало судебного процесса
+
+Судебный процесс не должен происходить мгновенно.
+
+Возможные механизмы:
+
+- обвинитель лично обращается к судье;
+- обвинитель посылает гонца;
+- судья узнаёт о деле от охраны;
+- охрана обнаруживает преступление самостоятельно;
+- свидетели сообщают о произошедшем;
+- судья начинает расследование по собственной инициативе;
+- правитель инициирует разбирательство.
+
+Охрана может:
+
+- вручить вызов;
+- сопроводить обвиняемого;
+- задержать подозреваемого;
+- арестовать обвиняемого;
+- охранять суд;
+- защищать свидетелей;
+- искать скрывающегося человека.
+
+Все действия физические и требуют времени.
+
+### 6.3. Реакция обвиняемого
+
+Обвиняемый может:
+
+- добровольно явиться;
+- отказаться;
+- проигнорировать вызов;
+- скрыться;
+- попытаться договориться;
+- оправдаться;
+- искать свидетелей;
+- уничтожить доказательства;
+- попытаться подкупить охрану;
+- сопротивляться аресту;
+- убежать;
+- вступить в драку;
+- напасть на охрану;
+- признать вину.
+
+Реакция зависит от его RZX, страха, убеждений, репутации, отношений, знания ситуации и последствий.
+
+Отказ явиться не является автоматическим доказательством преступления.
+
+### 6.4. Судебное решение
+
+Судья рассматривает:
+
+- собственные убеждения;
+- доступные доказательства;
+- показания;
+- противоречия;
+- репутацию сторон;
+- личные отношения;
+- давление правителя;
+- культурные нормы;
+- существующую политику;
+- собственные интересы;
+- степень уверенности.
+
+Возможные исходы:
+
+- Guilty;
+- Acquitted;
+- Insufficient Evidence;
+- Unresolved;
+- Mutual Accusation;
+- Postponed;
+- Retrial Required.
+
+Судья может вынести неправильное решение.
+
+Объективная истина, имеющиеся доказательства, личные убеждения судьи и официальный вердикт остаются разными данными.
+
+### 6.5. Наказания
+
+Политика правителя определяет доступные варианты:
+
+- предупреждение;
+- компенсация ущерба;
+- экономический штраф;
+- конфискация;
+- общественные работы;
+- принудительный труд;
+- тюремное заключение;
+- изгнание;
+- казнь.
+
+Наказание должно иметь физические последствия.
+
+Например, тюремное заключение требует помещения, охраны, содержания заключённых, логистики и времени.
+
+Изгнание требует физического перемещения и может привести к миграции, конфликту или присоединению к другому поселению.
+
+Казнь создаёт новое событие, тело, социальную реакцию, возможную месть и последствия для отношений.
+
+### 6.6. Коррупция и политическое влияние
+
+Судья может быть:
+
+- честным;
+- осторожным;
+- предвзятым;
+- коррумпированным;
+- зависимым от правителя;
+- зависимым от местной элиты;
+- запуганным;
+- лояльным конкретной группе.
+
+Коррупция должна возникать из мотивов, отношений, ресурсов, давления и возможностей, а не из случайного флага.
+
+Добавить возможность замены судьи, обжалования решения, повторного разбирательства и расследования коррупции.
+
+---
+
+# PART 7. GRADUATED CONFLICT ESCALATION
+
+Одна и та же социальная система должна обслуживать как мелкие бытовые споры, так и тяжёлые преступления.
+
+Не создавать отдельную систему для каждой категории.
+
+Принципиально разделить:
+
+- Objective Severity — фактическая тяжесть события;
+- Social Salience — насколько событие волнует общество, распространяется и влияет на людей.
+
+Это независимые параметры.
+
+Убийство может быть тяжёлым преступлением, о котором пока никто не знает.
+
+Мелкая ссора может обсуждаться всем поселением, оставаясь мелкой ссорой.
+
+### Уровни эскалации
+
+**L1 — Personal Dispute**
+
+- бытовые споры;
+- оскорбления;
+- разногласия;
+- мелкие обиды;
+- споры из-за личных вещей;
+- примирение;
+- дружеское посредничество.
+
+**L2 — Social Conflict**
+
+- кражи;
+- обман;
+- нарушение обещаний;
+- повторяющиеся конфликты;
+- публичные обвинения;
+- вмешательство знакомых, друзей и охраны;
+- попытки вернуть вещи;
+- компенсация;
+- неформальное разбирательство.
+
+**L3 — Serious Crime**
+
+- убийство;
+- серьёзное нападение;
+- тяжёлое причинение вреда;
+- крупная кража;
+- поджог;
+- систематическое насилие;
+- расследование;
+- вызов в суд;
+- арест;
+- судебное решение.
+
+**L4 — Political Conflict**
+
+- государственная измена;
+- коррупция;
+- незаконный захват власти;
+- нарушение политических договоров;
+- злоупотребление властью;
+- незаконные казни;
+- конфликт между правителями;
+- вмешательство дипломатии и военных структур.
+
+Переходы между уровнями не должны быть автоматическими.
+
+Учитывать тяжесть, социальную значимость, доказательства, известность, власть участников, возможности институтов, отношения, память, мотивацию и RZX.
+
+### Естественная цепочка
+
+1. NPC обвиняет соседа в краже.
+2. Сосед защищается.
+3. Другие персонажи узнают о споре.
+4. Друзья принимают разные стороны.
+5. Появляется свидетель.
+6. Охранник слышит конфликт.
+7. Охрана пытается разобраться.
+8. Обвиняемому направляют вызов.
+9. Он отказывается.
+10. Охрана пытается его задержать.
+11. Он сопротивляется.
+12. Возникает новое физическое событие.
+13. Дело доходит до судьи.
+
+Но процесс может завершиться на любом этапе.
+
+NPC могут помириться, вернуть вещь, извиниться, компенсировать ущерб, отказаться от обвинения или договориться.
+
+Не заставлять каждую ссору доходить до суда.
+
+---
+
+# PART 8. FRIENDSHIP & POSITIVE SOCIAL BEHAVIOR — 100 НОВЫХ КАРТОЧЕК
+
+Ввести большой пакет разнообразных карточек дружелюбного поведения.
+
+Карточки должны представлять реальные действия в физическом мире, а не абстрактные бонусы к дружбе.
+
+Добавить 100 поведенческих форм:
+
+### A. Greeting & Recognition
+
+1. Firm Handshake.
+2. Gentle Handshake.
+3. Respectful Bow.
+4. Palm Touch.
+5. Friendly Wave.
+6. Forehead Greeting.
+7. Shoulder Pat.
+8. Exchange Names.
+9. Introduce Someone.
+10. Greet by Name.
+
+### B. Reconciliation
+
+11. Offer Open Hand.
+12. Apologize.
+13. Accept Apology.
+14. Reconciliation Hug.
+15. Shared Silence.
+16. Return Stolen Property.
+17. Compensate Damage.
+18. Admit Someone Was Right.
+19. Start Over.
+20. Destroy Symbol of Hostility.
+
+### C. Physical Affection
+
+21. Friendly Hug.
+22. Brief Hug.
+23. Long Hug.
+24. Cheek Kiss.
+25. Hand Kiss.
+26. Forehead Touch.
+27. Friendly Back Pat.
+28. Hold Hands.
+29. Support by the Arm.
+30. Sit Close Together.
+
+### D. Collective Rituals
+
+31. Circle Dance / Hold Hands and Run in a Circle.
+32. Shared Dance.
+33. Welcome Dance.
+34. Collective Celebration Jump.
+35. Sing Together.
+36. Exchange Festival Wreaths.
+37. Light a Shared Bonfire.
+38. Exchange Ritual Objects.
+39. Friendly Competition.
+40. Shared Gratitude Ritual.
+
+### E. Food & Gifts
+
+41. Share Food.
+42. Offer the Best Portion.
+43. Cook Together.
+44. Invite to the Table.
+45. Give a Useful Object.
+46. Give an Ornament.
+47. Gift a Weapon.
+48. Offer Shelter.
+49. Help Gather Resources.
+50. Share Loot.
+
+### F. Care & Support
+
+51. Help Someone Stand.
+52. Bandage Wounds.
+53. Bring Water.
+54. Protect from Weather.
+55. Help Carry a Load.
+56. Escort Home.
+57. Warn About Danger.
+58. Offer a Comfortable Place.
+59. Help with Work.
+60. Stay Beside Someone in Hard Times.
+
+### G. Communication & Interest
+
+61. Tell a Funny Story.
+62. Make Someone Laugh.
+63. Give a Sincere Compliment.
+64. Listen to a Story.
+65. Ask About Traditions.
+66. Share a Personal Memory.
+67. Invite for a Walk.
+68. Suggest a Game.
+69. Teach a Skill.
+70. Ask to Learn a Skill.
+
+### H. Cooperation
+
+71. Propose Joint Work.
+72. Build Something Together.
+73. Offer Mutual Protection.
+74. Publicly Support Someone.
+75. Mediate a Conflict.
+76. Divide Responsibilities.
+77. Organize a Celebration.
+78. Invite into a Group.
+79. Suggest a Journey.
+80. Establish a Personal Trust Pact.
+
+### I. Friendly Competition
+
+81. Friendly Duel.
+82. Praise an Opponent's Strength.
+83. Let Someone Win.
+84. Respectfully Accept Defeat.
+85. Exchange Trophies.
+86. Train Together.
+87. Demonstrate Skill.
+88. Ask for Evaluation.
+89. Celebrate Victory Together.
+90. Help an Opponent Recover.
+
+### J. Unusual Cultural Friendship
+
+91. Lie Together by a Bonfire.
+92. Walk in a Circle Around Someone.
+93. Make Rhythmic Sounds Together.
+94. Exchange Funny Faces.
+95. Playfully Cover Each Other in Mud.
+96. Carry Someone on Your Back.
+97. Jump Over a Bonfire Together.
+98. Exchange Clothing.
+99. Care for an Animal Together.
+100. Create a Shared Personal Ritual.
+
+Это библиотека возможных форм поведения, а не фиксированный список обязательных традиций.
+
+Каждая карточка должна иметь реальные условия исполнения, физические действия, последствия, культурный профиль, требования и RZX-профиль.
+
+Не делать все карточки одинаково доступными и одинаково частыми.
+
+---
+
+# PART 9. FOUR SPECIES — BIOLOGICAL & CULTURAL FRIENDSHIP COMPATIBILITY
+
+Все четыре вида должны иметь возможность формировать дружбу, привязанность, доверие, союзы и положительные отношения.
+
+Но способы проявления дружелюбия должны различаться.
+
+Разделить:
+
+1. Species Biology.
+2. Cultural Identity.
+3. Individual Personality and Experience.
+4. RZX Organizational State.
+
+Биология не должна автоматически определять культуру, а культура не должна менять биологию.
+
+### 9.1. Humans
+
+Возможные формы:
+
+- разговор;
+- рукопожатие;
+- объятие;
+- поцелуй;
+- совместная еда;
+- подарки;
+- помощь;
+- совместная работа;
+- праздники;
+- дружеское соперничество.
+
+### 9.2. Orcs
+
+Возможные формы:
+
+- сильные дружеские хлопки;
+- физические игры;
+- демонстрация силы;
+- совместное поедание добычи;
+- разделение трофеев;
+- дружеские поединки;
+- совместные ритуалы;
+- обмен оружием;
+- проверка прочности;
+- совместные испытания.
+
+Не делать орков автоматически неспособными к нежности, заботе или мирному поведению.
+
+### 9.3. Elves
+
+Возможные формы:
+
+- поклоны;
+- символические жесты;
+- совместные танцы;
+- песни;
+- ритуалы;
+- совместное созерцание;
+- забота о растениях и животных;
+- обмен украшениями;
+- уважение личной дистанции;
+- совместное творчество.
+
+Не превращать эльфов в обязательных пацифистов.
+
+### 9.4. Undead
+
+Нежить должна иметь собственные формы дружелюбия, естественные для мёртвых тел и их биологии.
+
+Возможные формы:
+
+- Dead Embrace — объятие с сильным сдавливанием;
+- Friendly Choking — дружеское сдавливание шеи;
+- Bone Exchange — обмен костями;
+- Body Part Gift — передача части собственного тела;
+- Joint Disassembly — совместная разборка и сборка частей тела;
+- Corpse Resting — совместное лежание в могиле;
+- Stillness Ritual — совместная неподвижность;
+- Skull Touch — приветствие касанием черепов;
+- Skeleton Play — игра с костями и конечностями;
+- Grave Invitation — приглашение провести время в могиле или саркофаге;
+- Body Repair — помощь в восстановлении повреждённого тела;
+- Bone Collection — совместный сбор останков;
+- Exchange of Remains — обмен частями тел;
+- Dead Dance — ритуальный танец мёртвых;
+- Silent Gathering — коллективная неподвижность.
+
+Это примеры, которые необходимо развить в полноценные видоспецифические карточки.
+
+**Ключевой принцип: нежить может искренне проявлять дружелюбие способом, смертельно опасным для живых.**
+
+Например, дружеское удушение может быть нормальным приветствием между двумя мертвецами, но убить человека.
+
+Нежить не обязательно понимает смертельность такого поведения.
+
+При этом она может постепенно обучаться безопасным способам общения с живыми.
+
+Не делать нежить автоматически злой или враждебной. Её дружелюбие может быть искренним, но биологически несовместимым с другими видами.
+
+---
+
+# PART 10. CULTURAL BEHAVIOR COMPATIBILITY & ASYMMETRIC CARD CONFLICTS
+
+Это одна из центральных задач.
+
+Существующая карточная система должна получить универсальную модель содержательной совместимости и несовместимости карточек.
+
+Карточки не должны быть просто совместимыми по умолчанию.
+
+Для каждой карточки можно определять отношения с другими карточками.
+
+### Типы отношений
+
+- Compatible — совместимы.
+- Complementary — взаимно усиливают смысл.
+- Alternative — разные способы выразить сходное намерение.
+- Asymmetric Acceptance — одна традиция принимает другую, но обратное отношение отличается.
+- Tension — создаёт дискомфорт.
+- Offending — воспринимается как оскорбление.
+- Contradictory — противоречит смыслу другой карточки.
+- Hostile Interpretation — интерпретируется как враждебное действие.
+- Contextual Compatibility — зависит от обстоятельств.
+- Execution Conflict — физически невозможно совместить действия.
+- Intent Conflict — намерения противоречат друг другу.
+
+### Пример асимметрии
+
+Культура A использует рукопожатия.
+
+Культура B использует поцелуи.
+
+Возможные отношения:
+
+- A принимает B как непривычный, но положительный жест.
+- B принимает A как нормальный жест уважения.
+- A может считать B чрезмерно интимным.
+- B может считать A холодным, но не оскорбительным.
+
+Не устанавливать обязательную симметрию отношений.
+
+### Пример несовместимости
+
+Персонаж привык к приветствию через рукопожатие.
+
+Другой персонаж использует поцелуй.
+
+Один воспринимает его положительно, второй — как нарушение личных границ.
+
+Возможна обратная асимметрия.
+
+### Применение ко всей библиотеке
+
+Эта система должна работать не только с дружескими карточками.
+
+Применить модель к:
+
+- карточкам добычи;
+- карточкам вражды;
+- боевым карточкам;
+- карточкам торговли;
+- карточкам строительства;
+- карточкам социального поведения;
+- карточкам политических действий;
+- карточкам наказаний;
+- карточкам приказов;
+- будущим карточкам.
+
+Например:
+
+- Share Loot конфликтует с Keep All Loot.
+- Publicly Apologize может конфликтовать с Public Humiliation.
+- Friendly Duel может конфликтовать с Avoid Physical Contact.
+- Offer Reconciliation может конфликтовать с Continue Revenge.
+- Cultural Greeting A может восприниматься как оскорбление носителями Tradition B.
+
+### Важное разделение
+
+Несовместимость не всегда запрещает исполнение.
+
+Нужно различать:
+
+1. Физическую невозможность.
+2. Противоречие намерений.
+3. Культурную несовместимость.
+4. Личную неприязнь.
+5. Негативную интерпретацию получателя.
+
+Не превращать каждое культурное противоречие в автоматический запрет или нападение.
+
+---
+
+# PART 11. CULTURAL TRADITION LEARNING & TRANSMISSION
+
+Традиции не должны назначаться персонажам только через фиксированные видовые коэффициенты.
+
+Они должны приобретаться.
+
+Существующие Meme System и механизмы обучения должны поддерживать:
+
+- наблюдение;
+- имитацию;
+- обучение;
+- устное объяснение;
+- совместное действие;
+- семейную передачу;
+- социальное подкрепление;
+- повторение ритуала;
+- приобретение навыка;
+- изменение интерпретации.
+
+Состояния приобретения:
+
+- absent;
+- detected;
+- partial;
+- acquired;
+- practiced;
+- mastered;
+- forgotten.
+
+Каждая традиция хранит происхождение, историю, уверенность, личную интерпретацию, частоту применения и последствия.
+
+NPC может:
+
+- усвоить чужую традицию;
+- отказаться от неё;
+- использовать её неправильно;
+- адаптировать;
+- смешать с собственной;
+- создать новую;
+- передать другим;
+- забыть.
+
+### Культурная несовместимость
+
+Несовместимость может быть:
+
+- видовой;
+- культурной;
+- локальной;
+- семейной;
+- институциональной;
+- индивидуальной.
+
+Не создавать обязательную вражду между видами.
+
+Люди, орки и эльфы могут изначально формировать положительные отношения, но сталкиваться из-за различий в социальных нормах.
+
+Нежить также способна искренне стремиться к дружбе.
+
+---
+
+# PART 12. FEAR IMPRINT — СТРАХ, ВПЕЧАТЛЕНИЯ И ПАМЯТЬ
+
+Создать механизм эмоциональных впечатлений, особенно сильных и повторяющихся.
+
+Не сводить страх к одному числу.
+
+### 12.1. Fear Imprint
+
+Эмоционально значимое событие может создавать отдельный след в памяти.
+
+Хранить:
+
+- Initial Intensity;
+- Emotional Valence;
+- Threat Association;
+- Event Reference;
+- Source Provenance;
+- Recall Frequency;
+- Independent Sources;
+- Source Confidence;
+- Recency;
+- Social Reinforcement;
+- Fear Persistence;
+- Interpretation History.
+
+Сильное событие может оставлять устойчивый след.
+
+### 12.2. Repeated Impression
+
+Если персонаж многократно возвращается к одному и тому же страшному событию, его эмоциональная значимость может усиливаться.
+
+Повторная активация возможна через:
+
+- собственные воспоминания;
+- похожие события;
+- похожих существ;
+- похожие действия;
+- разговоры;
+- сообщения;
+- обнаружение тел;
+- посещение места происшествия;
+- наблюдение за реакцией других NPC.
+
+Но не создавать бесконечное автоматическое увеличение страха.
+
+Повторение может:
+
+- усиливать страх;
+- поддерживать его;
+- ослаблять;
+- приводить к привыканию;
+- трансформировать в осторожность;
+- превращать в ненависть;
+- формировать устойчивое недоверие.
+
+### 12.3. Повторение сообщения и независимые свидетельства
+
+Принципиально различать:
+
+- многократное повторение одной истории;
+- передачу одной истории через цепочку пересказов;
+- независимые свидетельства;
+- личное наблюдение;
+- физическое подтверждение.
+
+Десять пересказов одного слуха не равны десяти независимым доказательствам.
+
+Но повторяемость сообщения всё равно может усиливать его психологическое влияние и страх.
+
+---
+
+# PART 13. FEAR PROPAGATION & COLLECTIVE PANIC
+
+Создать систему распространения страха между NPC и группами.
+
+Страх передаётся не только через прямое столкновение с угрозой.
+
+Четыре основных канала:
+
+### 13.1. Verbal Transmission
+
+Персонаж рассказывает об опасности, предупреждает других, передаёт слух или собственную интерпретацию.
+
+### 13.2. Behavioral Transmission
+
+Персонаж видит:
+
+- бегство;
+- укрытие;
+- вооружение;
+- массовую эвакуацию;
+- отказ от работы;
+- паническое поведение.
+
+Он может перенять эмоциональную реакцию, даже не зная первоначальной причины.
+
+### 13.3. Environmental Transmission
+
+Персонаж обнаруживает:
+
+- тела;
+- разрушения;
+- следы боя;
+- брошенные вещи;
+- кровь;
+- повреждённые здания;
+- последствия катастрофы.
+
+Окружение становится источником информации и страха.
+
+### 13.4. Collective Transmission
+
+NPC наблюдает массовую реакцию окружающих и воспринимает её как сигнал опасности.
+
+Например:
+
+Один человек убегает от нежити.
+
+Другой видит его бегство и начинает паниковать.
+
+Третий видит уже двух бегущих.
+
+Четвёртый слышит крики.
+
+В результате группа может начать бежать, даже если большинство участников никогда не видело нежить.
+
+Не делать это автоматическим. Каждый NPC интерпретирует поведение окружающих через собственный RZX.
+
+### 13.5. Уровни страха
+
+Разделить:
+
+**Individual Fear**
+
+Личный страх, связанный с собственным опытом и памятью.
+
+**Social Fear**
+
+Страх, полученный от сообщений, слухов и поведения окружающих.
+
+**Collective Panic**
+
+Массовая реакция группы, способная вызвать бегство, эвакуацию, отказ от работы и нарушение координации.
+
+**Historical Fear**
+
+Устойчивая коллективная память о прежних катастрофах, передаваемая через рассказы, традиции, обучение и культурные нормы.
+
+Не объединять четыре уровня в одну переменную.
+
+### 12.6. Страх перед конкретными источниками угрозы
+
+Страх должен быть направленным.
+
+NPC может:
+
+- бояться конкретного орка;
+- бояться конкретной нежити;
+- бояться определённого поселения;
+- бояться целой группы;
+- бояться конкретного поведения;
+- бояться конкретного события;
+- бояться неизвестной угрозы.
+
+Не создавать автоматическую ненависть ко всему виду из-за одного случая.
+
+Однако при многократных событиях и культурном подкреплении страх может распространиться на более широкую категорию.
+
+### 12.7. Массовое бегство и последствия
+
+Коллективная паника может привести к:
+
+- бегству отдельных NPC;
+- массовому исходу;
+- эвакуации поселения;
+- распаду группы;
+- оставлению зданий;
+- потере ресурсов;
+- разрыву семейных связей;
+- миграции;
+- конфликтам между беженцами;
+- возникновению новых поселений;
+- изменению политической карты.
+
+Бегство должно происходить физически и иметь последствия.
+
+NPC не телепортируются.
+
+Не создавать бесплатную абстрактную эвакуацию.
+
+### 12.8. Обратная связь
+
+Страх способен усиливать другие процессы:
+
+- агрессию;
+- избегание;
+- оборонительное поведение;
+- подозрительность;
+- отказ от сотрудничества;
+- стремление к объединению;
+- поиск защиты;
+- подчинение авторитету;
+- бегство.
+
+Но страх не обязан всегда превращаться в агрессию.
+
+Некоторые NPC убегают, другие замирают, третьи пытаются защищать близких, четвёртые исследуют угрозу.
+
+Решение принимает RZX.
+
+---
+
+# ADDENDUM — SOCIAL INFORMATION BUFFER & FEAR REGULATION
+
+## 1. Unified Social Information and Emotional Propagation
+
+Social Epistemics and Fear Propagation must operate as two coupled feedback systems.
+
+Social Epistemics evaluates the credibility, meaning, provenance and reliability of received information.
+
+Fear Propagation transfers emotional impressions, threat associations and behavioral reactions through communication, observation and environmental evidence.
+
+Neither system should operate independently of the other.
+
+A transmitted frightening message can produce an emotional reaction even when its factual credibility is low. Conversely, a highly credible message may not cause panic if the recipient does not consider the threat personally relevant or sufficiently dangerous.
+
+Maintain separate state dimensions:
+
+- Epistemic Influence — change in belief about the truth of a claim.
+- Emotional Influence — change in fear and other emotional states.
+- Behavioral Influence — change in willingness to take protective, aggressive, investigative or evasive action.
+
+## 2. Social Information Buffer
+
+Implement an emergent Social Information Buffer that can attenuate, delay, redirect or amplify the spread of fear.
+
+It must not be a single global suppression coefficient.
+
+Its behavior emerges from:
+
+- trust in the source;
+- source reliability history;
+- familiarity between source and recipient;
+- trading and communication history;
+- diplomatic and social relationships;
+- independent witnesses;
+- contradictory claims;
+- access to evidence;
+- previous false alarms;
+- previous confirmed warnings;
+- local cultural traditions;
+- individual skepticism;
+- recipient's personal experience;
+- current emotional state;
+- perceived threat relevance.
+
+NPCs may reject information from an unfamiliar outsider, investigate it, partially believe it or accept it.
+
+NPCs may trust a familiar trading partner and react strongly to their warning.
+
+However, trust does not guarantee truth, and distrust does not guarantee falsehood.
+
+## 3. Community Information Networks
+
+Use existing social, economic, diplomatic and communication relationships to establish information pathways.
+
+A settlement with frequent trade, reliable messengers, repeated cooperation and strong interpersonal connections may have high information transmission capacity.
+
+This does not mean all residents automatically share identical beliefs.
+
+Information still travels through actual communication, observation and memory.
+
+Different NPCs may interpret the same message differently.
+
+A settlement with weak communication, fragmented relationships or conflicting leadership may develop contradictory versions of the same event.
+
+## 4. Rumor Competition and Correction
+
+Multiple claims about the same event may coexist.
+
+NPCs may:
+
+- reinforce a frightening account;
+- challenge it;
+- introduce alternative explanations;
+- report contradictory observations;
+- correct previous information;
+- accuse a messenger of exaggeration;
+- defend the messenger;
+- seek independent confirmation;
+- repeat an outdated warning;
+- spread a false correction.
+
+Corrections must not automatically overwrite existing beliefs.
+
+Previously established fear may persist after the original claim is disproven.
+
+Repeated exposure to contradictory information may reduce confidence without necessarily eliminating emotional reactions.
+
+## 5. Fear and Social Reinforcement
+
+Fear can spread through:
+
+- direct communication;
+- observation of fleeing NPCs;
+- visible panic;
+- environmental evidence;
+- reports from trusted sources;
+- repeated memories;
+- independent confirmation;
+- collective behavior.
+
+Observed panic is evidence of other people's emotional state, not necessarily evidence that the underlying threat exists.
+
+However, NPCs may interpret mass flight as a strong indication of danger.
+
+This creates a possible positive feedback loop:
+
+Fear → Flight → Observed Panic → Threat Inference → Fear Reinforcement → Further Flight.
+
+The Social Information Buffer can interrupt this process through credible alternative explanations, verification, trusted reassurance and contradictory evidence.
+
+It can also fail when the threat is confirmed, the sources are trusted, or panic becomes self-reinforcing.
+
+## 6. Three Independent Outcomes
+
+For each significant transmitted claim, track:
+
+1. Belief Update.
+2. Emotional Update.
+3. Behavioral Response.
+
+Examples:
+
+- NPC distrusts the messenger but becomes frightened by the possibility of danger.
+- NPC believes the warning but decides to investigate instead of fleeing.
+- NPC rejects the warning because of previous false alarms.
+- NPC accepts the warning because several independent witnesses confirm it.
+- NPC remains afraid after the threat has been disproven.
+- NPC initially ignores the warning but panics after observing other people fleeing.
+
+## 7. Required Experiments
+
+Compare the same frightening event under different social conditions:
+
+A. Trusted trading partners report a threat.
+
+B. Unknown outsiders report the same threat.
+
+C. A known unreliable messenger reports the threat.
+
+D. Multiple independent witnesses report the threat.
+
+E. A trusted source reports the threat, but local witnesses contradict it.
+
+F. A false warning spreads through a highly connected settlement.
+
+G. A real threat is initially dismissed because the messenger is distrusted.
+
+H. A settlement receives credible corrections after panic has already begun.
+
+I. Two settlements receive identical warnings but have different social and communication networks.
+
+J. Panic spreads through observed behavior without direct knowledge of the original event.
+
+Measure belief changes, emotional changes, verification attempts, false alarms, confirmed threats, flight behavior, collective panic and recovery.
+
+Do not directly tune fear downward to suppress panic. First verify that information credibility, social verification and emotional propagation are functioning correctly.
+
+## 8. Architectural Principle
+
+Social relationships are also information relationships.
+
+Trade, friendship, diplomacy, conflict, reputation and shared history influence how information travels and how it is interpreted.
+
+Fear is not simply transmitted as a numerical value.
+
+It is reconstructed by each recipient from claims, sources, memories, observations, emotional associations and the behavior of surrounding NPCs.
+
+The result must emerge from the interaction between social trust, epistemic evaluation, emotional resonance and RZX decision-making.
+
+---
+
+# PART 14. BIOLOGICAL FRIENDSHIP DANGER — СМЕРТЕЛЬНО НЕСОВМЕСТИМЫЕ ЖЕСТЫ
+
+Это обязательный интеграционный сценарий.
+
+Нежить может проявлять искреннее дружелюбие посредством действий, которые смертельно опасны для живых.
+
+Пример:
+
+1. Мертвец приветствует человека дружеским удушением.
+2. Для нежити это обычный дружеский жест.
+3. Человек воспринимает контакт сначала как необычное поведение.
+4. Физическое действие причиняет реальный вред.
+5. Человек может умереть.
+6. Другие NPC видят событие.
+7. Выжившие могут передать информацию.
+8. Возникает страх перед конкретным поведением нежити.
+9. Слухи распространяются.
+10. Другая деревня получает сообщение.
+11. Часть жителей начинает бояться.
+12. Некоторые бегут.
+13. Их поведение становится сигналом для окружающих.
+14. Возникает коллективная паника.
+
+При этом сама нежить может:
+
+- не понимать произошедшего;
+- пытаться продолжить дружбу;
+- испытывать привязанность к погибшему;
+- считать реакцию живых непонятной;
+- постепенно обучаться безопасным формам поведения;
+- менять собственные традиции.
+
+Создать противоположные сценарии:
+
+- живые успешно общаются с нежитью;
+- нежить перенимает безопасные приветствия;
+- смешанная группа формирует собственную традицию;
+- нежить случайно убивает живого, пытаясь помочь;
+- живые распространяют ложное сообщение о нежити;
+- нежить обвиняют в преступлении, которого она не совершала;
+- слух вызывает панику, хотя объективной угрозы нет.
+
+Это должны быть полноценные причинные сценарии, а не заранее запрограммированные сюжетные события.
+
+---
+
+# PART 15. SOCIAL FEEDBACK & CIVILIZATION CONSEQUENCES
+
+Все новые системы должны влиять на существующую организацию мира.
+
+Примеры:
+
+- дружба формирует устойчивые социальные связи;
+- совместные действия создают общие воспоминания;
+- общие ритуалы формируют локальные традиции;
+- несовместимые традиции вызывают недопонимание;
+- повторяющиеся оскорбления формируют неприязнь;
+- ложные обвинения ухудшают репутацию;
+- разоблачение лжи меняет доверие;
+- массовый страх вызывает миграцию;
+- несправедливый суд создаёт кризис легитимности;
+- коррупция формирует политическое недовольство;
+- ошибочный приговор вызывает месть;
+- успешное примирение может прекратить конфликт;
+- разные поселения могут сформировать разные нормы правосудия и дружбы.
+
+Не задавать прямые глобальные бонусы дружбы, страха или стабильности.
+
+Все последствия должны проходить через конкретные состояния, мотивации, знания, отношения, действия и обратную связь.
+
+---
+
+# PART 16. CARD SELECTION & ANTI-SPAM RECONSTRUCTION
+
+Добавление 100 карточек дружелюбия не должно просто увеличить общий объём карточного спама.
+
+Проверить механизм отбора карточек и устранить причины повторяющихся действий.
+
+Карточки должны оцениваться по:
+
+- RZX resonance;
+- текущим мотивам;
+- эмоциям;
+- отношениям;
+- культурным традициям;
+- биологии;
+- знаниям;
+- навыкам;
+- личной истории;
+- предыдущим взаимодействиям;
+- текущей ситуации;
+- физической возможности;
+- совместимости с другими карточками;
+- ожидаемым последствиям;
+- долгосрочным целям.
+
+### Разнообразие
+
+Добавить:
+
+- contextual relevance;
+- cultural preference;
+- interaction history;
+- recent repetition penalty;
+- ritual repetition exception;
+- anti-contradiction;
+- behavioral diversity;
+- card discovery;
+- cultural reinforcement.
+
+Не использовать случайный выбор как основной механизм разнообразия.
+
+Разнообразие должно возникать из различий между персонажами, культурой, памятью, обстоятельствами и приобретёнными традициями.
+
+### Важное требование
+
+Не накладывать дополнительные коэффициенты поверх старых неработающих весов.
+
+Проверить фактический путь:
+
+Candidate Generation
+→ Eligibility
+→ Card Evaluation
+→ Compatibility
+→ Competition
+→ Selection
+→ SharedIntent
+→ Execution
+→ Outcome
+→ FeedbackLoop.
+
+Проверить, что карточки действительно исполняются, а не только выбираются.
+
+---
+
+# PART 17. OBSERVATORY & CAUSAL DEBUGGING
+
+Добавить инструменты наблюдения за новой архитектурой.
+
+Не ограничиваться агрегированными числовыми показателями.
+
+Нужна возможность открыть конкретного NPC и проследить причинную историю.
+
+### Новые разделы Observatory
+
+1. Social Epistemics.
+2. Claims & Evidence.
+3. Rumor Provenance.
+4. Reputation Dynamics.
+5. Friendship & Positive Behavior.
+6. Cultural Traditions.
+7. Card Compatibility.
+8. Fear Imprints.
+9. Fear Propagation.
+10. Collective Panic.
+11. Justice & Court Cases.
+12. Judicial Decisions.
+13. Social Escalation.
+
+### Для отдельного NPC показывать
+
+- текущие убеждения;
+- полученные утверждения;
+- источники информации;
+- степень доверия к источникам;
+- сомнения;
+- противоречия;
+- доступные доказательства;
+- личную репутацию других NPC;
+- собственную репутацию;
+- текущие страхи;
+- связанные с ними воспоминания;
+- частоту повторной активации впечатлений;
+- переданные и полученные страхи;
+- приобретённые культурные традиции;
+- доступные карточки;
+- причины выбора карточки;
+- культурные конфликты;
+- историю дружеских действий;
+- историю обвинений;
+- участие в судебных процессах.
+
+### Causal Trace
+
+Для любого значимого действия должна быть возможность увидеть:
+
+World Event
+→ Perception
+→ Memory
+→ Interpretation
+→ RZX Changes
+→ Motivation
+→ Card Selection
+→ Action
+→ Outcome
+→ Feedback.
+
+Для социального конфликта:
+
+Claim
+→ Transmission
+→ Belief
+→ Accusation
+→ Defense
+→ Reputation Change
+→ Escalation
+→ Institutional Response
+→ Consequences.
+
+Для паники:
+
+Threat Event
+→ Fear Imprint
+→ Retelling
+→ Social Fear
+→ Observed Panic
+→ Individual Decisions
+→ Collective Movement
+→ World Consequences.
+
+---
+
+# PART 18. TESTS & EXPERIMENTS
+
+Нужны автоматические тесты, интеграционные сценарии и полноценные симуляционные эксперименты.
+
+Не ограничиваться проверкой существования полей и успешной компиляции.
+
+### A. Social Epistemics
+
+1. Два NPC получают разную информацию об одном событии.
+2. NPC получает ложное сообщение.
+3. NPC получает противоречащие друг другу сообщения.
+4. NPC обнаруживает независимое подтверждение.
+5. NPC ошибочно считает правдивое сообщение ложью.
+6. NPC распространяет ошибочное убеждение.
+7. Повторный пересказ усиливает влияние, но не создаёт независимое доказательство.
+
+### B. Reputation & Accusation
+
+8. Правдивое обвинение в краже.
+9. Ложное обвинение в краже.
+10. Ложное обвинение в убийстве.
+11. Обвиняемый оправдывается.
+12. Обвиняемый действительно виновен, но ему верят.
+13. Обвинитель разоблачён во лжи.
+14. Свидетель ошибается.
+15. Несколько свидетелей имеют разные версии.
+16. Обвиняемый сохраняет доверие одних NPC и теряет доверие других.
+
+### C. Justice
+
+17. Мелкий спор разрешается без суда.
+18. Кража доходит до охраны.
+19. Серьёзное преступление приводит к расследованию.
+20. Судья оправдывает невиновного.
+21. Судья ошибочно осуждает невиновного.
+22. Коррумпированный судья принимает неправильное решение.
+23. Обвиняемый добровольно является.
+24. Обвиняемый отказывается.
+25. Обвиняемый скрывается.
+26. Охрана пытается задержать сопротивляющегося.
+27. Заключённый физически содержится в тюрьме.
+28. Изгнанный NPC перемещается в другой регион.
+29. Приговор вызывает общественное недовольство.
+30. Решение обжалуется.
+
+### D. Friendship & Cultural Compatibility
+
+31. Человек и человек формируют дружбу.
+32. Орк и человек формируют дружбу.
+33. Эльф и человек формируют дружбу.
+34. Нежить и нежить формируют дружбу.
+35. Живой NPC неправильно интерпретирует дружелюбный жест нежити.
+36. Дружеское действие причиняет физический вред.
+37. NPC усваивает новую традицию.
+38. NPC отказывается от чужой традиции.
+39. Два вида по-разному воспринимают одно приветствие.
+40. Отношение к карточке A со стороны культуры B не совпадает с обратным отношением.
+41. Две несовместимые традиции вызывают конфликт.
+42. Два друга постепенно адаптируются к различиям.
+43. Смешанная группа формирует новую традицию.
+44. NPC повторяет одну карточку слишком часто, а система корректирует разнообразие.
+
+### E. Fear Propagation
+
+45. NPC испытывает сильный страх после личного события.
+46. NPC многократно вспоминает страшное событие.
+47. Повторное воспоминание усиливает впечатление.
+48. Страх передаётся через разговор.
+49. Страх передаётся через наблюдение бегства.
+50. Страх передаётся через физические следы катастрофы.
+51. NPC сомневается в сообщении и пытается его проверить.
+52. NPC получает ложное сообщение и испытывает страх.
+53. Два независимых свидетеля подтверждают опасность.
+54. Группа начинает коллективную панику.
+55. Часть группы бежит, другая остаётся.
+56. Поселение эвакуируется.
+57. Беженцы передают страх следующему поселению.
+58. Страх постепенно ослабевает.
+59. Персонаж адаптируется к прежней угрозе.
+60. Собственная фракция вызывает страх после серьёзного преступления.
+
+### F. Full Emergent Scenarios
+
+**Scenario 1 — Undead Friendship Disaster**
+
+Нежить искренне пытается подружиться с живыми. Её дружелюбный физический жест смертельно опасен для человека. Событие фиксируется физически, попадает в память свидетелей, передаётся через слухи и вызывает возможную коллективную панику.
+
+**Scenario 2 — Cultural Misunderstanding**
+
+Орк использует традиционную форму дружелюбия по отношению к эльфу. Эльф воспринимает действие как оскорбление. Орк не понимает причины. Возникает спор, распространяются разные версии события. Конфликт может закончиться примирением или эскалацией.
+
+**Scenario 3 — False Murder Accusation**
+
+NPC обвиняет другого в убийстве. Обвинение распространяется. Появляются свидетели и противоречивые версии. Обвиняемый защищается. Судья получает неполную информацию и может вынести ошибочное решение.
+
+**Scenario 4 — Collective Panic Without Direct Threat**
+
+Один NPC убегает после получения страшного сообщения. Другие видят его поведение и начинают бояться. Паника распространяется через несколько поселений, хотя большинство участников не видело первоначальную угрозу.
+
+**Scenario 5 — Cultural Adaptation**
+
+Живые и нежить постепенно формируют безопасные общие традиции приветствия. Новые мемы распространяются через наблюдение, обучение и повторение. Смешанная культура становится возможной без принудительного изменения биологии.
+
+**Scenario 6 — Small Dispute Becomes Political Crisis**
+
+Небольшой спор из-за собственности перерастает в публичное обвинение, затем в судебное разбирательство, коррупционный скандал и политический конфликт. Эскалация должна возникнуть из действий и информации, а не из заранее заданного сценария.
+
+---
+
+# PART 19. ABLATION TESTS
+
+Провести сравнение:
+
+1. Полная система.
+2. Без Cultural Compatibility.
+3. Без Card Conflict Relations.
+4. Без Friendship Cards.
+5. Без Social Epistemics.
+6. Без Rumor Propagation.
+7. Без Fear Imprint.
+8. Без Behavioral Fear Transmission.
+9. Без Collective Panic.
+10. Без Judicial System.
+11. Без Reputation Feedback.
+12. Без RZX Integration для новых социальных механизмов.
+
+Проверить, действительно ли каждый механизм меняет поведение, причинные цепочки и долгосрочную динамику.
+
+Если отключение подсистемы не меняет поведение, выяснить, почему она не оказывает влияния.
+
+Не считать различие в агрегированных метриках достаточным доказательством правильной интеграции. Нужны конкретные causal traces.
+
+---
+
+# PART 20. PERFORMANCE, DETERMINISM & PERSISTENCE
+
+Новые механизмы должны быть пригодны для симуляции большого количества NPC.
+
+Обязательно:
+
+- не запускать тяжёлые проверки всех отношений и карточек на каждом тике;
+- использовать event-driven обновления;
+- применять адресную передачу информации;
+- использовать пространственную и социальную релевантность;
+- предотвращать бесконечные цепочки пересказов;
+- предотвращать дублирование одного события;
+- сохранять идентичность источников;
+- сохранять причинные ссылки;
+- поддерживать детерминированные прогоны;
+- сохранять результаты в сохранениях;
+- корректно обрабатывать смерть и исчезновение NPC;
+- не создавать бесконечные слухи и бесконечные каскады паники;
+- не превращать социальную симуляцию в глобальную omniscient-обработку.
+
+Сравнить производительность до и после.
+
+Проверить детерминированность при одинаковых seed и настройках.
+
+---
+
+# PART 21. IMPLEMENTATION ORDER
+
+Работать последовательно.
+
+### Stage 1 — Audit
+
+Исследовать существующую архитектуру, call sites, реальные runtime connections, дублирование, заглушки и причинные разрывы.
+
+### Stage 2 — Unified Data & Contracts
+
+Спроектировать совместимые контракты:
+
+- Claim;
+- Evidence;
+- Belief;
+- ReputationClaim;
+- FearImprint;
+- CulturalTradition;
+- CulturalBehaviorProfile;
+- CardCompatibilityRelation;
+- SocialInteraction;
+- JusticeCase;
+- JudicialDecision;
+- SocialEscalationState.
+
+Использовать существующие структуры, если они уже решают соответствующую задачу.
+
+### Stage 3 — Social Epistemics & Reputation
+
+Подключить утверждения, убеждения, доказательства, сомнение, проверку, обвинения и защиту.
+
+### Stage 4 — Justice & Escalation
+
+Подключить судью, вызовы, физические аресты, расследования, решения и наказания.
+
+### Stage 5 — Friendship & Cultural Behavior
+
+Добавить 100 карточек, видовые формы дружелюбия, культурные традиции и обучение.
+
+### Stage 6 — Universal Card Compatibility
+
+Внедрить асимметричные отношения, противоречия и конфликты во всю существующую карточную библиотеку.
+
+### Stage 7 — Fear Imprint & Propagation
+
+Подключить эмоциональные впечатления, повторное воспоминание, передачу страха и коллективную панику.
+
+### Stage 8 — Full Integration
+
+Связать все системы с RZX, SharedIntent, Memory, Meme System, FeedbackLoop, физическим миром и социальными институтами.
+
+### Stage 9 — Observatory & Experiments
+
+Добавить трассировку, тесты, ablation и сценарии.
+
+### Stage 10 — Calibration
+
+Провести длительные симуляции, выявить чрезмерные повторения, неконтролируемые каскады, искусственные бонусы и неестественную эскалацию.
+
+Не переходить к финальной калибровке, пока основные причинные механизмы не доказаны.
+
+---
+
+# PART 22. ACCEPTANCE CRITERIA
+
+Работа считается завершённой только если:
+
+1. Объективные события отделены от субъективных убеждений NPC.
+2. Утверждения имеют происхождение и цепочки передачи.
+3. NPC могут сомневаться, проверять, ошибаться и менять убеждения.
+4. Обвинение и обвинение во лжи являются полноценными социальными событиями.
+5. Обвиняемые способны защищаться.
+6. Репутация индивидуальна и может изменяться асимметрично.
+7. Судебная система физически работает через NPC, охрану, вызовы и судью.
+8. Судьи имеют собственные RZX, память, убеждения и предубеждения.
+9. Существуют ошибочные вердикты, коррупция и политические последствия.
+10. Мелкие споры могут разрешаться без суда.
+11. Серьёзные преступления могут доходить до суда.
+12. Добавлены 100 разнообразных дружеских карточек.
+13. Все четыре вида способны формировать положительные отношения.
+14. Нежить имеет собственные биологически обусловленные формы дружелюбия.
+15. Дружелюбные действия могут быть опасны для других видов.
+16. Культурные традиции приобретаются, передаются и изменяются.
+17. Карточки имеют асимметричные отношения совместимости и несовместимости.
+18. Модель карточных конфликтов распространяется на всю библиотеку.
+19. Страх связан с конкретными событиями, источниками и воспоминаниями.
+20. Повторение впечатления может менять эмоциональную значимость.
+21. Страх передаётся через речь, поведение и окружение.
+22. Возможны коллективная паника и массовое физическое бегство.
+23. Паника может распространяться между поселениями.
+24. Все новые механизмы действительно влияют на выбор действий через RZX.
+25. Нет дублирующих параллельных систем.
+26. Сохранения, детерминизм и производительность проверены.
+27. Observatory показывает реальные причинные цепочки.
+28. Unit, integration, scenario и ablation tests проходят.
+
+---
+
+# FINAL REPORT
+
+По завершении предоставить:
+
+1. Forensic Audit Report.
+2. Схему фактической архитектуры до изменений.
+3. Схему архитектуры после интеграции.
+4. Список изменённых и созданных файлов.
+5. Перечень удалённых или заменённых дублирующих механизмов с обоснованием.
+6. Список новых контрактов и их связей.
+7. Отчёт о реальном подключении систем к runtime.
+8. Результаты всех тестов.
+9. Результаты ablation.
+10. Результаты сценариев.
+11. Производительность до и после.
+12. Примеры конкретных NPC causal traces.
+13. Список оставшихся проблем и незавершённых механизмов.
+
+Отдельно перечислить:
+
+- полностью реализовано;
+- реализовано, но требует калибровки;
+- частично реализовано;
+- не реализовано;
+- обнаружены архитектурные ограничения.
+
+Не объявлять работу завершённой только на основании успешного build или typecheck.
+
+## ГЛАВНЫЙ АРХИТЕКТУРНЫЙ ПРИНЦИП
+
+Мы не создаём отдельную дружбу, отдельный страх, отдельные слухи, отдельное правосудие и отдельную культурную симуляцию.
+
+Мы создаём единый социальный мир, в котором:
+
+- персонажи по-разному воспринимают одни и те же события;
+- передают друг другу информацию;
+- ошибаются и формируют убеждения;
+- пытаются дружить, но могут не понимать друг друга;
+- создают традиции;
+- сталкиваются из-за несовместимости традиций;
+- испытывают страх и передают его другим;
+- обвиняют и защищаются;
+- формируют репутацию;
+- создают институты;
+- пытаются устанавливать справедливость;
+- совершают ошибки;
+- меняют отношения;
+- формируют коллективные реакции;
+- создают новые культурные и политические структуры.
+
+**RZX должен определять, как персонажи воспринимают, интерпретируют, переживают и превращают всё это в реальные действия.**
+
+Карточки — не самостоятельный искусственный интеллект. Они являются доступными формами поведения, которые RZX выбирает, интерпретирует и запускает через SharedIntent.
+
+Не подменять причинность заранее прописанными сценариями, фиксированными видовыми бонусами, случайными социальными событиями или прямыми изменениями отношений.
+
+Всё должно возникать из биологии, индивидуального опыта, памяти, культуры, коммуникации, мотивации, RZX и физических последствий взаимодействий.
+

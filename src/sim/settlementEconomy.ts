@@ -25,6 +25,7 @@ import {
   type EquipmentSlot,
   type ToolKind,
 } from './settlementCatalogs';
+import { EXTENDED_BUILDING_BY_ID } from './extendedCatalogs';
 import type { SettlementHub, SpeciesId, Subject, Vec2, WorldState } from './types';
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
@@ -39,6 +40,32 @@ function detRand(seed: number): number {
 // 1. DOMAIN TYPES (Inventory, Storage, Construction, Crafting, Equipment, Orders)
 // ============================================================================
 
+export type ItemLifecycleState =
+  | 'created'
+  | 'unowned'
+  | 'owned'
+  | 'stored'
+  | 'equipped'
+  | 'carried'
+  | 'in_use'
+  | 'reserved'
+  | 'offered_for_trade'
+  | 'in_transit'
+  | 'damaged'
+  | 'under_repair'
+  | 'modified'
+  | 'dismantled'
+  | 'destroyed'
+  | 'consumed'
+  | 'lost';
+
+export interface ItemFourValues {
+  utility: number; // 0..100
+  exchange: number; // gold units
+  symbolic: number; // 0..100
+  socialPrestige: number; // 0..100
+}
+
 export interface InventoryItemInstance {
   instanceId: string;
   itemId: string;
@@ -48,17 +75,44 @@ export interface InventoryItemInstance {
   maxDurability: number;
   craftedBy?: string;
   createdTick: number;
+  // Canonical material-culture fields (optional for backward compatibility)
+  locationKind?: 'npc_inventory' | 'container' | 'hub_storage' | 'world_ground' | 'in_transit';
+  containerInstanceId?: string;
+  lifecycleState?: ItemLifecycleState;
+  materialQuality?: number; // 0.5..1.5
+  craftingQuality?: number; // 0.5..1.5
+  ergonomics?: number; // 0..1
+  cleanliness?: number; // 0..1
+  ornamentation?: number; // 0..1
+  rarity?: number; // 0..1
+  values?: ItemFourValues;
+  previousOwnerIds?: string[];
+  provenanceNote?: string;
+  stolenFlag?: boolean;
 }
 
 export interface EquipmentLoadout {
   weaponInstanceId?: string;
   offhandInstanceId?: string;
   armorInstanceId?: string;
+  headwearInstanceId?: string;
+  bodyClothingInstanceId?: string;
+  legClothingInstanceId?: string;
+  footwearInstanceId?: string;
+  glovesInstanceId?: string;
+  beltInstanceId?: string;
+  cloakInstanceId?: string;
+  jewelryInstanceId?: string;
+  backContainerInstanceId?: string;
 }
 
 export interface NpcInventory {
   npcId: string;
   maxWeight: number;
+  baseWeightCap?: number;
+  baseSlotsCap?: number;
+  maxSlots?: number;
+  gold?: number; // conserved physical currency
   items: InventoryItemInstance[];
   resources: Partial<Record<EconomyResourceId, number>>;
   equipment: EquipmentLoadout;
@@ -336,7 +390,7 @@ function syncSettlementIntoHubStores(hub: SettlementHub, si: SettlementInventory
   hub.stores.water = Number(Math.max(0, si.stocks.water).toFixed(2));
 }
 
-function createItemInstance(
+export function createItemInstance(
   state: WorldState,
   itemId: string,
   ownerId: string,
@@ -344,16 +398,34 @@ function createItemInstance(
   craftedBy?: string,
 ): InventoryItemInstance {
   const def = ITEM_CATALOG[itemId];
-  const maxDur = Math.round((def?.maxDurability ?? 50) * Math.max(0.7, quality));
+  const q = Number(Math.max(0.5, Math.min(1.4, quality)).toFixed(2));
+  const maxDur = Math.round((def?.maxDurability ?? 50) * Math.max(0.7, q));
+  const lux = def?.luxuryLevel ?? 0.1;
   return {
     instanceId: `item-${state.nextId++}`,
     itemId,
     ownerId,
-    quality: Number(Math.max(0.5, Math.min(1.4, quality)).toFixed(2)),
+    quality: q,
     durability: maxDur,
     maxDurability: maxDur,
     craftedBy,
     createdTick: state.tick,
+    locationKind: 'npc_inventory',
+    lifecycleState: craftedBy ? 'created' : 'owned',
+    materialQuality: q,
+    craftingQuality: q,
+    ergonomics: Number(clamp01(0.55 + (q - 0.8) * 0.4).toFixed(2)),
+    cleanliness: 0.9,
+    ornamentation: lux,
+    rarity: Number(clamp01(lux * 0.7 + (def?.material === 'iron' ? 0.25 : 0.05)).toFixed(2)),
+    values: {
+      utility: Math.round((def?.baseUtility ?? 45) * q),
+      exchange: Number(((def?.baseExchangeValue ?? 6) * q).toFixed(1)),
+      symbolic: Math.round(def?.baseSymbolic ?? (craftedBy ? 18 : 6)),
+      socialPrestige: Math.round((def?.basePrestige ?? Math.round(lux * 80)) * (0.75 + q * 0.25)),
+    },
+    previousOwnerIds: [],
+    provenanceNote: craftedBy ? `создано ${craftedBy} (t=${state.tick})` : `инициализировано (t=${state.tick})`,
   };
 }
 
@@ -477,9 +549,16 @@ function initSettlementInventory(state: WorldState, se: SettlementEconomyState, 
 function initNpcInventory(state: WorldState, se: SettlementEconomyState, npc: Subject): void {
   const sp: SpeciesId = npc.species ?? npc.biology?.species ?? 'human';
   const role = npc.observedTendency ?? npc.silhouette ?? '';
+  const baseWeightCap = sp === 'orc' ? 18 : sp === 'elf' ? 13 : 15;
+  const baseSlotsCap = 4;
   const inv: NpcInventory = {
     npcId: npc.id,
-    maxWeight: sp === 'orc' ? 32 : sp === 'elf' ? 22 : 25,
+    maxWeight: baseWeightCap,
+    baseWeightCap,
+    baseSlotsCap,
+    maxSlots: baseSlotsCap,
+    // Small conservative baseline coin pouch (zero windfall riches!)
+    gold: sp === 'undead' ? 0 : npc.silhouette === 'advisor' ? 14 : npc.silhouette === 'courier' ? 8 : 5,
     items: [],
     resources: {},
     equipment: {},
@@ -487,13 +566,42 @@ function initNpcInventory(state: WorldState, se: SettlementEconomyState, npc: Su
     knownTech: npc.homeHubId ? defaultTechForHub(state.hubs.find((h) => h.id === npc.homeHubId) ?? state.hubs[0]) : ['basic'],
   };
 
-  // No automatic weapons granted for military role! Only simple personal tool if appropriate.
+  // Primitive species-appropriate baseline clothing (NO free backpacks, NO free advanced tools/weapons!)
+  if (sp === 'undead') {
+    const hood = createItemInstance(state, 'cloth_hood', npc.id, 0.72);
+    hood.provenanceNote = 'стартовое облачение (нежить)';
+    hood.lifecycleState = 'equipped';
+    hood.locationKind = 'npc_inventory';
+    inv.items.push(hood);
+    inv.equipment.headwearInstanceId = hood.instanceId;
+  } else {
+    const tunic = createItemInstance(state, 'primitive_tunic', npc.id, sp === 'elf' ? 0.92 : 0.8);
+    tunic.provenanceNote = `стартовая примитивная одежда (${sp})`;
+    tunic.lifecycleState = 'equipped';
+    tunic.locationKind = 'npc_inventory';
+    inv.items.push(tunic);
+    inv.equipment.bodyClothingInstanceId = tunic.instanceId;
+    if (sp !== 'orc') {
+      const sandals = createItemInstance(state, 'simple_sandals', npc.id, 0.8);
+      sandals.provenanceNote = `стартовая обувь (${sp})`;
+      sandals.lifecycleState = 'equipped';
+      sandals.locationKind = 'npc_inventory';
+      inv.items.push(sandals);
+      inv.equipment.footwearInstanceId = sandals.instanceId;
+    }
+  }
+
+  // No automatic weapons granted for military role! Only simple personal mallet for craft silhouettes.
   if (npc.silhouette === 'guard' || role.includes('охран')) {
-    // Intentionally unarmed until crafted/acquired from settlement storage or loot!
     inv.knownRecipes.push('craft_wooden_spear');
   } else if (role.includes('плот') || role.includes('кузн') || role.includes('камн')) {
-    inv.items.push(createItemInstance(state, 'wooden_mallet', npc.id, 0.9));
+    const mallet = createItemInstance(state, 'wooden_mallet', npc.id, 0.9);
+    mallet.provenanceNote = 'стартовый простой инструмент ремесла';
+    mallet.lifecycleState = 'carried';
+    mallet.locationKind = 'npc_inventory';
+    inv.items.push(mallet);
   }
+  syncNpcEffectiveCapacity(inv);
   se.inventories[npc.id] = inv;
 }
 
@@ -668,6 +776,77 @@ export function depositFromNpcToSettlement(
   return put;
 }
 
+export function syncNpcEffectiveCapacity(inv: NpcInventory): { maxWeight: number; maxSlots: number } {
+  let maxWeight = inv.baseWeightCap ?? inv.maxWeight ?? 15;
+  let maxSlots = inv.baseSlotsCap ?? 4;
+  const equippedIds = Object.values(inv.equipment).filter((v): v is string => Boolean(v));
+  for (const id of equippedIds) {
+    const inst = inv.items.find((i) => i.instanceId === id && i.durability > 0);
+    if (!inst) continue;
+    const def = ITEM_CATALOG[inst.itemId];
+    if (!def) continue;
+    if (def.capacityWeightBonus) maxWeight += def.capacityWeightBonus;
+    if (def.capacitySlotsBonus) maxSlots += def.capacitySlotsBonus;
+  }
+  inv.maxWeight = Number(maxWeight.toFixed(1));
+  inv.maxSlots = maxSlots;
+  return { maxWeight: inv.maxWeight, maxSlots: inv.maxSlots };
+}
+
+export function getEquipmentSlotKey(slot: EquipmentSlot): keyof EquipmentLoadout {
+  switch (slot) {
+    case 'weapon': return 'weaponInstanceId';
+    case 'offhand': return 'offhandInstanceId';
+    case 'armor': return 'armorInstanceId';
+    case 'headwear': return 'headwearInstanceId';
+    case 'bodyClothing': return 'bodyClothingInstanceId';
+    case 'legClothing': return 'legClothingInstanceId';
+    case 'footwear': return 'footwearInstanceId';
+    case 'gloves': return 'glovesInstanceId';
+    case 'belt': return 'beltInstanceId';
+    case 'cloak': return 'cloakInstanceId';
+    case 'jewelry': return 'jewelryInstanceId';
+    case 'backContainer': return 'backContainerInstanceId';
+  }
+}
+
+export function isItemEquipped(inv: NpcInventory, instanceId: string): boolean {
+  return Object.values(inv.equipment).includes(instanceId);
+}
+
+/**
+ * Removes an item from any worn equipment slot AND releases any nested container references
+ * without ever deleting contained items (authoritative containment invariant).
+ */
+export function unequipItemToInventory(state: WorldState, npcId: string, instanceId: string): { ok: boolean; spilledItemIds: string[] } {
+  const se = getSettlementEconomy(state);
+  const inv = se.inventories[npcId];
+  if (!inv) return { ok: false, spilledItemIds: [] };
+  let removed = false;
+  for (const key of Object.keys(inv.equipment) as Array<keyof EquipmentLoadout>) {
+    if (inv.equipment[key] === instanceId) {
+      inv.equipment[key] = undefined;
+      removed = true;
+    }
+  }
+  const inst = inv.items.find((i) => i.instanceId === instanceId);
+  if (inst && removed) {
+    inst.lifecycleState = inst.durability > 0 ? 'carried' : 'damaged';
+    inst.locationKind = 'npc_inventory';
+  }
+  const spilledItemIds: string[] = [];
+  // Any item physically inside the removed container keeps existing cleanly (re-linked to npc_inventory)
+  for (const child of inv.items) {
+    if (child.containerInstanceId === instanceId) {
+      child.containerInstanceId = undefined;
+      child.locationKind = 'npc_inventory';
+      spilledItemIds.push(child.instanceId);
+    }
+  }
+  syncNpcEffectiveCapacity(inv);
+  return { ok: removed, spilledItemIds };
+}
+
 export function transferItemBetweenNpcs(
   state: WorldState,
   fromId: string,
@@ -685,14 +864,26 @@ export function transferItemBetweenNpcs(
   const idx = sourceList.findIndex((i) => i.instanceId === instanceId);
   if (idx < 0) return false;
   const [item] = sourceList.splice(idx, 1);
-  // Unequip from giver if equipped
+  // Unequip from giver if equipped in ANY slot & safely release any nested container children
   if (fromNpc) {
-    if (fromNpc.equipment.weaponInstanceId === item.instanceId) fromNpc.equipment.weaponInstanceId = undefined;
-    if (fromNpc.equipment.offhandInstanceId === item.instanceId) fromNpc.equipment.offhandInstanceId = undefined;
-    if (fromNpc.equipment.armorInstanceId === item.instanceId) fromNpc.equipment.armorInstanceId = undefined;
+    for (const key of Object.keys(fromNpc.equipment) as Array<keyof EquipmentLoadout>) {
+      if (fromNpc.equipment[key] === item.instanceId) fromNpc.equipment[key] = undefined;
+    }
+    for (const child of fromNpc.items) {
+      if (child.containerInstanceId === item.instanceId) {
+        child.containerInstanceId = undefined;
+        child.locationKind = 'npc_inventory';
+      }
+    }
+    syncNpcEffectiveCapacity(fromNpc);
   }
+  item.previousOwnerIds = [...(item.previousOwnerIds ?? []), item.ownerId].slice(-8);
   item.ownerId = toId;
+  item.containerInstanceId = undefined;
+  item.locationKind = toNpc ? 'npc_inventory' : 'hub_storage';
+  item.lifecycleState = toNpc ? 'carried' : 'stored';
   destList.push(item);
+  if (toNpc) syncNpcEffectiveCapacity(toNpc);
   pushMatLog(se, { tick: state.tick, hubId: toHub?.hubId ?? fromHub?.hubId ?? 'world', actorId: toId, kind: 'transfer', resourceOrItem: item.itemId, amount: 1, note: `передача предмета ${fromId} -> ${toId}` });
   return true;
 }
@@ -731,6 +922,17 @@ export function damageItemDurability(
   if (wear <= 0) return false;
   item.durability = Math.max(0, Number((item.durability - wear).toFixed(1)));
   if (item.durability <= 0) {
+    item.lifecycleState = 'damaged';
+    const ownerInv = se.inventories[item.ownerId];
+    if (ownerInv) {
+      for (const child of ownerInv.items) {
+        if (child.containerInstanceId === item.instanceId) {
+          child.containerInstanceId = undefined;
+          child.locationKind = 'npc_inventory';
+        }
+      }
+      syncNpcEffectiveCapacity(ownerInv);
+    }
     se.telemetry.toolsBroken += 1;
     pushMatLog(se, { tick, hubId, kind: 'wear', resourceOrItem: item.itemId, amount: wear, note: 'предмет сломан' });
     return true;
@@ -769,9 +971,17 @@ export function equipItemFromInventory(
   if (!item) return { ok: false, reason: 'предмет отсутствует или сломан' };
   const def = ITEM_CATALOG[item.itemId];
   if (!def?.slot) return { ok: false, reason: 'предмет нельзя экипировать' };
-  if (def.slot === 'weapon') inv.equipment.weaponInstanceId = item.instanceId;
-  else if (def.slot === 'offhand') inv.equipment.offhandInstanceId = item.instanceId;
-  else if (def.slot === 'armor') inv.equipment.armorInstanceId = item.instanceId;
+  const slotKey = getEquipmentSlotKey(def.slot);
+  const prevId = inv.equipment[slotKey];
+  if (prevId && prevId !== item.instanceId) {
+    const prev = inv.items.find((i) => i.instanceId === prevId);
+    if (prev) prev.lifecycleState = 'carried';
+  }
+  inv.equipment[slotKey] = item.instanceId;
+  item.lifecycleState = 'equipped';
+  item.locationKind = 'npc_inventory';
+  item.containerInstanceId = undefined;
+  syncNpcEffectiveCapacity(inv);
   return { ok: true, slot: def.slot, reason: `экипировано: ${def.nameRu}` };
 }
 
@@ -1028,7 +1238,21 @@ export function proposeConstructionProject(
   orderId?: string,
 ): { ok: boolean; project?: ConstructionProject; reason: string } {
   const se = getSettlementEconomy(state);
-  const def = BUILDING_CATALOG[buildingType];
+  const baseDef = BUILDING_CATALOG[buildingType];
+  const extDef = EXTENDED_BUILDING_BY_ID[buildingType];
+  const def = baseDef
+    ? baseDef
+    : extDef
+      ? {
+          id: extDef.id,
+          nameRu: extDef.nameRu,
+          cost: extDef.cost,
+          requiredTools: extDef.requiredTools,
+          requiredWork: extDef.requiredWork,
+          storageCapacityBonus: extDef.storageBonus,
+          housingBonus: extDef.housingCapacity,
+        }
+      : undefined;
   if (!def) return { ok: false, reason: 'неизвестный тип здания' };
 
   const existingSame = se.projects.filter(
@@ -1259,10 +1483,22 @@ export function stepSettlementEconomy(state: WorldState, dt: number): void {
       continue;
     }
 
+    // Enforce real physical worker presence near the construction site (ZERO remote progress, ZERO physics bypass!)
+    const presentWorkers = proj.participants
+      .map((id) => state.subjects.find((s) => s.id === id && s.alive))
+      .filter((s): s is Subject => Boolean(s && dist2(s.pos, proj.location) <= 32));
+    if (presentWorkers.length === 0 && dist2(actor.pos, proj.location) > 32) {
+      actor.targetPos = { ...proj.location };
+      proj.status = 'site_preparation';
+      proj.pauseReason = 'строитель направляется к площадке';
+      continue;
+    }
+
     proj.status = 'construction';
     proj.pauseReason = undefined;
-    const workerCount = Math.max(1, proj.participants.filter((id) => state.subjects.some((s) => s.id === id && s.alive)).length);
-    const workDelta = dt * (1.2 + workerCount * 0.45);
+    const maxWorkers = Math.max(1, Math.min(4, Math.ceil((proj.requiredWork ?? 10) / 14)));
+    const effectiveWorkers = Math.max(1, Math.min(maxWorkers, presentWorkers.length || 1));
+    const workDelta = dt * (0.9 + effectiveWorkers * 0.55);
     proj.workDone += workDelta;
     proj.progress = Math.min(1, proj.workDone / Math.max(1, proj.requiredWork));
     proj.lastActivity = state.tick;
@@ -1273,13 +1509,15 @@ export function stepSettlementEconomy(state: WorldState, dt: number): void {
       proj.progress = 1;
       se.telemetry.projectsCompleted += 1;
       const bDef = BUILDING_CATALOG[proj.buildingType];
-      if (bDef?.storageCapacityBonus) {
-        si.capacity += bDef.storageCapacityBonus;
+      const extDef = EXTENDED_BUILDING_BY_ID[proj.buildingType];
+      const capBonus = bDef?.storageCapacityBonus ?? extDef?.storageBonus ?? 0;
+      if (capBonus > 0) {
+        si.capacity += capBonus;
         si.storageBuildings.push({
           id: `stor-${proj.projectId}`,
           hubId: hub.id,
           buildingType: proj.buildingType,
-          capacity: bDef.storageCapacityBonus,
+          capacity: capBonus,
           pos: { ...proj.location },
           condition: 1,
         });

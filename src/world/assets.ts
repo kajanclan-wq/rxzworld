@@ -573,6 +573,9 @@ export interface SubjectRig {
   legL: THREE.Mesh;
   legR: THREE.Mesh;
   armR: THREE.Group;
+  armL?: THREE.Group;
+  torso?: THREE.Mesh;
+  head?: THREE.Mesh;
   talkRing: THREE.Mesh;
   selectRing: THREE.Mesh;
   courierMarker: THREE.Mesh;
@@ -587,7 +590,7 @@ export function buildSubjectFigure(
 ): SubjectRig {
   const g = new THREE.Group();
 
-  const bodyColorMat =
+  const baseClothSrc =
     silhouette === 'scout'
       ? mats.clothMoss
       : silhouette === 'courier'
@@ -597,6 +600,8 @@ export function buildSubjectFigure(
           : silhouette === 'guard'
             ? mats.clothLinen
             : mats.clothBrown;
+  // Clone per-NPC torso material so equipped clothing colors NEVER leak across NPCs!
+  const torsoMat = baseClothSrc.clone();
 
   const isOrc = species === 'orc';
   const isElf = species === 'elf';
@@ -630,10 +635,11 @@ export function buildSubjectFigure(
   let torso: THREE.Mesh;
   let head: THREE.Mesh;
   const armR = new THREE.Group();
+  const armL = new THREE.Group();
   let lanternGlow: THREE.Mesh | undefined;
 
   if (form === 'wraith') {
-    // Floating translucent spectral silhouette — no solid legs
+    // Pure anatomical spectral silhouette (zero hardcoded weapons!)
     const legGeo = new THREE.ConeGeometry(0.14, 0.45, 5);
     legL = new THREE.Mesh(legGeo, wraithRobeMat);
     legL.position.set(-0.1, 0.42, 0);
@@ -652,16 +658,22 @@ export function buildSubjectFigure(
       new THREE.MeshBasicMaterial({ color: 0x9ef0ff }),
     );
     eyes.position.set(0, 1.9, 0.13);
-    const hood = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.38, 5), mats.stoneDark);
-    hood.position.set(0, 2.08, -0.02);
-    g.add(eyes, hood);
+    g.add(eyes);
 
     armR.position.set(0.34, 1.36, 0);
-    lanternGlow = new THREE.Mesh(new THREE.OctahedronGeometry(0.13, 0), elfCrystalMat);
+    armL.position.set(-0.34, 1.36, 0);
+    const armMeshGeo = new THREE.BoxGeometry(0.12, 0.46, 0.12);
+    const aR = new THREE.Mesh(armMeshGeo, wraithRobeMat);
+    aR.position.y = -0.18;
+    const aL = new THREE.Mesh(armMeshGeo, wraithRobeMat);
+    aL.position.y = -0.18;
+    armR.add(aR);
+    armL.add(aL);
+    lanternGlow = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), elfCrystalMat);
     lanternGlow.position.set(0.28, 1.55, 0.32);
     g.add(lanternGlow);
   } else if (form === 'skeleton') {
-    // Distinct thin bone silhouette with visible ribs, skull & rusted blade
+    // Pure anatomical skeleton (zero hardcoded blade — weapons mount strictly from real ItemInstance!)
     const legGeo = new THREE.CylinderGeometry(0.055, 0.05, 0.72, 5);
     legL = new THREE.Mesh(legGeo, boneMat);
     legL.position.set(-0.13, 0.36, 0);
@@ -680,43 +692,54 @@ export function buildSubjectFigure(
 
     head = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.28, 0.28), boneMat);
     head.position.y = 1.56;
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.0, 0.12), mats.iron);
-    blade.position.set(0, 0.35, 0.24);
-    armR.position.set(0.3, 1.22, 0);
-    armR.add(blade);
+
+    armR.position.set(0.28, 1.24, 0);
+    armL.position.set(-0.28, 1.24, 0);
+    const armBoneGeo = new THREE.CylinderGeometry(0.04, 0.036, 0.56, 5);
+    const aR = new THREE.Mesh(armBoneGeo, boneMat);
+    aR.position.y = -0.22;
+    const aL = new THREE.Mesh(armBoneGeo, boneMat);
+    aL.position.y = -0.22;
+    armR.add(aR);
+    armL.add(aL);
   } else if (form === 'zombie') {
-    // Hunched rotting corpse with tattered cloak and mismatched shoulders
+    // Hunched rotting corpse (zero hardcoded equipment!)
     const legGeo = new THREE.BoxGeometry(0.22, 0.64, 0.24);
     legL = new THREE.Mesh(legGeo, mats.stoneDark);
     legL.position.set(-0.15, 0.32, 0.02);
     legR = new THREE.Mesh(legGeo, mats.woodDark);
     legR.position.set(0.15, 0.32, -0.02);
 
-    torso = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.72, 0.38), mats.clothTaupe);
+    torso = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.72, 0.38), torsoMat);
     torso.position.set(0, 0.96, 0.04);
-    torso.rotation.x = 0.18;
+    torso.rotation.x = 0.16;
     head = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.33, 0.32), zombieSkinMat);
     head.position.set(0, 1.5, 0.12);
-    armR.position.set(0.36, 1.12, 0.08);
-    const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.52, 0.16), zombieSkinMat);
-    forearm.position.set(0, -0.1, 0.26);
-    forearm.rotation.x = -1.1;
-    armR.add(forearm);
+
+    armR.position.set(0.36, 1.12, 0.06);
+    armL.position.set(-0.36, 1.12, 0.06);
+    const forearmGeo = new THREE.BoxGeometry(0.15, 0.54, 0.15);
+    const aR = new THREE.Mesh(forearmGeo, zombieSkinMat);
+    aR.position.set(0, -0.2, 0.08);
+    const aL = new THREE.Mesh(forearmGeo, zombieSkinMat);
+    aL.position.set(0, -0.2, 0.08);
+    armR.add(aR);
+    armL.add(aL);
   } else if (isOrc) {
-    // Broad, massive, green-skinned orc with bone pauldrons, hide mantle & heavy cleaver
+    // Broad green-skinned orc anatomy (NO hardcoded cleaver — weapons mount from real ItemInstance!)
     const legGeo = new THREE.BoxGeometry(0.28, 0.66, 0.3);
     legL = new THREE.Mesh(legGeo, orcHideMat);
     legL.position.set(-0.2, 0.33, 0);
     legR = new THREE.Mesh(legGeo, orcHideMat);
     legR.position.set(0.2, 0.33, 0);
 
-    torso = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.84, 0.48), orcHideMat);
+    torso = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.84, 0.48), torsoMat);
     torso.position.y = 1.06;
-    const pauldronL = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.24, 5), boneMat);
-    pauldronL.position.set(-0.44, 1.44, 0);
-    const pauldronR = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.24, 5), boneMat);
-    pauldronR.position.set(0.44, 1.44, 0);
-    g.add(pauldronL, pauldronR);
+    const shoulderL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.24, 0.3), orcSkinMat);
+    shoulderL.position.set(-0.44, 1.34, 0);
+    const shoulderR = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.24, 0.3), orcSkinMat);
+    shoulderR.position.set(0.44, 1.34, 0);
+    g.add(shoulderL, shoulderR);
 
     head = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.38, 0.38), orcSkinMat);
     head.position.set(0, 1.66, 0.05);
@@ -727,40 +750,46 @@ export function buildSubjectFigure(
     g.add(tuskL, tuskR);
 
     armR.position.set(0.48, 1.24, 0);
-    const haft = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, 1.6, 5), mats.woodDark);
-    haft.position.set(0, 0.2, 0.18);
-    const cleaver = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.56, 0.36), mats.iron);
-    cleaver.position.set(0, 0.85, 0.24);
-    armR.add(haft, cleaver);
+    armL.position.set(-0.48, 1.24, 0);
+    const armGeo = new THREE.BoxGeometry(0.2, 0.62, 0.2);
+    const aR = new THREE.Mesh(armGeo, orcSkinMat);
+    aR.position.y = -0.24;
+    const aL = new THREE.Mesh(armGeo, orcSkinMat);
+    aL.position.y = -0.24;
+    armR.add(aR);
+    armL.add(aL);
   } else if (isElf) {
-    // Tall slender elongated proportions with organic mantle & crystalline staff
+    // Tall slender elf anatomy (NO hardcoded crystal staff or circlet!)
     const legGeo = new THREE.CylinderGeometry(0.08, 0.065, 0.9, 6);
     legL = new THREE.Mesh(legGeo, elfRobeMat);
     legL.position.set(-0.11, 0.45, 0);
     legR = new THREE.Mesh(legGeo, elfRobeMat);
     legR.position.set(0.11, 0.45, 0);
 
-    torso = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.3, 0.96, 6), elfRobeMat);
+    torso = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.3, 0.96, 6), torsoMat);
     torso.position.y = 1.22;
-    const mantle = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.45, 6), mats.clothMoss);
-    mantle.position.set(0, 1.5, -0.04);
-    g.add(mantle);
 
     head = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.34, 0.26), mats.skin);
     head.position.y = 1.92;
-    const circlet = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.28, 4), elfCrystalMat);
-    circlet.position.set(0, 2.16, 0);
-    g.add(circlet);
+    const earL = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.18, 4), mats.skin);
+    earL.rotation.z = Math.PI / 2.6;
+    earL.position.set(-0.18, 1.94, -0.02);
+    const earR = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.18, 4), mats.skin);
+    earR.rotation.z = -Math.PI / 2.6;
+    earR.position.set(0.18, 1.94, -0.02);
+    g.add(earL, earR);
 
     armR.position.set(0.28, 1.46, 0);
-    const staff = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 2.35, 5), mats.wood);
-    staff.position.set(0, 0.25, 0.16);
-    const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), elfCrystalMat);
-    gem.position.set(0, 1.52, 0.16);
-    lanternGlow = gem;
-    armR.add(staff, gem);
+    armL.position.set(-0.28, 1.46, 0);
+    const armGeo = new THREE.CylinderGeometry(0.055, 0.05, 0.62, 5);
+    const aR = new THREE.Mesh(armGeo, mats.skin);
+    aR.position.y = -0.25;
+    const aL = new THREE.Mesh(armGeo, mats.skin);
+    aL.position.y = -0.25;
+    armR.add(aR);
+    armL.add(aL);
   } else {
-    // Human balanced composite silhouettes
+    // Clean modular human body (ALL hats, capes, packs, bedrolls, spears & halberds now come strictly from real inventory!)
     const legGeo = new THREE.BoxGeometry(0.2, 0.68, 0.22);
     legL = new THREE.Mesh(legGeo, mats.woodDark);
     legL.position.set(-0.14, 0.34, 0);
@@ -769,76 +798,28 @@ export function buildSubjectFigure(
 
     torso = new THREE.Mesh(
       silhouette === 'advisor'
-        ? new THREE.CylinderGeometry(0.24, 0.38, 1.08, 6)
-        : new THREE.BoxGeometry(0.52, 0.72, 0.34),
-      bodyColorMat,
+        ? new THREE.CylinderGeometry(0.24, 0.36, 1.0, 6)
+        : new THREE.BoxGeometry(0.5, 0.72, 0.32),
+      torsoMat,
     );
-    torso.position.y = silhouette === 'advisor' ? 0.92 : 1.02;
+    torso.position.y = silhouette === 'advisor' ? 0.96 : 1.02;
 
     head = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 0.32), mats.skin);
     head.position.y = 1.6;
+    // Natural anatomical hair (distinct from equippable helmets/hats!)
+    const hair = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.13, 0.34), mats.woodDark);
+    hair.position.set(0, 1.76, -0.02);
+    g.add(hair);
 
-    if (silhouette === 'guard') {
-      const helm = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.26, 6), mats.iron);
-      helm.position.y = 1.82;
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.36, 0.06, 8), mats.iron);
-      brim.position.y = 1.72;
-      const cape = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.76, 0.08), mats.clothMoss);
-      cape.position.set(0, 0.95, -0.22);
-      g.add(helm, brim, cape);
-    } else if (silhouette === 'scout' || silhouette === 'advisor') {
-      const hood = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.32, 0.4), bodyColorMat);
-      hood.position.set(0, 1.68, -0.04);
-      g.add(hood);
-    } else if (silhouette === 'traveler') {
-      const furCollar = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.2, 0.4), mats.fur);
-      furCollar.position.set(0, 1.38, 0);
-      g.add(furCollar);
-    } else {
-      const hair = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.14, 0.34), mats.woodDark);
-      hair.position.set(0, 1.76, -0.02);
-      g.add(hair);
-    }
-
-    if (silhouette !== 'advisor') {
-      const pack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.48, 0.26), mats.clothBrown);
-      pack.position.set(0, 1.05, -0.28);
-      const bedroll = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.56, 6), mats.clothLinen);
-      bedroll.rotation.z = Math.PI / 2;
-      bedroll.position.set(0, 1.34, -0.28);
-      g.add(pack, bedroll);
-    }
-
-    armR.position.set(0.34, 1.24, 0);
-    if (silhouette === 'scout' || silhouette === 'traveler') {
-      const spear = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 2.25, 5), mats.woodDark);
-      spear.position.set(0, 0.2, 0.16);
-      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.24, 4), mats.iron);
-      tip.position.set(0, 1.4, 0.16);
-      lanternGlow = new THREE.Mesh(new THREE.OctahedronGeometry(0.1, 0), mats.flame);
-      lanternGlow.position.set(-0.62, -0.25, 0.15);
-      armR.add(spear, tip);
-      g.add(lanternGlow);
-    } else if (silhouette === 'courier') {
-      const staff = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 2.0, 5), mats.wood);
-      staff.position.set(0, 0.15, 0.14);
-      const pennant = new THREE.Mesh(new THREE.PlaneGeometry(0.48, 0.26), mats.clothLinen);
-      pennant.position.set(0.24, 0.98, 0.14);
-      armR.add(staff, pennant);
-    } else if (silhouette === 'advisor') {
-      const staff = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 2.15, 5), mats.woodDark);
-      staff.position.set(0, 0.1, 0.18);
-      lanternGlow = new THREE.Mesh(new THREE.OctahedronGeometry(0.12, 0), mats.goldBrass);
-      lanternGlow.position.set(0.36, 1.85, 0.3);
-      armR.add(staff);
-      g.add(lanternGlow);
-    } else if (silhouette === 'guard') {
-      const halberd = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.04, 2.55, 5), mats.woodDark);
-      halberd.position.set(0, 0.38, 0.16);
-      const blade = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.38, 4), mats.iron);
-      blade.position.set(0, 1.72, 0.16);
-      armR.add(halberd, blade);
-    }
+    armR.position.set(0.33, 1.24, 0);
+    armL.position.set(-0.33, 1.24, 0);
+    const armGeo = new THREE.BoxGeometry(0.14, 0.56, 0.14);
+    const aR = new THREE.Mesh(armGeo, mats.skin);
+    aR.position.y = -0.22;
+    const aL = new THREE.Mesh(armGeo, mats.skin);
+    aL.position.y = -0.22;
+    armR.add(aR);
+    armL.add(aL);
   }
 
   // Subtle speech/talk ring & selection ground ring
@@ -863,11 +844,11 @@ export function buildSubjectFigure(
   courierMarker.position.set(0, 2.35, 0);
   courierMarker.visible = false;
 
-  g.add(legL, legR, torso, head, armR, talkRing, selectRing, courierMarker);
+  g.add(legL, legR, torso, head, armR, armL, talkRing, selectRing, courierMarker);
   g.add(createContactShadow(isOrc ? 0.86 : 0.68, mats.shadowDisc));
   addShadows(g);
 
-  return { group: g, legL, legR, armR, talkRing, selectRing, courierMarker, lanternGlow };
+  return { group: g, legL, legR, armR, armL, torso, head, talkRing, selectRing, courierMarker, lanternGlow };
 }
 
 /** Medieval timber windmill with rotating four-blade sails */

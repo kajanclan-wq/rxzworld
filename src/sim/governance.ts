@@ -40,6 +40,13 @@ import { executeWorldAutonomyCard } from './worldAutonomyRework';
 import { boostNpcActivePhysicalTask, isPhysicalEconomyEnabled, spendPhysicalResource } from './physicalEconomy';
 import { applyFeedbackLoop, createInitialRzxState, hashString, mutateRumorText } from './rzx';
 import {
+  applyCardPsychologicalBridge,
+  computeBridgeCardNecessityDelta,
+  computePeakAwareTokenScore,
+  getActiveCoEvolutionProfile,
+} from './rzxCoEvolution';
+import { evaluateCardCandidatesPredictively } from './predictiveCognition';
+import {
   advanceCorpseConversion,
   isActionCardAvailableForSubject,
   restoreFallenUndead,
@@ -1753,9 +1760,16 @@ export function evaluateUnifiedNpcCardScore(
     // In calm conditions military/hostility cards lose urgency instead of displacing everyday life
     necessity -= 0.22;
   }
+  const coEvo = getActiveCoEvolutionProfile(state);
   if (situation === 'calm' && isEverydayCard) {
     necessity += 0.26;
     reasons.push('спокойная повседневная потребность');
+  } else if (coEvo.psychDrivenBridgeNecessity && situation === 'calm') {
+    const bDelta = computeBridgeCardNecessityDelta(card, actor, situation, isMilitaryCard);
+    if (bDelta.delta > 0) {
+      necessity += bDelta.delta;
+      if (bDelta.reason) reasons.push(bDelta.reason);
+    }
   }
   if (situation === 'mixed_tension' && card.hostilityCode && hostMult > 1.2) {
     // Only perceived local inter-species friction raises necessity moderately (never wiping out all everyday life!)
@@ -1773,13 +1787,65 @@ export function evaluateUnifiedNpcCardScore(
   }
   necessity = clamp01(necessity);
 
-  // 2. SIGNIFICANCE (0..1): RZX token resonance, mode, active concepts/memes & role fit (ZERO category bonus!)
+  // 2. SIGNIFICANCE (0..1): RZX token resonance, operator affinity, DialecticField, Mirror, mode, active memes & role fit (ZERO category bonus!)
   let tokScore = 0;
-  for (const tok of RESONANT_TOKEN_IDS) {
-    tokScore += actor.rzx.tokens[tok].activation * card.rzxProfile.tokenAffinity[tok];
+  if (coEvo.peakAwareTokenScoring) {
+    tokScore = computePeakAwareTokenScore(actor.rzx, card);
+  } else {
+    for (const tok of RESONANT_TOKEN_IDS) {
+      tokScore += actor.rzx.tokens[tok].activation * card.rzxProfile.tokenAffinity[tok];
+    }
+    tokScore /= RESONANT_TOKEN_IDS.length;
   }
-  tokScore /= RESONANT_TOKEN_IDS.length;
   const modeScore = card.rzxProfile.modeAffinity[actor.rzx.mode] ?? 0.35;
+
+  // Active RZX operator affinity
+  let opScore = 0.45;
+  if (actor.rzx.activeOperators.length > 0) {
+    let opSum = 0;
+    for (const op of actor.rzx.activeOperators) {
+      opSum += card.rzxProfile.operatorAffinity[op] ?? 0.3;
+    }
+    opScore = clamp01(opSum / actor.rzx.activeOperators.length);
+  }
+
+  // DialecticField tension & coherence modulate risky vs stabilizing cards
+  const df = state.ablation.rzxDialecticsEnabled !== false ? actor.rzx.dialecticField : undefined;
+  let dialecticShift = 0;
+  if (df) {
+    if (df.conflictEnergy > 0.45 && card.disruption > 0.35) dialecticShift -= 0.06;
+    if (df.coherence > 0.55 && (card.category === 'social' || card.category === 'initiatives' || card.category === 'craft')) dialecticShift += 0.06;
+  }
+
+  // Mirror reads nearest known social estimate when assessing cooperative/hostile cards
+  let mirrorShift = 0;
+  if (state.ablation.rzxMirrorEnabled !== false) {
+    const mirrorVals = Object.values(actor.rzx.mirror);
+    if (mirrorVals.length > 0) {
+      const avgMirrorTrust = mirrorVals.reduce((acc, m) => acc + m.perceivedTrustworthiness, 0) / mirrorVals.length;
+      if (card.requiresPartner) mirrorShift += (avgMirrorTrust - 0.5) * 0.16;
+      if (isMilitaryCard && avgMirrorTrust < 0.36) mirrorShift += 0.08;
+      if (isMilitaryCard && avgMirrorTrust > 0.68) mirrorShift -= 0.06;
+    }
+  }
+
+  // PFC risk inhibition vs horizon
+  const pfcEnabled = state.ablation.rzxPfcEnabled !== false;
+  const pfcRiskPenalty = pfcEnabled
+    ? Math.max(0, card.risk - 0.25) * actor.rzx.prefrontal.inhibition * 0.35
+    : 0;
+  const horizonBoost = pfcEnabled && card.worldEffect === 'settlement-economy'
+    ? actor.rzx.prefrontal.horizon * 0.12
+    : 0;
+
+  // Learned outcome memory from prior FeedbackLoop results on this exact card
+  const learnedMem = state.ablation.memoryEnabled && actor.rzx.cardOutcomeMemory
+    ? actor.rzx.cardOutcomeMemory[card.id]
+    : undefined;
+  const outcomeShift = learnedMem && learnedMem.attempts > 0
+    ? ((learnedMem.successes - learnedMem.failures) / learnedMem.attempts) * 0.14
+    : 0;
+
   const roleText = (actor.observedTendency || actor.silhouette || '').toLowerCase();
   let roleFit = 0.48;
   if ((roleText.includes('кузн') || roleText.includes('плот') || roleText.includes('камн') || roleText.includes('мастер')) && card.category === 'craft') roleFit = 0.8;
@@ -1787,8 +1853,22 @@ export function evaluateUnifiedNpcCardScore(
   else if ((roleText.includes('старост') || roleText.includes('лидер')) && (card.category === 'social' || card.category === 'initiatives')) roleFit = 0.78;
   else if ((roleText.includes('гонц') || roleText.includes('развед')) && (card.category === 'memes' || card.category === 'risk')) roleFit = 0.75;
 
-  const memeHit = actor.rzx.leftChannel.activeConcepts.some((c) => card.memeTag.includes(c.slice(0, 4)) || card.combinableTags.includes(c.toLowerCase()));
-  const significance = clamp01(tokScore * 0.48 + modeScore * 0.28 + roleFit * 0.18 + (memeHit ? 0.08 : 0));
+  const memeHit = state.ablation.rzxMemesEnabled !== false && actor.rzx.leftChannel.activeConcepts.some((c) => card.memeTag.includes(c.slice(0, 4)) || card.combinableTags.includes(c.toLowerCase()));
+  const significance = clamp01(
+    tokScore * 0.34 +
+      modeScore * 0.2 +
+      opScore * 0.18 +
+      roleFit * 0.16 +
+      (memeHit ? 0.08 : 0) +
+      dialecticShift +
+      mirrorShift +
+      horizonBoost +
+      outcomeShift -
+      pfcRiskPenalty,
+  );
+  if (pfcRiskPenalty > 0.08) reasons.push('торможение риска PFC');
+  if (outcomeShift > 0.06) reasons.push('удачный прошлый опыт');
+  else if (outcomeShift < -0.06) reasons.push('неудачный прошлый опыт');
 
   // 3. VARIETY (0..1): anti-repetition decay + deterministic order-independent jitter
   const isRepeat = actor.lastActionCardId === card.id;
@@ -1797,7 +1877,11 @@ export function evaluateUnifiedNpcCardScore(
   const variety = clamp01((isRepeat ? 0.14 : 0.66) + cdFactor * 0.12 + (jitter - 0.5) * 0.42);
 
   // Additive neutral combination — zero category multiplier, zero sign-flip bugs!
-  const finalWeight = clamp01(necessity * 0.46 + significance * 0.36 + variety * 0.18);
+  const finalWeight = clamp01(
+    necessity * coEvo.weightNecessity +
+      significance * coEvo.weightSignificance +
+      variety * coEvo.weightVariety,
+  );
   return {
     necessity,
     significance,
@@ -1850,6 +1934,7 @@ export function stepNpcActionCards(state: WorldState): void {
         actor.observedTendency || actor.silhouette,
         state.seed,
         actor.species ?? 'human',
+        getActiveCoEvolutionProfile(state).repertoireTargetCount,
       );
     }
     if (!actor.actionCooldowns) actor.actionCooldowns = {};
@@ -1938,6 +2023,15 @@ export function stepNpcActionCards(state: WorldState): void {
       continue;
     }
 
+    // Predictive counterfactual evaluation on REAL available Card Engine candidates!
+    if (scoredCandidates.length > 1) {
+      const predOut = evaluateCardCandidatesPredictively(state, actor, hub, scoredCandidates);
+      for (let idx = 0; idx < scoredCandidates.length; idx++) {
+        scoredCandidates[idx].weight = predOut[idx].weight;
+        scoredCandidates[idx].reason = predOut[idx].reason;
+      }
+    }
+
     // Order-independent deterministic tie-breaking by card hash
     scoredCandidates.sort((a, b) => {
       if (Math.abs(b.weight - a.weight) > 1e-6) return b.weight - a.weight;
@@ -2011,6 +2105,8 @@ export function stepNpcActionCards(state: WorldState): void {
     executedThisTick++;
     lab.lastTickCardSelections += 1;
 
+    const energyBefore = actor.energy;
+    const grainBefore = hub.stores.grain;
     actor.energy = clamp01(actor.energy - card.energyCost);
     if (card.undeadAction === 'maintain' && actor.biology) {
       actor.biology.maintenance = clamp01(actor.biology.maintenance + 0.16);
@@ -2019,8 +2115,11 @@ export function stepNpcActionCards(state: WorldState): void {
     } else if (card.undeadAction === 'convert') {
       advanceCorpseConversion(state, hub.id, 0.35);
     }
-    if (card.grainCost > 0) hub.stores.grain = Math.max(0, hub.stores.grain - card.grainCost);
-    else if (card.grainCost < 0) {
+    let grainPreDeducted = 0;
+    if (card.grainCost > 0) {
+      grainPreDeducted = Math.min(hub.stores.grain, card.grainCost);
+      hub.stores.grain = Math.max(0, hub.stores.grain - grainPreDeducted);
+    } else if (card.grainCost < 0) {
       // Physical theft / appropriation moves real grain from public stores into hub friction & contraband
       const stolen = Math.min(hub.stores.grain, Math.abs(card.grainCost));
       hub.stores.grain = Math.max(0, hub.stores.grain - stolen);
@@ -2091,7 +2190,7 @@ export function stepNpcActionCards(state: WorldState): void {
         if (partner) partner.rzx.limbic.arousal = clamp01(partner.rzx.limbic.arousal + 0.08);
         break;
       case 'cart-prank': {
-        const cart = state.carts.find((c) => dist2(c.pos, actor.pos) < 160) ?? state.carts[0];
+        const cart = state.carts.find((c) => dist2(c.pos, actor.pos) <= 24);
         if (cart) {
           cart.pos.x += (detRand(state.tick + hashString(actor.id)) - 0.5) * 14;
           cart.pos.z += (detRand(state.tick * 1.7 + hashString(actor.id)) - 0.5) * 14;
@@ -2185,7 +2284,10 @@ export function stepNpcActionCards(state: WorldState): void {
             dist2(c.pos, actor.pos) <= 260,
         );
         if (corpse) {
-          attemptReanimation(state, corpse.id, actor, card.undeadFormTarget);
+          const rRes = attemptReanimation(state, corpse.id, actor, card.undeadFormTarget);
+          outcome = rRes.ok ? 'completed' : 'blocked';
+        } else {
+          outcome = 'blocked';
         }
         break;
       }
@@ -2312,7 +2414,7 @@ export function stepNpcActionCards(state: WorldState): void {
       if (!partner.actionCardRepertoire) partner.actionCardRepertoire = [];
       if (
         !partner.actionCardRepertoire.includes(card.id) &&
-        partner.actionCardRepertoire.length < 28 &&
+        partner.actionCardRepertoire.length < 48 &&
         detRand(hashString(partner.id) + hashString(card.id) + state.tick * 0.17) > 0.64
       ) {
         partner.actionCardRepertoire.push(card.id);
@@ -2342,6 +2444,56 @@ export function stepNpcActionCards(state: WorldState): void {
     actor.lastActionCardCombo = comboCard ? `${card.name} + ${comboCard.name}` : undefined;
     if (comboCard) {
       state.governance.comboActionCount = (state.governance.comboActionCount ?? 0) + 1;
+    }
+
+    // Refund pre-deducted costs when the physical execution was blocked (never burn resources on failed attempts!)
+    if (outcome === 'blocked') {
+      actor.energy = Math.max(actor.energy, energyBefore);
+      if (grainPreDeducted > 0) hub.stores.grain = Math.max(hub.stores.grain, grainBefore);
+    }
+
+    // Wire real FeedbackLoop + per-card learned outcome memory back into RZX!
+    const expectedOutcome = clamp01(0.55 + (1 - card.risk) * 0.25);
+    const actualOutcome =
+      outcome === 'completed' ? 0.78 : outcome === 'guard-intervened' ? 0.18 : outcome === 'blocked' ? 0.22 : 0.5;
+    const rewardSignal = actualOutcome - expectedOutcome;
+    const prevCardMem = actor.rzx.cardOutcomeMemory?.[card.id] ?? {
+      attempts: 0,
+      successes: 0,
+      failures: 0,
+      lastOutcome: 'none',
+      lastTick: 0,
+    };
+    if (!actor.rzx.cardOutcomeMemory) actor.rzx.cardOutcomeMemory = {};
+    actor.rzx.cardOutcomeMemory[card.id] = {
+      attempts: prevCardMem.attempts + 1,
+      successes: prevCardMem.successes + (outcome === 'completed' ? 1 : 0),
+      failures: prevCardMem.failures + (outcome === 'blocked' || outcome === 'guard-intervened' ? 1 : 0),
+      lastOutcome: outcome,
+      lastTick: state.tick,
+    };
+    const feedbackNote = `карта «${card.name}» → ${outcome}`;
+    actor.rzx = applyFeedbackLoop(
+      actor.rzx,
+      state.tick,
+      expectedOutcome,
+      actualOutcome,
+      feedbackNote,
+      state.ablation.feedbackEnabled,
+    );
+    // Semantic Card -> RZX Psychological Bridge Effect (expands reachable state space & records real transitions)
+    actor.rzx = applyCardPsychologicalBridge(state, actor.id, actor.rzx, card, outcome);
+
+    // Stamp real execution outcome & feedback onto the matching audit record (newest is at index 0 via unshift!)
+    const auditLog = state.cardAuditLog;
+    if (auditLog && auditLog.length > 0) {
+      for (let ai = 0; ai < Math.min(16, auditLog.length); ai++) {
+        if (auditLog[ai].tick === state.tick && auditLog[ai].subjectId === actor.id && auditLog[ai].cardId === card.id) {
+          auditLog[ai].outcome = outcome;
+          auditLog[ai].feedback = `${rewardSignal >= 0 ? '+' : ''}${rewardSignal.toFixed(2)} (${feedbackNote})`;
+          break;
+        }
+      }
     }
 
     state.governance.npcActionLog.push({

@@ -41,9 +41,68 @@ export type ToolKind =
   | 'farm_tool'
   | 'cart_harness';
 
-export type EquipmentSlot = 'weapon' | 'offhand' | 'armor';
+export type EquipmentSlot =
+  | 'weapon'
+  | 'offhand'
+  | 'armor'
+  | 'headwear'
+  | 'bodyClothing'
+  | 'legClothing'
+  | 'footwear'
+  | 'gloves'
+  | 'belt'
+  | 'cloak'
+  | 'jewelry'
+  | 'backContainer';
 
-export type ItemCategory = 'tool' | 'weapon' | 'armor' | 'component' | 'supply';
+export type ItemCategory =
+  | 'tool'
+  | 'weapon'
+  | 'armor'
+  | 'component'
+  | 'supply'
+  | 'clothing'
+  | 'footwear'
+  | 'headwear'
+  | 'container'
+  | 'jewelry'
+  | 'document';
+
+export type ConstructionForm =
+  | 'solid'
+  | 'composite'
+  | 'wrapped'
+  | 'tied'
+  | 'sewn'
+  | 'nailed'
+  | 'riveted'
+  | 'hinged'
+  | 'folded'
+  | 'adjustable'
+  | 'modular'
+  | 'reinforced'
+  | 'improvised';
+
+export type ItemFunction =
+  | 'grasp'
+  | 'hold'
+  | 'carry'
+  | 'cut'
+  | 'pierce'
+  | 'crush'
+  | 'connect'
+  | 'disconnect'
+  | 'measure'
+  | 'secure'
+  | 'protect'
+  | 'lift'
+  | 'pull'
+  | 'push'
+  | 'store'
+  | 'process'
+  | 'transport'
+  | 'precision'
+  | 'leverage';
 
 export interface ItemCatalogEntry {
   id: string;
@@ -51,12 +110,24 @@ export interface ItemCatalogEntry {
   category: ItemCategory;
   weight: number;
   maxDurability: number;
-  material: 'wood' | 'stone' | 'leather' | 'iron' | 'bone' | 'cloth';
+  material: 'wood' | 'stone' | 'leather' | 'iron' | 'bone' | 'cloth' | 'ceramic';
   toolKind?: ToolKind;
   slot?: EquipmentSlot;
   damageBonus?: number;
   defenseBonus?: number; // 0..0.45 damage reduction
   skillReq?: string;
+  // Material culture extensions (all optional for full backward compatibility!)
+  constructionForm?: ConstructionForm;
+  functions?: ItemFunction[];
+  capacityWeightBonus?: number; // kg added by container/clothing
+  capacitySlotsBonus?: number; // discrete slots added by container/clothing
+  warmthBonus?: number; // 0..0.4
+  luxuryLevel?: number; // 0..1 visible ostentation/ornamentation
+  baseUtility?: number; // 0..100
+  baseExchangeValue?: number; // gold units
+  baseSymbolic?: number; // 0..100
+  basePrestige?: number; // 0..100
+  allowedSpecies?: Array<'human' | 'elf' | 'orc' | 'undead'>;
 }
 
 export type BuildingCategory = 'agri_food' | 'extraction_proc' | 'toolmaking' | 'housing_civic' | 'defense';
@@ -138,12 +209,45 @@ export const ITEM_CATALOG: Record<string, ItemCatalogEntry> = {
   // Weapons (real physical items only!)
   wooden_club: { id: 'wooden_club', nameRu: 'Дубина', category: 'weapon', weight: 1.8, maxDurability: 40, material: 'wood', slot: 'weapon', damageBonus: 4 },
   wooden_spear: { id: 'wooden_spear', nameRu: 'Копьё', category: 'weapon', weight: 2.0, maxDurability: 55, material: 'wood', slot: 'weapon', damageBonus: 7 },
+  iron_dagger: { id: 'iron_dagger', nameRu: 'Железный кинжал', category: 'weapon', weight: 0.9, maxDurability: 75, material: 'iron', slot: 'weapon', damageBonus: 8 },
+  iron_mace: { id: 'iron_mace', nameRu: 'Железная булава', category: 'weapon', weight: 3.1, maxDurability: 115, material: 'iron', slot: 'weapon', damageBonus: 14, skillReq: 'combat' },
+  iron_spear: { id: 'iron_spear', nameRu: 'Железное копьё', category: 'weapon', weight: 2.6, maxDurability: 95, material: 'iron', slot: 'weapon', damageBonus: 12 },
   iron_sword: { id: 'iron_sword', nameRu: 'Железный меч', category: 'weapon', weight: 2.4, maxDurability: 110, material: 'iron', slot: 'weapon', damageBonus: 13, skillReq: 'combat' },
   war_axe: { id: 'war_axe', nameRu: 'Боевой топор', category: 'weapon', weight: 3.2, maxDurability: 100, material: 'iron', slot: 'weapon', damageBonus: 15, skillReq: 'combat' },
   wooden_shield: { id: 'wooden_shield', nameRu: 'Деревянный щит', category: 'armor', weight: 3.0, maxDurability: 75, material: 'wood', slot: 'offhand', defenseBonus: 0.12 },
   // Armor
-  leather_vest: { id: 'leather_vest', nameRu: 'Кожаный доспех', category: 'armor', weight: 3.5, maxDurability: 85, material: 'leather', slot: 'armor', defenseBonus: 0.15 },
-  iron_mail: { id: 'iron_mail', nameRu: 'Кольчуга', category: 'armor', weight: 7.5, maxDurability: 130, material: 'iron', slot: 'armor', defenseBonus: 0.28, skillReq: 'combat' },
+  leather_vest: { id: 'leather_vest', nameRu: 'Кожаный доспех', category: 'armor', weight: 3.5, maxDurability: 85, material: 'leather', slot: 'armor', defenseBonus: 0.15, constructionForm: 'sewn', functions: ['protect'], warmthBonus: 0.16, luxuryLevel: 0.25, baseUtility: 65, baseExchangeValue: 18, basePrestige: 35 },
+  iron_mail: { id: 'iron_mail', nameRu: 'Кольчуга', category: 'armor', weight: 7.5, maxDurability: 130, material: 'iron', slot: 'armor', defenseBonus: 0.28, skillReq: 'combat', constructionForm: 'riveted', functions: ['protect'], luxuryLevel: 0.58, baseUtility: 88, baseExchangeValue: 55, basePrestige: 72 },
+  plate_armor: { id: 'plate_armor', nameRu: 'Латный доспех', category: 'armor', weight: 12.5, maxDurability: 180, material: 'iron', slot: 'armor', defenseBonus: 0.52, skillReq: 'combat', constructionForm: 'riveted', functions: ['protect'], luxuryLevel: 0.82, baseUtility: 96, baseExchangeValue: 95, basePrestige: 90 },
+  iron_helmet: { id: 'iron_helmet', nameRu: 'Железный шлем', category: 'armor', weight: 2.2, maxDurability: 120, material: 'iron', slot: 'headwear', defenseBonus: 0.12, constructionForm: 'riveted', functions: ['protect'], baseUtility: 72, baseExchangeValue: 26, basePrestige: 44 },
+  iron_bracers: { id: 'iron_bracers', nameRu: 'Наручи', category: 'armor', weight: 1.6, maxDurability: 105, material: 'iron', slot: 'gloves', defenseBonus: 0.08, constructionForm: 'riveted', functions: ['protect'], baseUtility: 62, baseExchangeValue: 18, basePrestige: 30 },
+  iron_greaves: { id: 'iron_greaves', nameRu: 'Поножи', category: 'armor', weight: 2.4, maxDurability: 115, material: 'iron', slot: 'legClothing', defenseBonus: 0.09, constructionForm: 'riveted', functions: ['protect'], baseUtility: 66, baseExchangeValue: 22, basePrestige: 34 },
+  // Clothing, Footwear, Headwear, Belt, Cloak, Gloves, Jewelry (primitive -> refined)
+  primitive_tunic: { id: 'primitive_tunic', nameRu: 'Простая туника', category: 'clothing', weight: 0.7, maxDurability: 35, material: 'cloth', slot: 'bodyClothing', constructionForm: 'sewn', functions: ['protect', 'store'], capacityWeightBonus: 2, capacitySlotsBonus: 1, warmthBonus: 0.12, luxuryLevel: 0.05, baseUtility: 35, baseExchangeValue: 3, basePrestige: 5 },
+  linen_shirt: { id: 'linen_shirt', nameRu: 'Льняная рубаха', category: 'clothing', weight: 0.6, maxDurability: 45, material: 'cloth', slot: 'bodyClothing', constructionForm: 'sewn', functions: ['protect', 'store'], capacityWeightBonus: 3, capacitySlotsBonus: 2, warmthBonus: 0.15, luxuryLevel: 0.22, baseUtility: 48, baseExchangeValue: 8, basePrestige: 22 },
+  work_apron: { id: 'work_apron', nameRu: 'Рабочий фартук', category: 'clothing', weight: 1.0, maxDurability: 55, material: 'leather', slot: 'bodyClothing', constructionForm: 'sewn', functions: ['protect', 'store', 'hold'], capacityWeightBonus: 5, capacitySlotsBonus: 3, warmthBonus: 0.1, luxuryLevel: 0.1, baseUtility: 72, baseExchangeValue: 9, basePrestige: 18 },
+  merchant_robe: { id: 'merchant_robe', nameRu: 'Купеческое одеяние', category: 'clothing', weight: 1.1, maxDurability: 50, material: 'cloth', slot: 'bodyClothing', constructionForm: 'sewn', functions: ['protect', 'store'], capacityWeightBonus: 4, capacitySlotsBonus: 3, warmthBonus: 0.18, luxuryLevel: 0.88, baseUtility: 42, baseExchangeValue: 48, baseSymbolic: 40, basePrestige: 88 },
+  wool_trousers: { id: 'wool_trousers', nameRu: 'Шерстяные штаны', category: 'clothing', weight: 0.6, maxDurability: 42, material: 'cloth', slot: 'legClothing', constructionForm: 'sewn', functions: ['protect', 'store'], capacityWeightBonus: 2, capacitySlotsBonus: 2, warmthBonus: 0.14, luxuryLevel: 0.12, baseUtility: 42, baseExchangeValue: 6, basePrestige: 12 },
+  simple_sandals: { id: 'simple_sandals', nameRu: 'Простые сандалии', category: 'footwear', weight: 0.4, maxDurability: 28, material: 'leather', slot: 'footwear', constructionForm: 'tied', functions: ['protect'], warmthBonus: 0.05, luxuryLevel: 0.05, baseUtility: 34, baseExchangeValue: 3, basePrestige: 4 },
+  leather_boots: { id: 'leather_boots', nameRu: 'Кожаные сапоги', category: 'footwear', weight: 1.1, maxDurability: 60, material: 'leather', slot: 'footwear', constructionForm: 'sewn', functions: ['protect'], warmthBonus: 0.16, luxuryLevel: 0.25, baseUtility: 64, baseExchangeValue: 12, basePrestige: 26 },
+  work_gloves: { id: 'work_gloves', nameRu: 'Рабочие рукавицы', category: 'clothing', weight: 0.3, maxDurability: 38, material: 'leather', slot: 'gloves', constructionForm: 'sewn', functions: ['protect', 'grasp'], warmthBonus: 0.08, luxuryLevel: 0.08, baseUtility: 55, baseExchangeValue: 5, basePrestige: 8 },
+  cloth_hood: { id: 'cloth_hood', nameRu: 'Суконный капюшон', category: 'headwear', weight: 0.35, maxDurability: 36, material: 'cloth', slot: 'headwear', constructionForm: 'sewn', functions: ['protect'], warmthBonus: 0.12, luxuryLevel: 0.1, baseUtility: 40, baseExchangeValue: 4, basePrestige: 10 },
+  travel_cloak: { id: 'travel_cloak', nameRu: 'Дорожный плащ', category: 'clothing', weight: 1.2, maxDurability: 55, material: 'cloth', slot: 'cloak', constructionForm: 'wrapped', functions: ['protect'], warmthBonus: 0.25, luxuryLevel: 0.28, baseUtility: 66, baseExchangeValue: 12, basePrestige: 30 },
+  leather_belt: { id: 'leather_belt', nameRu: 'Кожаный пояс', category: 'clothing', weight: 0.35, maxDurability: 55, material: 'leather', slot: 'belt', constructionForm: 'adjustable', functions: ['secure', 'hold', 'store'], capacityWeightBonus: 4, capacitySlotsBonus: 2, luxuryLevel: 0.14, baseUtility: 58, baseExchangeValue: 5, basePrestige: 14 },
+  silk_ornament: { id: 'silk_ornament', nameRu: 'Украшение знати', category: 'jewelry', weight: 0.15, maxDurability: 40, material: 'bone', slot: 'jewelry', constructionForm: 'composite', functions: ['hold'], luxuryLevel: 0.95, baseUtility: 12, baseExchangeValue: 62, baseSymbolic: 82, basePrestige: 92 },
+  // Containers & Carrying Equipment (real capacity modifiers!)
+  small_pouch: { id: 'small_pouch', nameRu: 'Малый мешочек', category: 'container', weight: 0.2, maxDurability: 30, material: 'cloth', slot: 'belt', constructionForm: 'sewn', functions: ['store', 'carry'], capacityWeightBonus: 5, capacitySlotsBonus: 3, luxuryLevel: 0.08, baseUtility: 56, baseExchangeValue: 4, basePrestige: 8 },
+  belt_pouch: { id: 'belt_pouch', nameRu: 'Поясная сумка', category: 'container', weight: 0.35, maxDurability: 42, material: 'leather', slot: 'belt', constructionForm: 'sewn', functions: ['store', 'carry', 'secure'], capacityWeightBonus: 8, capacitySlotsBonus: 4, luxuryLevel: 0.16, baseUtility: 68, baseExchangeValue: 8, basePrestige: 16 },
+  tool_belt: { id: 'tool_belt', nameRu: 'Пояс для инструментов', category: 'container', weight: 0.7, maxDurability: 60, material: 'leather', slot: 'belt', constructionForm: 'modular', functions: ['store', 'hold', 'secure', 'carry'], capacityWeightBonus: 12, capacitySlotsBonus: 6, luxuryLevel: 0.2, baseUtility: 84, baseExchangeValue: 14, basePrestige: 26 },
+  simple_sack: { id: 'simple_sack', nameRu: 'Простой мешок', category: 'container', weight: 0.45, maxDurability: 32, material: 'cloth', slot: 'backContainer', constructionForm: 'sewn', functions: ['store', 'carry', 'transport'], capacityWeightBonus: 12, capacitySlotsBonus: 5, luxuryLevel: 0.04, baseUtility: 65, baseExchangeValue: 4, basePrestige: 6 },
+  woven_basket: { id: 'woven_basket', nameRu: 'Плетёная корзина', category: 'container', weight: 0.8, maxDurability: 30, material: 'wood', slot: 'backContainer', constructionForm: 'wrapped', functions: ['store', 'carry', 'transport'], capacityWeightBonus: 14, capacitySlotsBonus: 6, luxuryLevel: 0.08, baseUtility: 70, baseExchangeValue: 5, basePrestige: 8 },
+  shoulder_bag: { id: 'shoulder_bag', nameRu: 'Наплечная сумка', category: 'container', weight: 0.75, maxDurability: 52, material: 'leather', slot: 'backContainer', constructionForm: 'sewn', functions: ['store', 'carry', 'transport'], capacityWeightBonus: 18, capacitySlotsBonus: 8, luxuryLevel: 0.24, baseUtility: 78, baseExchangeValue: 13, basePrestige: 24 },
+  backpack: { id: 'backpack', nameRu: 'Походный рюкзак', category: 'container', weight: 1.4, maxDurability: 70, material: 'leather', slot: 'backContainer', constructionForm: 'reinforced', functions: ['store', 'carry', 'transport'], capacityWeightBonus: 28, capacitySlotsBonus: 12, luxuryLevel: 0.36, baseUtility: 90, baseExchangeValue: 22, basePrestige: 38 },
+  // Primitive tools & documents
+  stone_axe: { id: 'stone_axe', nameRu: 'Каменный топор', category: 'tool', weight: 2.0, maxDurability: 42, material: 'stone', toolKind: 'axe', slot: 'weapon', damageBonus: 4, constructionForm: 'tied', functions: ['cut', 'crush', 'leverage'], baseUtility: 58, baseExchangeValue: 6, basePrestige: 12 },
+  simple_knife: { id: 'simple_knife', nameRu: 'Простой нож', category: 'tool', weight: 0.5, maxDurability: 48, material: 'stone', slot: 'weapon', damageBonus: 3, constructionForm: 'composite', functions: ['cut', 'pierce', 'precision'], baseUtility: 60, baseExchangeValue: 5, basePrestige: 10 },
+  rope: { id: 'rope', nameRu: 'Верёвка', category: 'component', weight: 0.5, maxDurability: 35, material: 'cloth', constructionForm: 'wrapped', functions: ['connect', 'secure', 'pull', 'lift'], baseUtility: 54, baseExchangeValue: 3, basePrestige: 4 },
+  blueprint_doc: { id: 'blueprint_doc', nameRu: 'Чертёж ремесла', category: 'document', weight: 0.15, maxDurability: 25, material: 'cloth', constructionForm: 'folded', functions: ['store', 'precision'], baseUtility: 45, baseExchangeValue: 18, baseSymbolic: 55, basePrestige: 42 },
 };
 
 export const BUILDING_CATALOG: Record<string, BuildingCatalogEntry> = {
@@ -208,9 +312,17 @@ export const RECIPE_CATALOG: Record<string, CraftingRecipe> = {
   craft_axe: { recipeId: 'craft_axe', nameRu: 'Выковать топор', outputItemId: 'axe', outputQuantity: 1, inputResources: { timber: 1, metal: 1 }, requiredTools: ['smith_tools'], requiredBuildingId: 'smithy', workDuration: 9, fuelRequirement: 0.8, wearCost: 3, requiredSkill: 'smithing', failureConditionsRu: ['нет кузницы, металла или топлива'] },
   craft_pickaxe: { recipeId: 'craft_pickaxe', nameRu: 'Выковать кирку', outputItemId: 'pickaxe', outputQuantity: 1, inputResources: { timber: 1, metal: 1 }, requiredTools: ['smith_tools'], requiredBuildingId: 'smithy', workDuration: 9, fuelRequirement: 0.8, wearCost: 3, requiredSkill: 'smithing', failureConditionsRu: ['нет кузницы, металла или топлива'] },
   craft_hand_saw: { recipeId: 'craft_hand_saw', nameRu: 'Изготовить пилу', outputItemId: 'hand_saw', outputQuantity: 1, inputResources: { timber: 1, metal: 1 }, requiredTools: ['smith_tools'], requiredBuildingId: 'smithy', workDuration: 8, fuelRequirement: 0.6, wearCost: 2, requiredSkill: 'smithing', failureConditionsRu: ['нет кузницы или металла'] },
-  craft_iron_sword: { recipeId: 'craft_iron_sword', nameRu: 'Выковать меч', outputItemId: 'iron_sword', outputQuantity: 1, inputResources: { metal: 2, timber: 1 }, requiredTools: ['smith_tools'], requiredBuildingId: 'weapon_shop', requiredKnowledge: 'weaponry', workDuration: 14, fuelRequirement: 1.5, wearCost: 5, requiredSkill: 'smithing', failureConditionsRu: ['нет оружейной мастерской, металла или топлива'] },
-  craft_war_axe: { recipeId: 'craft_war_axe', nameRu: 'Выковать боевой топор', outputItemId: 'war_axe', outputQuantity: 1, inputResources: { metal: 2, timber: 1 }, requiredTools: ['smith_tools'], requiredBuildingId: 'weapon_shop', requiredKnowledge: 'weaponry', workDuration: 14, fuelRequirement: 1.5, wearCost: 5, requiredSkill: 'smithing', failureConditionsRu: ['нет оружейной мастерской или металла'] },
-  craft_iron_mail: { recipeId: 'craft_iron_mail', nameRu: 'Сплести кольчугу', outputItemId: 'iron_mail', outputQuantity: 1, inputResources: { metal: 3 }, requiredTools: ['smith_tools'], requiredBuildingId: 'armor_shop', requiredKnowledge: 'armoring', workDuration: 18, fuelRequirement: 1.5, wearCost: 6, requiredSkill: 'smithing', failureConditionsRu: ['нет мастерской брони или металла'] },
+  craft_iron_dagger: { recipeId: 'craft_iron_dagger', nameRu: 'Выковать кинжал', outputItemId: 'iron_dagger', outputQuantity: 1, inputResources: { metal: 1, timber: 0.5 }, requiredTools: ['smith_tools'], requiredBuildingId: 'smithy', workDuration: 7, fuelRequirement: 0.6, wearCost: 2, requiredSkill: 'smithing', failureConditionsRu: ['нет кузницы или металла'] },
+  craft_iron_mace: { recipeId: 'craft_iron_mace', nameRu: 'Выковать булаву', outputItemId: 'iron_mace', outputQuantity: 1, inputResources: { metal: 2, timber: 1 }, requiredTools: ['smith_tools'], requiredBuildingId: 'smithy', workDuration: 11, fuelRequirement: 1.0, wearCost: 4, requiredSkill: 'smithing', failureConditionsRu: ['нет кузницы или металла'] },
+  craft_iron_spear: { recipeId: 'craft_iron_spear', nameRu: 'Выковать железное копьё', outputItemId: 'iron_spear', outputQuantity: 1, inputResources: { metal: 1, timber: 2 }, requiredTools: ['smith_tools'], requiredBuildingId: 'smithy', workDuration: 9, fuelRequirement: 0.8, wearCost: 3, requiredSkill: 'smithing', failureConditionsRu: ['нет кузницы или металла'] },
+  craft_wooden_shield: { recipeId: 'craft_wooden_shield', nameRu: 'Собрать деревянный щит', outputItemId: 'wooden_shield', outputQuantity: 1, inputResources: { timber: 3 }, requiredTools: ['axe'], workDuration: 8, fuelRequirement: 0, wearCost: 2, requiredSkill: 'basic', failureConditionsRu: ['нет дерева или топора'], defaultKnownByAll: true },
+  craft_iron_sword: { recipeId: 'craft_iron_sword', nameRu: 'Выковать меч', outputItemId: 'iron_sword', outputQuantity: 1, inputResources: { metal: 2, timber: 1 }, requiredTools: ['smith_tools'], requiredBuildingId: 'smithy', requiredKnowledge: 'weaponry', workDuration: 14, fuelRequirement: 1.5, wearCost: 5, requiredSkill: 'smithing', failureConditionsRu: ['нет кузницы, металла или топлива'] },
+  craft_war_axe: { recipeId: 'craft_war_axe', nameRu: 'Выковать боевой топор', outputItemId: 'war_axe', outputQuantity: 1, inputResources: { metal: 2, timber: 1 }, requiredTools: ['smith_tools'], requiredBuildingId: 'smithy', requiredKnowledge: 'weaponry', workDuration: 14, fuelRequirement: 1.5, wearCost: 5, requiredSkill: 'smithing', failureConditionsRu: ['нет кузницы или металла'] },
+  craft_iron_mail: { recipeId: 'craft_iron_mail', nameRu: 'Сплести кольчугу', outputItemId: 'iron_mail', outputQuantity: 1, inputResources: { metal: 3 }, requiredTools: ['smith_tools'], requiredBuildingId: 'smithy', requiredKnowledge: 'armoring', workDuration: 18, fuelRequirement: 1.5, wearCost: 6, requiredSkill: 'smithing', failureConditionsRu: ['нет кузницы или металла'] },
+  craft_plate_armor: { recipeId: 'craft_plate_armor', nameRu: 'Выковать латный доспех', outputItemId: 'plate_armor', outputQuantity: 1, inputResources: { metal: 5, timber: 1 }, requiredTools: ['smith_tools'], requiredBuildingId: 'smithy', requiredKnowledge: 'armoring', workDuration: 24, fuelRequirement: 2.5, wearCost: 8, requiredSkill: 'smithing', failureConditionsRu: ['нет кузницы, металла или топлива'] },
+  craft_iron_helmet: { recipeId: 'craft_iron_helmet', nameRu: 'Выковать шлем', outputItemId: 'iron_helmet', outputQuantity: 1, inputResources: { metal: 2 }, requiredTools: ['smith_tools'], requiredBuildingId: 'smithy', workDuration: 10, fuelRequirement: 1.0, wearCost: 3, requiredSkill: 'smithing', failureConditionsRu: ['нет кузницы или металла'] },
+  craft_iron_bracers: { recipeId: 'craft_iron_bracers', nameRu: 'Выковать наручи', outputItemId: 'iron_bracers', outputQuantity: 1, inputResources: { metal: 1.5 }, requiredTools: ['smith_tools'], requiredBuildingId: 'smithy', workDuration: 8, fuelRequirement: 0.8, wearCost: 2, requiredSkill: 'smithing', failureConditionsRu: ['нет кузницы или металла'] },
+  craft_iron_greaves: { recipeId: 'craft_iron_greaves', nameRu: 'Выковать поножи', outputItemId: 'iron_greaves', outputQuantity: 1, inputResources: { metal: 2 }, requiredTools: ['smith_tools'], requiredBuildingId: 'smithy', workDuration: 9, fuelRequirement: 0.9, wearCost: 3, requiredSkill: 'smithing', failureConditionsRu: ['нет кузницы или металла'] },
   craft_leather_vest: { recipeId: 'craft_leather_vest', nameRu: 'Сшить кожаный доспех', outputItemId: 'leather_vest', outputQuantity: 1, inputResources: { timber: 1, grain: 1 }, requiredTools: [], workDuration: 10, fuelRequirement: 0, wearCost: 1, requiredSkill: 'basic', failureConditionsRu: ['нет материалов'], defaultKnownByAll: true },
   proc_flour: { recipeId: 'proc_flour', nameRu: 'Смолоть зерно в муку', outputResourceId: 'flour', outputQuantity: 1.9, inputResources: { grain: 2 }, requiredTools: [], requiredBuildingId: 'mill', workDuration: 6, fuelRequirement: 0, wearCost: 1, lossRatio: 0.05, requiredSkill: 'basic', failureConditionsRu: ['нет мельницы или зерна'], defaultKnownByAll: true },
   proc_bread: { recipeId: 'proc_bread', nameRu: 'Испечь хлеб', outputResourceId: 'cooked_food', outputQuantity: 1.8, inputResources: { flour: 1.5 }, requiredTools: [], requiredBuildingId: 'bakery', workDuration: 6, fuelRequirement: 0.5, wearCost: 1, requiredSkill: 'basic', failureConditionsRu: ['нет пекарни, муки или топлива'], defaultKnownByAll: true },
@@ -218,6 +330,21 @@ export const RECIPE_CATALOG: Record<string, CraftingRecipe> = {
   proc_blocks: { recipeId: 'proc_blocks', nameRu: 'Обтесать каменные блоки', outputResourceId: 'stone_blocks', outputQuantity: 2.2, inputResources: { stone: 2 }, requiredTools: ['chisel'], requiredBuildingId: 'stone_workshop', workDuration: 8, fuelRequirement: 0, wearCost: 2, requiredSkill: 'masonry', failureConditionsRu: ['нет мастерской камня, долота или камня'], defaultKnownByAll: true },
   proc_charcoal: { recipeId: 'proc_charcoal', nameRu: 'Выжечь уголь', outputResourceId: 'fuel', outputQuantity: 2.4, inputResources: { timber: 1.5 }, requiredTools: [], requiredBuildingId: 'charcoal_kiln', workDuration: 7, fuelRequirement: 0, wearCost: 1, requiredSkill: 'basic', failureConditionsRu: ['нет угольной печи или дерева'], defaultKnownByAll: true },
   proc_metal: { recipeId: 'proc_metal', nameRu: 'Выплавить металл', outputResourceId: 'metal', outputQuantity: 1.4, inputResources: { ore: 2 }, requiredTools: ['smith_tools'], requiredBuildingId: 'smelter', workDuration: 10, fuelRequirement: 1.5, wearCost: 3, requiredSkill: 'smelting', failureConditionsRu: ['нет плавильной печи, руды или топлива'] },
+  // Material culture crafting recipes (clothing, bags, primitive tools, luxury)
+  craft_rope: { recipeId: 'craft_rope', nameRu: 'Свить верёвку', outputItemId: 'rope', outputQuantity: 1, inputResources: { grain: 0.5 }, requiredTools: [], workDuration: 3, fuelRequirement: 0, wearCost: 0, requiredSkill: 'basic', failureConditionsRu: ['нет волокна/зерна'], defaultKnownByAll: true },
+  craft_stone_axe: { recipeId: 'craft_stone_axe', nameRu: 'Связать каменный топор', outputItemId: 'stone_axe', outputQuantity: 1, inputResources: { timber: 1, stone: 1 }, requiredTools: [], workDuration: 5, fuelRequirement: 0, wearCost: 0, requiredSkill: 'basic', failureConditionsRu: ['нет дерева или камня'], defaultKnownByAll: true },
+  craft_simple_knife: { recipeId: 'craft_simple_knife', nameRu: 'Сделать простой нож', outputItemId: 'simple_knife', outputQuantity: 1, inputResources: { timber: 0.5, stone: 1 }, requiredTools: [], workDuration: 4, fuelRequirement: 0, wearCost: 0, requiredSkill: 'basic', failureConditionsRu: ['нет камня'], defaultKnownByAll: true },
+  craft_primitive_tunic: { recipeId: 'craft_primitive_tunic', nameRu: 'Сшить простую тунику', outputItemId: 'primitive_tunic', outputQuantity: 1, inputResources: { grain: 1 }, requiredTools: [], workDuration: 5, fuelRequirement: 0, wearCost: 0, requiredSkill: 'basic', failureConditionsRu: ['нет ткани/волокна'], defaultKnownByAll: true },
+  craft_simple_sack: { recipeId: 'craft_simple_sack', nameRu: 'Сшить простой мешок', outputItemId: 'simple_sack', outputQuantity: 1, inputResources: { grain: 1 }, requiredTools: [], workDuration: 4, fuelRequirement: 0, wearCost: 0, requiredSkill: 'basic', failureConditionsRu: ['нет ткани/волокна'], defaultKnownByAll: true },
+  craft_woven_basket: { recipeId: 'craft_woven_basket', nameRu: 'Сплести корзину', outputItemId: 'woven_basket', outputQuantity: 1, inputResources: { timber: 1.5 }, requiredTools: [], workDuration: 5, fuelRequirement: 0, wearCost: 0, requiredSkill: 'basic', failureConditionsRu: ['нет дерева'], defaultKnownByAll: true },
+  craft_belt_pouch: { recipeId: 'craft_belt_pouch', nameRu: 'Сшить поясную сумку', outputItemId: 'belt_pouch', outputQuantity: 1, inputResources: { grain: 1, timber: 0.5 }, requiredTools: [], workDuration: 5, fuelRequirement: 0, wearCost: 0, requiredSkill: 'basic', failureConditionsRu: ['нет материалов'], defaultKnownByAll: true },
+  craft_backpack: { recipeId: 'craft_backpack', nameRu: 'Сшить походный рюкзак', outputItemId: 'backpack', outputQuantity: 1, inputResources: { grain: 2, timber: 1 }, requiredTools: [], requiredBuildingId: 'primitive_workshop', workDuration: 9, fuelRequirement: 0, wearCost: 1, requiredSkill: 'basic', failureConditionsRu: ['нет мастерской или материалов'], defaultKnownByAll: true },
+  craft_tool_belt: { recipeId: 'craft_tool_belt', nameRu: 'Сделать пояс для инструментов', outputItemId: 'tool_belt', outputQuantity: 1, inputResources: { grain: 1.5, timber: 1 }, requiredTools: [], requiredBuildingId: 'primitive_workshop', workDuration: 7, fuelRequirement: 0, wearCost: 1, requiredSkill: 'basic', failureConditionsRu: ['нет мастерской или материалов'], defaultKnownByAll: true },
+  craft_work_apron: { recipeId: 'craft_work_apron', nameRu: 'Сшить рабочий фартук', outputItemId: 'work_apron', outputQuantity: 1, inputResources: { grain: 1.5 }, requiredTools: [], workDuration: 6, fuelRequirement: 0, wearCost: 0, requiredSkill: 'basic', failureConditionsRu: ['нет материалов'], defaultKnownByAll: true },
+  craft_travel_cloak: { recipeId: 'craft_travel_cloak', nameRu: 'Сшить дорожный плащ', outputItemId: 'travel_cloak', outputQuantity: 1, inputResources: { grain: 2 }, requiredTools: [], workDuration: 7, fuelRequirement: 0, wearCost: 0, requiredSkill: 'basic', failureConditionsRu: ['нет материалов'], defaultKnownByAll: true },
+  craft_merchant_robe: { recipeId: 'craft_merchant_robe', nameRu: 'Сшить купеческое одеяние', outputItemId: 'merchant_robe', outputQuantity: 1, inputResources: { grain: 3, metal: 0.5 }, requiredTools: [], requiredBuildingId: 'primitive_workshop', workDuration: 12, fuelRequirement: 0, wearCost: 1, requiredSkill: 'tailoring', failureConditionsRu: ['нет мастерской или материалов'] },
+  craft_silk_ornament: { recipeId: 'craft_silk_ornament', nameRu: 'Изготовить украшение знати', outputItemId: 'silk_ornament', outputQuantity: 1, inputResources: { metal: 1, stone: 1 }, requiredTools: ['chisel'], requiredBuildingId: 'primitive_workshop', workDuration: 10, fuelRequirement: 0.5, wearCost: 2, requiredSkill: 'tailoring', failureConditionsRu: ['нет долота, мастерской или материалов'] },
+  craft_leather_boots: { recipeId: 'craft_leather_boots', nameRu: 'Сшить кожаные сапоги', outputItemId: 'leather_boots', outputQuantity: 1, inputResources: { grain: 1.5, timber: 0.5 }, requiredTools: [], workDuration: 6, fuelRequirement: 0, wearCost: 0, requiredSkill: 'basic', failureConditionsRu: ['нет материалов'], defaultKnownByAll: true },
 };
 
 export const TOOL_LIST: ToolKind[] = [
