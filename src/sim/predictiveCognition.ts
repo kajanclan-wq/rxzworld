@@ -340,6 +340,198 @@ export function evaluatePurePoliticalDecreeOutcome(
   };
 }
 
+export type PoliticalForecastOption =
+  | 'stay_subordinate'
+  | 'secede'
+  | 'seek_patron'
+  | 'negotiate'
+  | 'intervene'
+  | 'strengthen_guard'
+  | 'replace_leader';
+
+export interface PoliticalScenarioForecast {
+  option: PoliticalForecastOption;
+  labelRu: string;
+  perceivedSuccessProb: number; // 0..1 (strictly bounded local knowledge!)
+  perceivedBacklashRisk: number; // 0..1 internal resentment/resistance risk
+  perceivedSecurityDelta: number; // -1..1
+  perceivedAutonomyDelta: number; // -1..1
+  perceivedCostScore: number; // 0..1 resources/cohesion cost
+  netScore: number; // -1..1 weighted by actor RZX
+  basisRu: string;
+}
+
+/**
+ * Pure, side-effect-free political scenario evaluation using ONLY bounded subjective beliefs.
+ * NEVER reads hidden inventories, unperceived troops, or secret motives of distant hubs!
+ */
+export function evaluatePurePoliticalScenario(
+  input: {
+    option: PoliticalForecastOption;
+    perceivedSuzerainPowerRatio: number; // suzerain / self (subjective estimate)
+    perceivedLocalSupport: number; // 0..1
+    perceivedGuardReadiness: number; // 0..1
+    perceivedLegitimacy: number; // 0..1
+    perceivedResentment: number; // 0..1
+    perceivedFoodSecurity: number; // 0..1
+    trustInSuzerain: number; // 0..1
+    fearOfSuzerain: number; // 0..1
+    leaderRiskTolerance: number; // 0..1
+    leaderHorizon: number; // 0..1
+  },
+): PoliticalScenarioForecast {
+  const {
+    option,
+    perceivedSuzerainPowerRatio: pr,
+    perceivedLocalSupport: sup,
+    perceivedGuardReadiness: grd,
+    perceivedLegitimacy: leg,
+    perceivedResentment: res,
+    perceivedFoodSecurity: food,
+    trustInSuzerain: trust,
+    fearOfSuzerain: fear,
+    leaderRiskTolerance: riskTol,
+    leaderHorizon: hor,
+  } = input;
+
+  let success = 0.5;
+  let backlash = 0.2;
+  let secDelta = 0;
+  let autoDelta = 0;
+  let cost = 0.2;
+  let labelRu: string = option;
+  let basisRu = '';
+
+  switch (option) {
+    case 'stay_subordinate':
+      labelRu = 'Сохранить подчинение';
+      success = clamp01(0.55 + trust * 0.2 + fear * 0.15 - res * 0.2);
+      backlash = clamp01(res * 0.55 + (1 - leg) * 0.25);
+      secDelta = clamp11(0.18 + Math.min(0.25, (pr - 1) * 0.2));
+      autoDelta = -0.22;
+      cost = clamp01(0.18 + (1 - trust) * 0.2);
+      basisRu = `ожидаемая защита сюзерена (сила~${pr.toFixed(1)}×), доверие=${Math.round(trust * 100)}%`;
+      break;
+    case 'secede':
+      labelRu = 'Отделиться';
+      success = clamp01(0.65 - Math.max(0, pr - 0.8) * 0.35 + sup * 0.25 + grd * 0.18 + food * 0.12);
+      backlash = clamp01(0.22 + Math.max(0, pr - 1) * 0.32 + fear * 0.2 - sup * 0.2);
+      secDelta = clamp11(grd * 0.25 - Math.max(0, pr - 0.9) * 0.35 - (1 - food) * 0.2);
+      autoDelta = 0.55;
+      cost = clamp01(0.32 + Math.max(0, pr - 1) * 0.28);
+      basisRu = `оценка шансов против сюзерена~${pr.toFixed(1)}×, поддержка=${Math.round(sup * 100)}%, провизия=${Math.round(food * 100)}%`;
+      break;
+    case 'seek_patron':
+      labelRu = 'Искать нового покровителя';
+      success = clamp01(0.45 + (1 - trust) * 0.18 + sup * 0.12 + food * 0.1);
+      backlash = clamp01(0.28 + fear * 0.28 + pr * 0.1);
+      secDelta = 0.12;
+      autoDelta = -0.12;
+      cost = 0.28;
+      basisRu = `баланс зависимости и риска реакции прежнего сюзерена`;
+      break;
+    case 'negotiate':
+      labelRu = 'Переговоры / уступки';
+      success = clamp01(0.48 + trust * 0.32 + leg * 0.16 - res * 0.22);
+      backlash = clamp01(0.15 + res * 0.25);
+      secDelta = 0.1;
+      autoDelta = 0.08;
+      cost = 0.16;
+      basisRu = `мирный торг (доверие=${Math.round(trust * 100)}%, обида=${Math.round(res * 100)}%)`;
+      break;
+    case 'intervene':
+      labelRu = 'Военное вмешательство';
+      success = clamp01(0.4 + Math.max(0, 1.5 - pr) * 0.25 + grd * 0.35 - res * 0.15);
+      backlash = clamp01(0.42 + res * 0.32 + (1 - leg) * 0.22);
+      secDelta = clamp11(0.12 + grd * 0.2 - backlash * 0.25);
+      autoDelta = 0.25;
+      cost = clamp01(0.48 + (1 - food) * 0.25);
+      basisRu = `цена принуждения: рост страха, падение доверия и долгосрочные обиды`;
+      break;
+    case 'strengthen_guard':
+      labelRu = 'Усилить стражу';
+      success = clamp01(0.55 + food * 0.2 + leg * 0.15);
+      backlash = clamp01(0.2 + res * 0.3);
+      secDelta = 0.28;
+      autoDelta = 0.1;
+      cost = clamp01(0.35 + (1 - food) * 0.2);
+      basisRu = `повышает физический контроль, но стоит ресурсов и может усилить недовольство`;
+      break;
+    case 'replace_leader':
+      labelRu = 'Сменить местного руководителя';
+      success = clamp01(0.35 + grd * 0.3 + (1 - sup) * 0.2 - leg * 0.2);
+      backlash = clamp01(0.38 + sup * 0.35 + res * 0.2);
+      secDelta = -0.05;
+      autoDelta = 0.18;
+      cost = 0.34;
+      basisRu = `высокий риск раскола среди сторонников прежнего лидера`;
+      break;
+  }
+
+  const netScore = clamp11(
+    success * 0.42 +
+      autoDelta * (0.28 + riskTol * 0.2) +
+      secDelta * (0.3 + (1 - riskTol) * 0.2) -
+      backlash * (0.35 + hor * 0.25) -
+      cost * 0.24,
+  );
+  return {
+    option,
+    labelRu,
+    perceivedSuccessProb: Number(success.toFixed(2)),
+    perceivedBacklashRisk: Number(backlash.toFixed(2)),
+    perceivedSecurityDelta: Number(secDelta.toFixed(2)),
+    perceivedAutonomyDelta: Number(autoDelta.toFixed(2)),
+    perceivedCostScore: Number(cost.toFixed(2)),
+    netScore: Number(netScore.toFixed(3)),
+    basisRu,
+  };
+}
+
+/**
+ * Evaluate bounded-info political options for a leader using their SubjectiveWorldModel.
+ * Guarantees zero side effects on WorldState!
+ */
+export function evaluateLeaderPoliticalOptions(
+  state: WorldState,
+  leader: Subject,
+  hubId: string,
+  perceivedSuzerainPowerRatio: number,
+  options: PoliticalForecastOption[],
+  localContext: {
+    localSupport: number;
+    guardReadiness: number;
+    legitimacy: number;
+    resentment: number;
+    trustInSuzerain: number;
+    fearOfSuzerain: number;
+  },
+): { best: PoliticalScenarioForecast; forecasts: PoliticalScenarioForecast[] } {
+  const model = ensureSubjectiveModel(state, leader);
+  const knownGrain = model.knownHubStores[hubId]?.grain;
+  const foodSec = knownGrain === undefined ? 0.5 : clamp01(knownGrain / 50);
+  const riskTol = clamp01((leader.aggression ?? 0.3) * 0.5 + (1 - (leader.rzx?.prefrontal?.inhibition ?? 0.5)) * 0.5);
+  const hor = leader.rzx?.prefrontal?.horizon ?? 0.5;
+
+  const forecasts = options.map((option) =>
+    evaluatePurePoliticalScenario({
+      option,
+      perceivedSuzerainPowerRatio,
+      perceivedLocalSupport: localContext.localSupport,
+      perceivedGuardReadiness: localContext.guardReadiness,
+      perceivedLegitimacy: localContext.legitimacy,
+      perceivedResentment: localContext.resentment,
+      perceivedFoodSecurity: foodSec,
+      trustInSuzerain: localContext.trustInSuzerain,
+      fearOfSuzerain: localContext.fearOfSuzerain,
+      leaderRiskTolerance: riskTol,
+      leaderHorizon: hor,
+    }),
+  );
+  forecasts.sort((a, b) => b.netScore - a.netScore);
+  return { best: forecasts[0], forecasts };
+}
+
 // ============================================================================
 // 3. STATE INITIALIZATION & ABLATION
 // ============================================================================

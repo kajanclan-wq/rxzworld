@@ -847,18 +847,96 @@ export function resolveJusticeTrial(
               : 'warning';
     jc.punishment = pun;
     if (def && def.alive) {
+      const nearestGuard = state.subjects.find(
+        (g) => g.alive && g.isGuard && g.homeHubId === jc.hubId && !g.detainedUntilTick && g.id !== def.id,
+      );
       if (pun === 'imprisonment') {
-        jc.prisonUntilTick = state.tick + 120;
-        jc.status = 'detained';
-        if (hub) def.pos = { x: hub.pos.x + 2, z: hub.pos.z + 2 };
-        se.telemetry.imprisonments += 1;
+        const alreadyAtHolding = hub ? dist2(def.pos, hub.pos) <= 10 : true;
+        if (alreadyAtHolding) {
+          jc.prisonUntilTick = state.tick + 120;
+          jc.status = 'detained';
+          def.detainedUntilTick = jc.prisonUntilTick;
+          def.detainedAtHubId = jc.hubId;
+          se.telemetry.imprisonments += 1;
+        } else if (nearestGuard && state.governance?.arrests) {
+          jc.status = 'escorting';
+          jc.notes.push(`Ожидается физическое задержание и конвой стражником ${nearestGuard.name}`);
+          state.governance.arrests.push({
+            id: `arr-j-${state.nextId++}`,
+            guardId: nearestGuard.id,
+            suspectId: def.id,
+            hubId: jc.hubId,
+            reason: `Приговор суда ${jc.id}: заключение`,
+            startedTick: state.tick,
+            status: 'approaching',
+            orderedByLeaderId: jc.judgeId,
+            leaderDecisionTick: state.tick,
+            punishmentKind: 'imprisonment',
+            severity: jc.objectiveSeverity,
+          });
+          nearestGuard.targetPos = { ...def.pos };
+          se.telemetry.imprisonments += 1;
+        } else {
+          jc.status = 'defendant_refused';
+          jc.notes.push('Приговор вынесен, но нет свободной стражи для физического задержания');
+        }
       } else if (pun === 'exile') {
-        def.pos = { x: def.pos.x + 180, z: def.pos.z + 140 };
-        se.telemetry.exiles += 1;
+        const exitPos = hub ? { x: hub.pos.x + 180, z: hub.pos.z + 140 } : { x: def.pos.x + 180, z: def.pos.z + 140 };
+        if (nearestGuard && state.governance?.arrests) {
+          jc.status = 'escorting';
+          def.targetPos = exitPos;
+          state.governance.arrests.push({
+            id: `arr-ex-${state.nextId++}`,
+            guardId: nearestGuard.id,
+            suspectId: def.id,
+            hubId: jc.hubId,
+            reason: `Приговор суда ${jc.id}: изгнание`,
+            startedTick: state.tick,
+            status: 'approaching',
+            orderedByLeaderId: jc.judgeId,
+            leaderDecisionTick: state.tick,
+            punishmentKind: 'exile',
+            severity: jc.objectiveSeverity,
+            targetExitPos: exitPos,
+          });
+          nearestGuard.targetPos = { ...def.pos };
+          se.telemetry.exiles += 1;
+        } else {
+          def.targetPos = exitPos;
+          jc.notes.push('Приговор к изгнанию объявлен: осуждённый должен покинуть поселение пешком (без телепортации)');
+          se.telemetry.exiles += 1;
+        }
       } else if (pun === 'execution') {
-        def.alive = false;
-        def.integrity = 0;
-        se.telemetry.executions += 1;
+        if (nearestGuard || (hub && dist2(def.pos, hub.pos) <= 12)) {
+          def.alive = false;
+          def.integrity = 0;
+          se.telemetry.executions += 1;
+        } else {
+          jc.status = 'defendant_fled';
+          jc.notes.push('Нет стражи рядом для физического исполнения казни');
+        }
+      }
+
+      // Localized observation only — distant uninformed NPCs are NOT touched!
+      const refPos = hub?.pos ?? def.pos;
+      const observers = state.subjects.filter(
+        (s) => s.alive && s.id !== def.id && dist2(s.pos, refPos) <= 46,
+      );
+      if (observers.length > 0 && state.ablation?.punishmentSocialReactionEnabled !== false) {
+        const punClaim = emitSocialClaim(state, {
+          kind: jc.judgeCorrupted ? 'corruption' : 'threat_warning',
+          authorNpcId: jc.judgeId ?? observers[0].id,
+          subjectNpcId: def.id,
+          targetNpcIds: observers.map((o) => o.id),
+          contentRu: `Наказание ${pun} над ${def.name} (дело ${jc.id}${jc.judgeCorrupted ? ', подозрение в несправедливости' : ''})`,
+          worldEventId: `justice:${jc.id}`,
+          isTrueObjectively: true,
+          sourceConfidence: 0.9,
+          emotionalCharge: pun === 'execution' ? 0.85 : pun === 'imprisonment' || pun === 'exile' ? 0.65 : 0.35,
+        });
+        for (const obs of observers.slice(0, 10)) {
+          evaluateClaimThroughSocialBuffer(state, obs, punClaim);
+        }
       }
     }
   } else if (verdict === 'acquitted') {

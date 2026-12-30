@@ -248,6 +248,12 @@ export interface AsymmetricRelation {
   obligation: number; // -1..1 (positive = owes target)
   sharedEvents: number;
   lastInteractionTick: number;
+  // Distinct authority/social perception axes (optional for save compatibility; never collapsed into one scalar)
+  legitimacyBelief?: number; // 0..1 perceived rightfulness of authority
+  fearOfAuthority?: number; // 0..1 fear of enforcement consequences
+  resentment?: number; // 0..1 accumulated grievance against this actor/authority
+  powerIdentification?: number; // 0..1 desire to belong to or serve this authority structure
+  compliance?: number; // 0..1 observed willingness to execute orders (distinct from loyalty!)
 }
 
 export interface RzxState {
@@ -747,6 +753,10 @@ export interface AblationConfig {
   rzxMemesEnabled?: boolean;
   rzxSharedIntentEnabled?: boolean;
   rzxDisabledOperator?: RzxOperator | null;
+  // Authority, Loyalty & Enforcement ablation flags (all default true)
+  authorityDelegationEnabled?: boolean;
+  guardPhysicalChainEnabled?: boolean;
+  punishmentSocialReactionEnabled?: boolean;
 }
 
 export interface PlayerState {
@@ -1109,7 +1119,33 @@ export interface GuardArrestRecord {
   startedTick: number;
   resolvedTick?: number;
   bribePaid?: number;
-  status: 'warning' | 'escorting' | 'detained' | 'escaped' | 'released' | 'bribed';
+  status:
+    | 'reported'
+    | 'ordered'
+    | 'approaching'
+    | 'warning'
+    | 'resisting'
+    | 'escorting'
+    | 'detained'
+    | 'escaped'
+    | 'released'
+    | 'bribed'
+    | 'refused'
+    | 'leaked'
+    | 'exiled'
+    | 'executed';
+  // Causal enforcement chain fields (optional for backward save compatibility)
+  orderedByLeaderId?: string;
+  leaderDecisionTick?: number;
+  physicalArrivalTick?: number;
+  resistanceLevel?: number; // 0..1
+  forceUsed?: boolean;
+  observerIds?: string[];
+  failureReason?: string;
+  disclosedToId?: string; // if a disloyal guard leaked the report/order
+  punishmentKind?: 'warning' | 'fine' | 'revoke_office' | 'imprisonment' | 'exile' | 'execution';
+  severity?: number; // 0..1
+  targetExitPos?: { x: number; z: number };
 }
 
 export type NpcActionCategory =
@@ -2645,6 +2681,18 @@ export interface CaravanEntity {
   resolvedTick?: number;
 }
 
+export type DelegatedActionKind =
+  | 'patrol'
+  | 'detain'
+  | 'escort'
+  | 'punish'
+  | 'tax_collect'
+  | 'issue_local_order'
+  | 'recruit_guard'
+  | 'replace_deputy'
+  | 'sub_delegate'
+  | 'diplomatic_negotiate';
+
 export interface PublicOffice {
   id: string;
   hubId: string;
@@ -2659,6 +2707,19 @@ export interface PublicOffice {
   active: boolean;
   appointedTick: number;
   termTicks: number;
+  // Authority delegation chain metadata (optional for save compatibility)
+  grantedById?: string;
+  allowedActions?: DelegatedActionKind[];
+  scopeHubIds?: string[];
+  canSubDelegate?: boolean;
+  parentOfficeId?: string;
+  sourceKind?: 'direct_ruler' | 'sub_delegated' | 'council' | 'emergency';
+  delegationStatus?: 'active' | 'revoked' | 'expired' | 'resigned' | 'suspended';
+  revokedTick?: number;
+  revocationReason?: string;
+  abusesCount?: number;
+  ordersExecuted?: number;
+  ordersRefused?: number;
 }
 
 export interface WorkshopEntity {

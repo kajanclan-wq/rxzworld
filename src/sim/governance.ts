@@ -21,10 +21,12 @@ import {
   type DecreeRevocationRecord,
   type DecreeTargetScope,
   type DecreeTransmission,
+  type DelegatedActionKind,
   type GovernanceState,
   type GuardArrestRecord,
   type NpcActionCardDefinition,
   type NpcActionEvent,
+  type PublicOffice,
   type ResonantTokenId,
   type RzxState,
   type SettlementHub,
@@ -81,6 +83,11 @@ import {
   markCardSelected,
   nowMs,
 } from './frequencyLab';
+import {
+  emitSocialClaim,
+  evaluateClaimThroughSocialBuffer,
+  registerFearImprint,
+} from './socialEpistemicsJustice';
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 
@@ -1498,14 +1505,558 @@ export function maybeCreateDerivedLocalDecree(
   return derived;
 }
 
+// ============================================================================
+// AUTHORITY DELEGATION, DISTINCT LOYALTY AXES & LOCALIZED SOCIAL REACTION
+// (Reuses existing state.publicOffices, Subject.relations & socialEpistemicsJustice)
+// ============================================================================
+
+export interface SettlementAuthoritySnapshot {
+  hubId: string;
+  formalLeaderId?: string;
+  leaderAlive: boolean;
+  leaderDetained: boolean;
+  activeDelegationsCount: number;
+  trustedDeputiesCount: number;
+  totalGuardsCount: number;
+  availableGuardsCount: number; // alive, free, healthy, within hub patrol radius
+  busyOrDistantGuardsCount: number;
+  armedGuardsCount: number;
+  avgGuardLoyalty: number;
+  communicationReach: number; // 0..1 based on roads & alive couriers
+  localSupportAvg: number; // avg trust toward leader among residents
+  localLegitimacyAvg: number;
+  localFearAvg: number;
+  localResentmentAvg: number;
+  localComplianceAvg: number;
+  recentRefusals: number;
+  recentBribesOrAbuses: number;
+  recentDetentions: number;
+  enforcementReadiness: number; // derived diagnostic ONLY — never replaces sub-factors!
+}
+
+function getOrInitAuthorityRel(actor: Subject, targetId: string, tick: number) {
+  if (!actor.relations[targetId]) {
+    actor.relations[targetId] = {
+      targetId,
+      familiarity: 0.3,
+      trust: 0.5,
+      reliance: 0.35,
+      wariness: 0.2,
+      obligation: 0,
+      sharedEvents: 0,
+      lastInteractionTick: tick,
+      legitimacyBelief: 0.55,
+      fearOfAuthority: 0.15,
+      resentment: 0.1,
+      powerIdentification: 0.3,
+      compliance: 0.55,
+    };
+  }
+  const rel = actor.relations[targetId];
+  if (typeof rel.legitimacyBelief !== 'number') rel.legitimacyBelief = 0.55;
+  if (typeof rel.fearOfAuthority !== 'number') rel.fearOfAuthority = 0.15;
+  if (typeof rel.resentment !== 'number') rel.resentment = 0.1;
+  if (typeof rel.powerIdentification !== 'number') rel.powerIdentification = 0.3;
+  if (typeof rel.compliance !== 'number') rel.compliance = 0.55;
+  return rel;
+}
+
 /**
- * Real Guard Institution: patrol, detect actual decree violations (incl. rain-shelter ban),
- * warn, arrest, physically escort to hub holding area, and resolve escape/release/bribe.
+ * Evaluate whether an NPC seeks or disdains authority roles via existing RZX & AsymmetricRelation.
+ * Never forces all NPCs to crave power!
+ */
+export function evaluatePowerSeekingDrive(
+  state: WorldState,
+  npc: Subject,
+  hub: SettlementHub,
+): { drive: number; stance: 'ambitious' | 'loyal_duty' | 'pragmatic' | 'reluctant' | 'anti_authority'; reason: string } {
+  const leaderId = hub.leaderId;
+  const rel = leaderId ? npc.relations[leaderId] : undefined;
+  const trust = rel?.trust ?? 0.5;
+  const legit = rel?.legitimacyBelief ?? 0.55;
+  const resent = rel?.resentment ?? 0.1;
+  const powerId = rel?.powerIdentification ?? 0.3;
+  const pfcFocus = npc.rzx?.prefrontal?.focus ?? 0.5;
+  const threat = npc.rzx?.limbic?.threat ?? 0.2;
+  const agg = npc.aggression ?? 0.3;
+  const inf = npc.influence ?? 0;
+
+  const desire = clamp01(powerId * 0.4 + pfcFocus * 0.18 + Math.min(0.25, inf * 0.12) + agg * 0.18 + (trust * 0.15));
+  const aversion = clamp01(resent * 0.45 + (1 - legit) * 0.32 + (npc.disobedienceScore ?? 0) * 0.25 + (threat > 0.65 ? 0.15 : 0));
+  const net = clamp01(0.5 + (desire - aversion) * 0.7);
+
+  if (aversion > 0.62) return { drive: net, stance: 'anti_authority', reason: 'недоверие и обида к власти' };
+  if (powerId > 0.65 || (agg > 0.55 && inf > 0.4)) return { drive: net, stance: 'ambitious', reason: 'стремление к статусу и контролю' };
+  if (trust > 0.6 && legit > 0.6) return { drive: net, stance: 'loyal_duty', reason: 'уважение к законности и защита поселения' };
+  if (net < 0.38) return { drive: net, stance: 'reluctant', reason: 'предпочитает независимость' };
+  return { drive: net, stance: 'pragmatic', reason: 'личная выгода и безопасность' };
+}
+
+/**
+ * Delegate authority using existing state.publicOffices — NEVER grants powers the grantor lacks!
+ */
+export function delegateAuthority(
+  state: WorldState,
+  opts: {
+    grantorId: string;
+    granteeId: string;
+    hubId: string;
+    title: string;
+    authorityScope: PublicOffice['authorityScope'];
+    allowedActions: DelegatedActionKind[];
+    scopeHubIds?: string[];
+    canSubDelegate?: boolean;
+    parentOfficeId?: string;
+    sourceKind?: PublicOffice['sourceKind'];
+    stipendGrain?: number;
+    termTicks?: number;
+  },
+): { ok: boolean; office?: PublicOffice; reason: string } {
+  if (state.ablation.authorityDelegationEnabled === false) {
+    return { ok: false, reason: 'система делегирования отключена' };
+  }
+  const hub = state.hubs.find((h) => h.id === opts.hubId);
+  const grantee = state.subjects.find((s) => s.id === opts.granteeId && s.alive);
+  if (!hub || !grantee) return { ok: false, reason: 'поселение или получатель не найдены' };
+  if (opts.grantorId === opts.granteeId) return { ok: false, reason: 'нельзя делегировать полномочия самому себе' };
+
+  const scopeHubIds = opts.scopeHubIds && opts.scopeHubIds.length > 0 ? opts.scopeHubIds : [opts.hubId];
+  let sourceKind: PublicOffice['sourceKind'] = opts.sourceKind ?? 'direct_ruler';
+  let grantedActions = Array.from(new Set(opts.allowedActions));
+
+  // Verify grantor actually holds authority!
+  const grantorIsLeader = opts.grantorId === 'player' || hub.leaderId === opts.grantorId;
+  if (!grantorIsLeader) {
+    const parentOffice = (state.publicOffices ?? []).find(
+      (o) =>
+        o.active &&
+        o.delegationStatus !== 'revoked' &&
+        o.holderId === opts.grantorId &&
+        (!opts.parentOfficeId || o.id === opts.parentOfficeId) &&
+        o.canSubDelegate,
+    );
+    if (!parentOffice) {
+      return { ok: false, reason: 'передающий не обладает правом субделегирования' };
+    }
+    const parentAllowed = new Set(parentOffice.allowedActions ?? []);
+    const unauthorized = grantedActions.filter((a) => !parentAllowed.has(a));
+    if (unauthorized.length > 0) {
+      return { ok: false, reason: `попытка передать несуществующие полномочия: ${unauthorized.join(', ')}` };
+    }
+    const parentScopes = new Set(parentOffice.scopeHubIds ?? [parentOffice.hubId]);
+    if (scopeHubIds.some((hid) => !parentScopes.has(hid))) {
+      return { ok: false, reason: 'область действия выходит за рамки полномочий передающего' };
+    }
+    sourceKind = 'sub_delegated';
+    opts.parentOfficeId = parentOffice.id;
+  }
+
+  if (!Array.isArray(state.publicOffices)) state.publicOffices = [];
+  const grantor = state.subjects.find((s) => s.id === opts.grantorId);
+  const relTrust = grantor ? (grantee.relations[grantor.id]?.trust ?? 0.55) : 0.6;
+  const office: PublicOffice = {
+    id: `off-${state.nextId++}`,
+    hubId: hub.id,
+    factionId: hub.factionId ?? 'faction-player',
+    title: opts.title,
+    holderId: grantee.id,
+    authorityScope: opts.authorityScope,
+    stipendGrain: opts.stipendGrain ?? 0.35,
+    trust: clamp01(relTrust),
+    corruptionRisk: clamp01((grantee.disobedienceScore ?? 0) * 0.5 + 0.12),
+    obligations: `Действия: ${grantedActions.join(', ')}`,
+    active: true,
+    appointedTick: state.tick,
+    termTicks: opts.termTicks ?? 900,
+    grantedById: opts.grantorId,
+    allowedActions: grantedActions,
+    scopeHubIds,
+    canSubDelegate: Boolean(opts.canSubDelegate),
+    parentOfficeId: opts.parentOfficeId,
+    sourceKind,
+    delegationStatus: 'active',
+    abusesCount: 0,
+    ordersExecuted: 0,
+    ordersRefused: 0,
+  };
+  state.publicOffices.push(office);
+  grantee.influence = (grantee.influence ?? 0) + 0.18;
+  if (opts.authorityScope === 'militia' || grantedActions.includes('patrol') || grantedActions.includes('detain')) {
+    grantee.isGuard = true;
+  }
+  const relG = getOrInitAuthorityRel(grantee, opts.grantorId, state.tick);
+  relG.powerIdentification = clamp01((relG.powerIdentification ?? 0.3) + 0.12);
+  pushGovCausal(
+    state,
+    'mandate',
+    `Делегированы полномочия «${opts.title}» (${grantedActions.join(', ')}) персонажу ${grantee.name} от ${opts.grantorId}.`,
+    hub.pos,
+    [grantee.id],
+    sourceKind === 'sub_delegated' ? 'Субделегирование полномочий' : 'Назначение полномочий правителем',
+  );
+  return { ok: true, office, reason: 'полномочия переданы' };
+}
+
+export function revokeAuthority(
+  state: WorldState,
+  officeId: string,
+  revokedById: string,
+  reason: string,
+): { ok: boolean; cascadedCount: number; reason: string } {
+  const offices = state.publicOffices ?? [];
+  const off = offices.find((o) => o.id === officeId);
+  if (!off) return { ok: false, cascadedCount: 0, reason: 'назначение не найдено' };
+  const hub = state.hubs.find((h) => h.id === off.hubId);
+  const authorized =
+    revokedById === 'player' ||
+    revokedById === off.grantedById ||
+    (hub && hub.leaderId === revokedById);
+  if (!authorized) {
+    return { ok: false, cascadedCount: 0, reason: 'недостаточно полномочий для отзыва' };
+  }
+  if (!off.active && off.delegationStatus === 'revoked') {
+    return { ok: true, cascadedCount: 0, reason: 'уже отозвано' };
+  }
+  off.active = false;
+  off.delegationStatus = 'revoked';
+  off.revokedTick = state.tick;
+  off.revocationReason = reason;
+
+  // Resentment rises on holder without forcing automatic compliance!
+  const holder = off.holderId ? state.subjects.find((s) => s.id === off.holderId) : undefined;
+  if (holder) {
+    const r = getOrInitAuthorityRel(holder, revokedById, state.tick);
+    r.resentment = clamp01((r.resentment ?? 0.1) + 0.28);
+    r.trust = clamp01(r.trust - 0.18);
+    r.powerIdentification = clamp01((r.powerIdentification ?? 0.3) - 0.2);
+  }
+
+  // Cascade revoke any sub-delegations descending from this office
+  let cascadedCount = 0;
+  const queue = [off.id];
+  while (queue.length > 0) {
+    const pid = queue.shift()!;
+    for (const child of offices) {
+      if (child.parentOfficeId === pid && child.active) {
+        child.active = false;
+        child.delegationStatus = 'revoked';
+        child.revokedTick = state.tick;
+        child.revocationReason = `Отозвано вышестоящее полномочие ${off.id}`;
+        cascadedCount += 1;
+        queue.push(child.id);
+      }
+    }
+  }
+  return { ok: true, cascadedCount, reason: `отозвано (каскадно: ${cascadedCount})` };
+}
+
+export function hasAuthorityForAction(
+  state: WorldState,
+  actorId: string,
+  action: DelegatedActionKind,
+  hubId: string,
+): { ok: boolean; officeId?: string; reason: string } {
+  const hub = state.hubs.find((h) => h.id === hubId);
+  if (actorId === 'player' || (hub && hub.leaderId === actorId)) {
+    return { ok: true, reason: 'прямая власть правителя' };
+  }
+  const offices = state.publicOffices ?? [];
+  const match = offices.find(
+    (o) =>
+      o.active &&
+      o.delegationStatus !== 'revoked' &&
+      o.delegationStatus !== 'expired' &&
+      o.holderId === actorId &&
+      state.tick - o.appointedTick < o.termTicks &&
+      (o.scopeHubIds ? o.scopeHubIds.includes(hubId) : o.hubId === hubId) &&
+      (o.allowedActions ? o.allowedActions.includes(action) : o.authorityScope === 'militia' && (action === 'patrol' || action === 'detain' || action === 'escort')),
+  );
+  if (!match) {
+    return { ok: false, reason: `нет действующего полномочия на «${action}» в «${hubId}»` };
+  }
+  // Verify parent office still active if sub-delegated
+  if (match.parentOfficeId) {
+    const parent = offices.find((o) => o.id === match.parentOfficeId);
+    if (!parent || !parent.active || parent.delegationStatus === 'revoked') {
+      return { ok: false, reason: 'родительское полномочие отозвано или недействительно' };
+    }
+  }
+  return { ok: true, officeId: match.id, reason: `полномочие «${match.title}» (${match.id})` };
+}
+
+/**
+ * Compute distinct Formal vs Actual Authority components for a hub (NO fake single bonus scalar!).
+ */
+export function computeSettlementAuthoritySnapshot(
+  state: WorldState,
+  hubId: string,
+): SettlementAuthoritySnapshot {
+  const hub = state.hubs.find((h) => h.id === hubId);
+  if (!hub) {
+    return {
+      hubId,
+      leaderAlive: false,
+      leaderDetained: false,
+      activeDelegationsCount: 0,
+      trustedDeputiesCount: 0,
+      totalGuardsCount: 0,
+      availableGuardsCount: 0,
+      busyOrDistantGuardsCount: 0,
+      armedGuardsCount: 0,
+      avgGuardLoyalty: 0,
+      communicationReach: 0,
+      localSupportAvg: 0,
+      localLegitimacyAvg: 0,
+      localFearAvg: 0,
+      localResentmentAvg: 0,
+      localComplianceAvg: 0,
+      recentRefusals: 0,
+      recentBribesOrAbuses: 0,
+      recentDetentions: 0,
+      enforcementReadiness: 0,
+    };
+  }
+  const leader = hub.leaderId ? state.subjects.find((s) => s.id === hub.leaderId) : undefined;
+  const residents = state.subjects.filter((s) => s.alive && s.homeHubId === hub.id);
+  const guards = residents.filter((s) => s.isGuard);
+  const busyGuardIds = new Set(
+    state.governance.arrests
+      .filter((a) => a.status === 'approaching' || a.status === 'escorting' || a.status === 'resisting')
+      .map((a) => a.guardId),
+  );
+  const availableGuards = guards.filter(
+    (g) => !g.detainedUntilTick && !busyGuardIds.has(g.id) && g.energy >= 0.25 && g.integrity >= 0.35 && dist2(g.pos, hub.pos) <= 95,
+  );
+  const armedGuards = guards.filter((g) => Boolean(g.silhouette === 'guard'));
+  const avgGuardLoyalty = guards.length > 0
+    ? guards.reduce((acc, g) => acc + (g.loyalty ?? 0.55) * (1 - (g.disobedienceScore ?? 0) * 0.6), 0) / guards.length
+    : 0;
+  const activeOffices = (state.publicOffices ?? []).filter(
+    (o) => o.active && o.delegationStatus !== 'revoked' && (o.scopeHubIds ? o.scopeHubIds.includes(hubId) : o.hubId === hubId),
+  );
+  const trustedDeputies = activeOffices.filter((o) => o.trust >= 0.48 && o.corruptionRisk <= 0.55).length;
+
+  const connectedRoads = state.roads.filter((r) => !r.blocked && (r.fromHubId === hubId || r.toHubId === hubId)).length;
+  const aliveCouriers = residents.filter((s) => s.silhouette === 'courier' || s.silhouette === 'traveler').length;
+  const communicationReach = clamp01(0.2 + connectedRoads * 0.18 + Math.min(0.35, aliveCouriers * 0.1));
+
+  let trustSum = 0;
+  let legitSum = 0;
+  let fearSum = 0;
+  let resentSum = 0;
+  let compSum = 0;
+  const lid = leader?.id;
+  for (const r of residents) {
+    const rel = lid ? r.relations[lid] : undefined;
+    trustSum += rel?.trust ?? 0.5;
+    legitSum += rel?.legitimacyBelief ?? 0.55;
+    fearSum += rel?.fearOfAuthority ?? 0.15;
+    resentSum += rel?.resentment ?? 0.1;
+    compSum += rel?.compliance ?? Math.max(0.1, 1 - (r.disobedienceScore ?? 0));
+  }
+  const n = Math.max(1, residents.length);
+  const recentArrests = state.governance.arrests.filter((a) => a.hubId === hubId && state.tick - a.startedTick <= 240);
+  const recentRefusals = recentArrests.filter((a) => a.status === 'refused' || a.status === 'leaked').length;
+  const recentBribesOrAbuses = recentArrests.filter((a) => a.status === 'bribed').length;
+  const recentDetentions = recentArrests.filter((a) => a.status === 'detained' || a.status === 'escorting' || a.status === 'exiled').length;
+
+  const enforcementReadiness = clamp01(
+    (availableGuards.length > 0 ? Math.min(0.42, availableGuards.length * 0.14) : 0) +
+      avgGuardLoyalty * 0.25 +
+      Math.min(0.18, trustedDeputies * 0.09) +
+      communicationReach * 0.15,
+  );
+
+  return {
+    hubId,
+    formalLeaderId: hub.leaderId,
+    leaderAlive: Boolean(leader && leader.alive),
+    leaderDetained: Boolean(leader?.detainedUntilTick && leader.detainedUntilTick > state.tick),
+    activeDelegationsCount: activeOffices.length,
+    trustedDeputiesCount: trustedDeputies,
+    totalGuardsCount: guards.length,
+    availableGuardsCount: availableGuards.length,
+    busyOrDistantGuardsCount: guards.length - availableGuards.length,
+    armedGuardsCount: armedGuards.length,
+    avgGuardLoyalty: Number(avgGuardLoyalty.toFixed(2)),
+    communicationReach: Number(communicationReach.toFixed(2)),
+    localSupportAvg: Number((trustSum / n).toFixed(2)),
+    localLegitimacyAvg: Number((legitSum / n).toFixed(2)),
+    localFearAvg: Number((fearSum / n).toFixed(2)),
+    localResentmentAvg: Number((resentSum / n).toFixed(2)),
+    localComplianceAvg: Number((compSum / n).toFixed(2)),
+    recentRefusals,
+    recentBribesOrAbuses,
+    recentDetentions,
+    enforcementReadiness: Number(enforcementReadiness.toFixed(2)),
+  };
+}
+
+/**
+ * Propagate an enforcement event (detention, punishment, bribe, refusal) STRICTLY to
+ * NPCs within physical observation distance — NEVER globally!
+ * Produces divergent reactions depending on each observer's relations, RZX & beliefs.
+ */
+export function propagateGuardEventToObservers(
+  state: WorldState,
+  event: {
+    hubId: string;
+    pos: { x: number; z: number };
+    guardId: string;
+    suspectId: string;
+    kind: 'detention' | 'punishment' | 'bribe' | 'resistance' | 'refusal';
+    severity: number;
+    summaryRu: string;
+    corrupted?: boolean;
+  },
+): { observerIds: string[]; reactions: Array<{ npcId: string; stance: 'support' | 'resent' | 'cautious' | 'emboldened' | 'neutral' }> } {
+  if (state.ablation.punishmentSocialReactionEnabled === false) {
+    return { observerIds: [], reactions: [] };
+  }
+  const hub = state.hubs.find((h) => h.id === event.hubId);
+  const leaderId = hub?.leaderId;
+  const observers = state.subjects
+    .filter(
+      (s) =>
+        s.alive &&
+        s.id !== event.suspectId &&
+        s.id !== event.guardId &&
+        dist2(s.pos, event.pos) <= 46,
+    )
+    .sort((a, b) => dist2(a.pos, event.pos) - dist2(b.pos, event.pos));
+  const observerIds: string[] = [];
+  const reactions: Array<{ npcId: string; stance: 'support' | 'resent' | 'cautious' | 'emboldened' | 'neutral' }> = [];
+
+  if (observers.length === 0) return { observerIds, reactions };
+
+  const claimKind =
+    event.kind === 'bribe'
+      ? 'corruption'
+      : event.kind === 'refusal'
+        ? 'betrayal'
+        : event.kind === 'punishment' && event.corrupted
+          ? 'corruption'
+          : 'threat_warning';
+  const claim = emitSocialClaim(state, {
+    kind: claimKind,
+    authorNpcId: event.guardId,
+    subjectNpcId: event.kind === 'bribe' || event.kind === 'refusal' ? event.guardId : event.suspectId,
+    targetNpcIds: observers.map((o) => o.id),
+    contentRu: event.summaryRu,
+    worldEventId: `guard:${event.hubId}:${event.kind}:${state.tick}`,
+    isTrueObjectively: true,
+    sourceConfidence: 0.92,
+    emotionalCharge: clamp01(0.3 + event.severity * 0.6),
+  });
+
+  for (const obs of observers.slice(0, 12)) {
+    observerIds.push(obs.id);
+    const friendOfSuspect = (obs.relations[event.suspectId]?.trust ?? 0.5) >= 0.62;
+    const relToLeader = leaderId ? getOrInitAuthorityRel(obs, leaderId, state.tick) : null;
+    const supporterOfRuler = Boolean(relToLeader && relToLeader.trust >= 0.62 && (relToLeader.legitimacyBelief ?? 0.5) >= 0.58);
+    evaluateClaimThroughSocialBuffer(state, obs, claim);
+
+    let stance: 'support' | 'resent' | 'cautious' | 'emboldened' | 'neutral' = 'neutral';
+    if (event.kind === 'bribe' || event.kind === 'refusal') {
+      if (relToLeader) {
+        relToLeader.legitimacyBelief = clamp01((relToLeader.legitimacyBelief ?? 0.55) - 0.12);
+        relToLeader.trust = clamp01(relToLeader.trust - 0.08);
+        relToLeader.fearOfAuthority = clamp01((relToLeader.fearOfAuthority ?? 0.15) - 0.08);
+      }
+      stance = supporterOfRuler ? 'resent' : 'emboldened';
+    } else if (friendOfSuspect) {
+      // Friend of suspect resents authority even if fearful!
+      if (relToLeader) {
+        relToLeader.resentment = clamp01((relToLeader.resentment ?? 0.1) + 0.22 + event.severity * 0.15);
+        relToLeader.trust = clamp01(relToLeader.trust - 0.16);
+        relToLeader.legitimacyBelief = clamp01((relToLeader.legitimacyBelief ?? 0.55) - 0.14);
+        relToLeader.fearOfAuthority = clamp01((relToLeader.fearOfAuthority ?? 0.15) + 0.14 * event.severity);
+      }
+      obs.rzx.limbic.valence = Math.max(-1, obs.rzx.limbic.valence - 0.12);
+      stance = 'resent';
+    } else if (supporterOfRuler && !event.corrupted) {
+      // Supporter of ruler endorses lawful enforcement!
+      if (relToLeader) {
+        relToLeader.legitimacyBelief = clamp01((relToLeader.legitimacyBelief ?? 0.55) + 0.08);
+        relToLeader.trust = clamp01(relToLeader.trust + 0.06);
+        relToLeader.compliance = clamp01((relToLeader.compliance ?? 0.55) + 0.06);
+      }
+      stance = 'support';
+    } else {
+      // Neutral observer becomes cautious (fear & compliance rise WITHOUT loyalty rising!)
+      if (relToLeader) {
+        relToLeader.fearOfAuthority = clamp01((relToLeader.fearOfAuthority ?? 0.15) + 0.12 + event.severity * 0.1);
+        relToLeader.compliance = clamp01((relToLeader.compliance ?? 0.55) + 0.08);
+        if (event.corrupted) {
+          relToLeader.trust = clamp01(relToLeader.trust - 0.1);
+          relToLeader.legitimacyBelief = clamp01((relToLeader.legitimacyBelief ?? 0.55) - 0.12);
+          relToLeader.resentment = clamp01((relToLeader.resentment ?? 0.1) + 0.1);
+        }
+      }
+      registerFearImprint(state, obs.id, event.guardId, `guard:${state.tick}`, event.guardId, clamp01(0.22 + event.severity * 0.35), 'behavioral');
+      stance = 'cautious';
+    }
+    obs.memories.push({
+      id: `mem-enf-${state.nextId++}`,
+      tick: state.tick,
+      channel: 'episodic',
+      summary: `${event.summaryRu} [реакция: ${stance}]`,
+      sourceId: event.guardId,
+      confidence: 0.9,
+      emotionalCharge: stance === 'resent' ? -0.3 : stance === 'support' ? 0.18 : -0.1,
+      salience: 0.65,
+      hopCount: 0,
+      mutated: false,
+    });
+    if (obs.memories.length > 24) obs.memories.shift();
+    reactions.push({ npcId: obs.id, stance });
+  }
+  return { observerIds, reactions };
+}
+
+/**
+ * Pick the nearest genuinely available guard (alive, free, healthy, not detained/busy).
+ */
+function pickAvailableGuard(
+  state: WorldState,
+  hubId: string,
+  nearPos: { x: number; z: number },
+  excludeSuspectId: string,
+): Subject | undefined {
+  const busy = new Set(
+    state.governance.arrests
+      .filter((a) => a.status === 'approaching' || a.status === 'escorting' || a.status === 'resisting')
+      .map((a) => a.guardId),
+  );
+  const candidates = state.subjects.filter(
+    (s) =>
+      s.alive &&
+      s.isGuard &&
+      s.homeHubId === hubId &&
+      s.id !== excludeSuspectId &&
+      !s.detainedUntilTick &&
+      !busy.has(s.id) &&
+      s.energy >= 0.18 &&
+      s.integrity >= 0.25,
+  );
+  if (candidates.length === 0) return undefined;
+  candidates.sort((a, b) => dist2(a.pos, nearPos) - dist2(b.pos, nearPos));
+  // Too far away (> 140m) means guard cannot instantly detect/intervene!
+  if (dist2(candidates[0].pos, nearPos) > 140) return undefined;
+  return candidates[0];
+}
+
+/**
+ * Real Guard Institution:
+ * detection → report → leader RZX evaluation → order → physical guard approach →
+ * resistance/force OR bribe/refusal/leak → physical escort → detention/exile → localized social reaction.
  */
 export function stepGuardInstitution(state: WorldState): void {
   if (state.ablation.decreeSystemEnabled === false) return;
   if (state.tick - state.governance.lastGuardTick < 5) return;
   state.governance.lastGuardTick = state.tick;
+
+  const physicalChain = state.ablation.guardPhysicalChainEnabled !== false;
 
   for (const arrest of state.governance.arrests) {
     const suspect = state.subjects.find((s) => s.id === arrest.suspectId && s.alive);
@@ -1513,14 +2064,212 @@ export function stepGuardInstitution(state: WorldState): void {
     const hub = state.hubs.find((h) => h.id === arrest.hubId);
 
     if (!suspect) {
-      arrest.status = 'released';
-      arrest.resolvedTick = state.tick;
+      if (arrest.status !== 'released' && arrest.status !== 'executed' && arrest.status !== 'bribed' && arrest.status !== 'refused' && arrest.status !== 'leaked') {
+        arrest.status = 'released';
+        arrest.resolvedTick = state.tick;
+        arrest.failureReason = 'подозреваемый погиб или отсутствует';
+      }
       continue;
     }
 
+    // Stage 1: report received → leader evaluates via RZX (only if leader exists & is reachable!)
+    if (arrest.status === 'reported') {
+      const leader = hub?.leaderId ? state.subjects.find((s) => s.id === hub.leaderId && s.alive && !s.detainedUntilTick) : undefined;
+      if (!guard) {
+        arrest.status = 'refused';
+        arrest.failureReason = 'стражник недоступен или погиб до приказа';
+        arrest.resolvedTick = state.tick;
+        continue;
+      }
+      if (!leader) {
+        // Without a leader, only a guard holding active delegation can act independently!
+        const auth = hasAuthorityForAction(state, guard.id, 'detain', arrest.hubId);
+        if (!auth.ok) {
+          arrest.status = 'refused';
+          arrest.failureReason = 'нет живого руководителя и нет делегированных полномочий';
+          arrest.resolvedTick = state.tick;
+          continue;
+        }
+        arrest.orderedByLeaderId = guard.id;
+      } else {
+        arrest.orderedByLeaderId = leader.id;
+      }
+      arrest.leaderDecisionTick = state.tick;
+      arrest.status = 'ordered';
+      continue;
+    }
+
+    // Stage 2: order delivered → guard decides loyalty/refusal/leakage OR begins physically approaching!
+    if (arrest.status === 'ordered') {
+      if (!guard || guard.detainedUntilTick) {
+        arrest.status = 'refused';
+        arrest.failureReason = 'стражник выбыл до начала движения';
+        arrest.resolvedTick = state.tick;
+        continue;
+      }
+      const gLoyalty = guard.loyalty ?? 0.65;
+      const gDisob = guard.disobedienceScore ?? 0;
+      const friendBonus = (guard.relations[suspect.id]?.trust ?? 0.4) > 0.72 ? 0.25 : 0;
+      const relToLeader = arrest.orderedByLeaderId ? guard.relations[arrest.orderedByLeaderId] : undefined;
+      const leaderTrust = relToLeader?.trust ?? 0.6;
+      const leakRisk = clamp01(gDisob * 0.55 + (1 - gLoyalty) * 0.45 + friendBonus - leaderTrust * 0.35);
+
+      if (physicalChain && leakRisk > 0.62 && detRand(hashString(guard.id) + state.tick * 0.71) > 0.35) {
+        arrest.status = 'leaked';
+        arrest.disclosedToId = suspect.id;
+        arrest.failureReason = 'нелояльный стражник предупредил подозреваемого вместо задержания';
+        arrest.resolvedTick = state.tick;
+        suspect.disobedienceScore = clamp01((suspect.disobedienceScore ?? 0) + 0.05);
+        suspect.memories.push({
+          id: `mem-leak-${state.nextId++}`,
+          tick: state.tick,
+          channel: 'rumor',
+          summary: `${guard.name} тайно предупредил о готовящемся задержании`,
+          sourceId: guard.id,
+          confidence: 0.85,
+          emotionalCharge: -0.15,
+          salience: 0.75,
+          hopCount: 0,
+          mutated: false,
+        });
+        propagateGuardEventToObservers(state, {
+          hubId: arrest.hubId,
+          pos: guard.pos,
+          guardId: guard.id,
+          suspectId: suspect.id,
+          kind: 'refusal',
+          severity: 0.45,
+          summaryRu: `Утечка приказа: стражник ${guard.name} предупредил ${suspect.name}`,
+          corrupted: true,
+        });
+        continue;
+      }
+      if (physicalChain && (gLoyalty < 0.28 || (relToLeader?.resentment ?? 0) > 0.72) && detRand(hashString(guard.id) + state.tick * 0.43) > 0.3) {
+        arrest.status = 'refused';
+        arrest.failureReason = `стражник отказался исполнять приказ (лояльность=${gLoyalty.toFixed(2)}, обида=${(relToLeader?.resentment ?? 0).toFixed(2)})`;
+        arrest.resolvedTick = state.tick;
+        const off = (state.publicOffices ?? []).find((o) => o.active && o.holderId === guard.id);
+        if (off) off.ordersRefused = (off.ordersRefused ?? 0) + 1;
+        propagateGuardEventToObservers(state, {
+          hubId: arrest.hubId,
+          pos: guard.pos,
+          guardId: guard.id,
+          suspectId: suspect.id,
+          kind: 'refusal',
+          severity: 0.4,
+          summaryRu: `Стражник ${guard.name} отказался задерживать ${suspect.name}`,
+        });
+        continue;
+      }
+      arrest.status = 'approaching';
+      guard.targetPos = { ...suspect.pos };
+      continue;
+    }
+
+    // Stage 3: guard physically walks to suspect (NO instant remote arrest!)
+    if (arrest.status === 'approaching') {
+      if (!guard || guard.detainedUntilTick) {
+        arrest.status = 'refused';
+        arrest.failureReason = 'стражник не смог прибыть (ранен/задержан/погиб)';
+        arrest.resolvedTick = state.tick;
+        continue;
+      }
+      const dx = suspect.pos.x - guard.pos.x;
+      const dz = suspect.pos.z - guard.pos.z;
+      const d = Math.hypot(dx, dz);
+      const speedScale = clamp01(0.55 + guard.energy * 0.35 + guard.integrity * 0.2);
+      if (d > 10) {
+        const step = Math.min(d, 5.5 * speedScale);
+        guard.pos.x += (dx / d) * step;
+        guard.pos.z += (dz / d) * step;
+        guard.targetPos = { ...suspect.pos };
+        if (state.tick - arrest.startedTick > 90) {
+          arrest.status = 'escaped';
+          arrest.failureReason = 'подозреваемый ушёл из зоны досягаемости стражи';
+          arrest.resolvedTick = state.tick;
+        }
+        continue;
+      }
+      arrest.physicalArrivalTick = state.tick;
+      const resistance = clamp01(
+        (suspect.disobedienceScore ?? 0) * 0.55 +
+          (suspect.aggression ?? 0.25) * 0.35 -
+          (suspect.relations[guard.id]?.fearOfAuthority ?? 0.15) * 0.35,
+      );
+      arrest.resistanceLevel = Number(resistance.toFixed(2));
+
+      if (physicalChain && resistance >= 0.55 && suspect.integrity > 0.3) {
+        arrest.status = 'resisting';
+        arrest.forceUsed = true;
+        // Physical struggle between guard and suspect
+        const guardPower = (guard.integrity * 0.6 + (guard.silhouette === 'guard' ? 0.35 : 0.15));
+        const suspectPower = (suspect.integrity * 0.55 + (suspect.aggression ?? 0.3) * 0.25);
+        suspect.integrity = Math.max(0.08, suspect.integrity - 0.12 * guardPower);
+        guard.integrity = Math.max(0.12, guard.integrity - 0.09 * suspectPower);
+        propagateGuardEventToObservers(state, {
+          hubId: arrest.hubId,
+          pos: suspect.pos,
+          guardId: guard.id,
+          suspectId: suspect.id,
+          kind: 'resistance',
+          severity: 0.65,
+          summaryRu: `${suspect.name} оказал сопротивление при задержании стражнику ${guard.name}`,
+        });
+        if (suspectPower > guardPower + 0.18) {
+          arrest.status = 'escaped';
+          arrest.failureReason = 'подозреваемый отбился от стражника и скрылся';
+          arrest.resolvedTick = state.tick;
+          continue;
+        }
+        // Stay in 'resisting' for this step so physical struggle is observable before escorting
+        continue;
+      }
+      arrest.status = 'escorting';
+      suspect.escortedByGuardId = guard.id;
+      const obsRes = propagateGuardEventToObservers(state, {
+        hubId: arrest.hubId,
+        pos: suspect.pos,
+        guardId: guard.id,
+        suspectId: suspect.id,
+        kind: 'detention',
+        severity: arrest.severity ?? 0.55,
+        summaryRu: `Стражник ${guard.name} задержал ${suspect.name}: ${arrest.reason}`,
+      });
+      arrest.observerIds = obsRes.observerIds;
+      const off = (state.publicOffices ?? []).find((o) => o.active && o.holderId === guard.id);
+      if (off) off.ordersExecuted = (off.ordersExecuted ?? 0) + 1;
+      continue;
+    }
+
+    if (arrest.status === 'resisting') {
+      if (!guard || guard.detainedUntilTick) {
+        arrest.status = 'escaped';
+        arrest.failureReason = 'стражник выбыл в ходе сопротивления';
+        arrest.resolvedTick = state.tick;
+        continue;
+      }
+      arrest.status = 'escorting';
+      suspect.escortedByGuardId = guard.id;
+      const obsRes = propagateGuardEventToObservers(state, {
+        hubId: arrest.hubId,
+        pos: suspect.pos,
+        guardId: guard.id,
+        suspectId: suspect.id,
+        kind: 'detention',
+        severity: arrest.severity ?? 0.65,
+        summaryRu: `Стражник ${guard.name} подавил сопротивление и задержал ${suspect.name}: ${arrest.reason}`,
+      });
+      arrest.observerIds = obsRes.observerIds;
+      const off = (state.publicOffices ?? []).find((o) => o.active && o.holderId === guard.id);
+      if (off) off.ordersExecuted = (off.ordersExecuted ?? 0) + 1;
+      continue;
+    }
+
+    // Stage 4: guard physically escorts suspect to hub holding area OR exile destination!
     if (arrest.status === 'escorting' && hub) {
-      const dx = hub.pos.x - suspect.pos.x;
-      const dz = hub.pos.z - suspect.pos.z;
+      const dest = arrest.punishmentKind === 'exile' && arrest.targetExitPos ? arrest.targetExitPos : hub.pos;
+      const dx = dest.x - suspect.pos.x;
+      const dz = dest.z - suspect.pos.z;
       const d = Math.hypot(dx, dz);
       if (d > 5) {
         const step = Math.min(d, 4.5);
@@ -1530,11 +2279,29 @@ export function stepGuardInstitution(state: WorldState): void {
           guard.pos.x = suspect.pos.x + 1.2;
           guard.pos.z = suspect.pos.z + 1.2;
         }
+      } else if (arrest.punishmentKind === 'exile') {
+        arrest.status = 'exiled';
+        arrest.resolvedTick = state.tick;
+        suspect.escortedByGuardId = undefined;
+        suspect.detainedUntilTick = undefined;
+        suspect.detainedAtHubId = undefined;
+        suspect.disobedienceScore = clamp01((suspect.disobedienceScore ?? 0) + 0.12);
       } else {
         arrest.status = 'detained';
         suspect.detainedUntilTick = state.tick + 32;
         suspect.detainedAtHubId = hub.id;
         suspect.escortedByGuardId = undefined;
+        if (arrest.severity && arrest.severity >= 0.4) {
+          propagateGuardEventToObservers(state, {
+            hubId: arrest.hubId,
+            pos: hub.pos,
+            guardId: arrest.guardId,
+            suspectId: suspect.id,
+            kind: 'punishment',
+            severity: arrest.severity,
+            summaryRu: `${suspect.name} помещён под стражу в «${hub.name}» (${arrest.reason})`,
+          });
+        }
       }
       continue;
     }
@@ -1556,9 +2323,6 @@ export function stepGuardInstitution(state: WorldState): void {
   for (const hub of state.hubs) {
     const mods = getActiveDecreeModifiersForHub(state, hub.id);
     if (mods.activeDecreeIds.length === 0) continue;
-
-    const guards = state.subjects.filter((s) => s.alive && s.isGuard && s.homeHubId === hub.id && !s.detainedUntilTick);
-    if (guards.length === 0) continue;
 
     const residents = state.subjects.filter(
       (s) => s.alive && !s.isGuard && !isHubLeader(state, s) && s.homeHubId === hub.id && !s.detainedUntilTick && !s.escortedByGuardId,
@@ -1584,19 +2348,21 @@ export function stepGuardInstitution(state: WorldState): void {
 
       if (!violationDecreeId) continue;
 
+      const guard = pickAvailableGuard(state, hub.id, sub.pos, sub.id);
+      if (!guard) continue; // No physically available guard nearby — violation goes undetected!
+
+      // Autonomous guard interpretation: guard checks OWN knowledge of the decree!
+      const guardKnows = guard.decreeKnowledge?.[violationDecreeId];
+      if (guardKnows && guardKnows.believedStatus === 'revoked' && guard.rzx.limbic.threat < 0.65) {
+        continue; // Guard believes edict is revoked and ignores the violation
+      }
+
       const dec = state.governance.decrees.find((d) => d.id === violationDecreeId);
       if (dec) dec.violationsCount++;
       state.governance.totalViolations++;
       sub.disobedienceScore = clamp01((sub.disobedienceScore ?? 0) + 0.08);
       sub.rzx.limbic.threat = clamp01(sub.rzx.limbic.threat + 0.06);
       raiseHubFriction(state, hub.id, 0.015);
-
-      const guard = guards[Math.floor(detRand(hashString(sub.id) + state.tick) * guards.length)];
-      // Autonomous guard interpretation: guard checks OWN knowledge of the decree!
-      const guardKnows = guard.decreeKnowledge?.[violationDecreeId];
-      if (guardKnows && guardKnows.believedStatus === 'revoked' && guard.rzx.limbic.threat < 0.65) {
-        continue; // Guard believes edict is revoked and ignores the violation
-      }
 
       const guardCorruptBias = clamp01((guard.disobedienceScore ?? 0) * 0.65 - guard.rzx.limbic.valence * 0.25);
       const existingWarn = state.governance.arrests.find((a) => a.suspectId === sub.id && a.status === 'warning' && state.tick - a.startedTick < 40);
@@ -1618,6 +2384,16 @@ export function stepGuardInstitution(state: WorldState): void {
       if (hub.stores.grain > 3 && guardCorruptBias > 0.2 && detRand(hashString(guard.id) + state.tick * 0.53) > 0.58) {
         const bribeAmt = 1.2;
         hub.stores.grain = Math.max(0, hub.stores.grain - bribeAmt * 0.35);
+        const obsRes = propagateGuardEventToObservers(state, {
+          hubId: hub.id,
+          pos: sub.pos,
+          guardId: guard.id,
+          suspectId: sub.id,
+          kind: 'bribe',
+          severity: 0.45,
+          summaryRu: `Стражник ${guard.name} взял откуп с ${sub.name} (${reason})`,
+          corrupted: true,
+        });
         state.governance.arrests.push({
           id: `arr-${state.nextId++}`,
           guardId: guard.id,
@@ -1629,28 +2405,60 @@ export function stepGuardInstitution(state: WorldState): void {
           resolvedTick: state.tick,
           bribePaid: bribeAmt,
           status: 'bribed',
+          observerIds: obsRes.observerIds,
         });
         state.governance.totalBribes = (state.governance.totalBribes ?? 0) + 1;
         guard.disobedienceScore = clamp01((guard.disobedienceScore ?? 0) + 0.05);
+        const off = (state.publicOffices ?? []).find((o) => o.active && o.holderId === guard.id);
+        if (off) off.abusesCount = (off.abusesCount ?? 0) + 1;
         raiseHubFriction(state, hub.id, 0.025);
         pushGovCausal(state, 'conflict', `Стражник ${guard.name} взял откуп с ${sub.name} вместо задержания (${reason}).`, sub.pos, [guard.id, sub.id], 'Коррупция и личная интерпретация стражи');
         break;
       }
 
-      if (state.governance.arrests.filter((a) => a.status === 'escorting' || a.status === 'detained').length < 18) {
-        state.governance.arrests.push({
-          id: `arr-${state.nextId++}`,
-          guardId: guard.id,
-          suspectId: sub.id,
-          hubId: hub.id,
-          decreeId: violationDecreeId,
-          reason,
-          startedTick: state.tick,
-          status: 'escorting',
-        });
-        sub.escortedByGuardId = guard.id;
-        state.governance.totalArrests++;
-        pushGovCausal(state, 'conflict', `Стражник ${guard.name} задержал ${sub.name}: ${reason}.`, sub.pos, [guard.id, sub.id], 'Институт стражи и исполнение указов');
+      if (state.governance.arrests.filter((a) => a.status === 'escorting' || a.status === 'detained' || a.status === 'approaching' || a.status === 'reported' || a.status === 'ordered').length < 18) {
+        const dNow = dist2(guard.pos, sub.pos);
+        // If physical chain enabled and guard is not already right beside suspect, start full report → order → approach chain!
+        if (physicalChain && dNow > 10) {
+          state.governance.arrests.push({
+            id: `arr-${state.nextId++}`,
+            guardId: guard.id,
+            suspectId: sub.id,
+            hubId: hub.id,
+            decreeId: violationDecreeId,
+            reason,
+            startedTick: state.tick,
+            status: 'reported',
+            severity: 0.55,
+          });
+          guard.targetPos = { ...sub.pos };
+          pushGovCausal(state, 'conflict', `Стражник ${guard.name} доложил о нарушении ${sub.name}: ${reason}.`, sub.pos, [guard.id, sub.id], 'Обнаружение → доклад → распоряжение');
+        } else {
+          const obsRes = propagateGuardEventToObservers(state, {
+            hubId: hub.id,
+            pos: sub.pos,
+            guardId: guard.id,
+            suspectId: sub.id,
+            kind: 'detention',
+            severity: 0.55,
+            summaryRu: `Стражник ${guard.name} задержал ${sub.name}: ${reason}`,
+          });
+          state.governance.arrests.push({
+            id: `arr-${state.nextId++}`,
+            guardId: guard.id,
+            suspectId: sub.id,
+            hubId: hub.id,
+            decreeId: violationDecreeId,
+            reason,
+            startedTick: state.tick,
+            physicalArrivalTick: state.tick,
+            status: 'escorting',
+            observerIds: obsRes.observerIds,
+          });
+          sub.escortedByGuardId = guard.id;
+          state.governance.totalArrests++;
+          pushGovCausal(state, 'conflict', `Стражник ${guard.name} задержал ${sub.name}: ${reason}.`, sub.pos, [guard.id, sub.id], 'Институт стражи и исполнение указов');
+        }
         break;
       }
     }

@@ -54,6 +54,9 @@ import {
   type PredictiveIntegrationProfileId,
 } from '../sim/rzxPredictiveMotivation';
 import { ALL_SOCIAL_CARDS, FRIENDSHIP_100_CARDS, UNDEAD_FRIENDSHIP_CARDS, ACCUSATION_DEFENSE_CARDS } from '../sim/socialFriendshipCards';
+import { computeSettlementAuthoritySnapshot } from '../sim/governance';
+import { getMilitaryInterventions, type PoliticsAndArmiesState } from '../sim/politicsAndArmies';
+import { evaluateLeaderPoliticalOptions } from '../sim/predictiveCognition';
 
 interface ObservatoryModalProps {
   world: WorldState;
@@ -92,7 +95,8 @@ type ObsSection =
   | 'reconciliation'
   | 'coevolution'
   | 'predictive_integration'
-  | 'civilization_recon';
+  | 'civilization_recon'
+  | 'authority_enforcement';
 
 const SECTIONS: Array<[ObsSection, string]> = [
   ['overview', '1. Обзор'],
@@ -125,6 +129,7 @@ const SECTIONS: Array<[ObsSection, string]> = [
   ['coevolution', '28. Психология RZX и репертуар карточек'],
   ['predictive_integration', '29. Предиктивная мотивация, задачи и физика'],
   ['civilization_recon', '30. Цивилизация: возраст, миграция, кузницы и лечение'],
+  ['authority_enforcement', '31. Власть, делегирование, стража и прогнозы'],
 ];
 
 const REPORT_FORMATS: Array<[ReportFormat, string]> = [
@@ -992,6 +997,154 @@ export const ObservatoryModal: React.FC<ObservatoryModalProps> = ({
                       ))}
                     </div>
                   )}
+                </div>
+              );
+            })()}
+
+            {section === 'authority_enforcement' && (() => {
+              const pa = world.politicsAndArmies as PoliticsAndArmiesState | undefined;
+              const interventions = getMilitaryInterventions(world);
+              const offices = world.publicOffices ?? [];
+              const arrests = [...(world.governance.arrests ?? [])].slice(-18).reverse();
+              const se = (world as unknown as { socialEpistemics?: SocialEpistemicsState }).socialEpistemics;
+              const socialTraces = (se?.causalTraces ?? []).filter((t) => t.stage === 'justice' || t.stage === 'accusation' || t.stage === 'fear' || t.stage === 'claim').slice(-12).reverse();
+              const hubSnapshots = world.hubs.map((h) => ({
+                hub: h,
+                snap: computeSettlementAuthoritySnapshot(world, h.id),
+                suzerainId: pa?.settlements?.[h.id]?.immediateSuzerainId,
+              }));
+              const firstWithLeader = hubSnapshots.find((x) => x.snap.formalLeaderId && x.snap.leaderAlive);
+              const leaderNpc = firstWithLeader ? world.subjects.find((s) => s.id === firstWithLeader.snap.formalLeaderId && s.alive) : undefined;
+              const sampleForecast = firstWithLeader && leaderNpc
+                ? evaluateLeaderPoliticalOptions(
+                    world,
+                    leaderNpc,
+                    firstWithLeader.hub.id,
+                    firstWithLeader.suzerainId && pa
+                      ? (pa.settlements[firstWithLeader.hub.id]?.perceivedRivalPower[firstWithLeader.suzerainId] ?? 6) / Math.max(1, pa.settlements[firstWithLeader.hub.id]?.militaryPower ?? 4)
+                      : 1.0,
+                    ['stay_subordinate', 'secede', 'negotiate', 'strengthen_guard', 'intervene', 'replace_leader'],
+                    {
+                      localSupport: firstWithLeader.snap.localSupportAvg,
+                      guardReadiness: firstWithLeader.snap.enforcementReadiness,
+                      legitimacy: firstWithLeader.snap.localLegitimacyAvg,
+                      resentment: firstWithLeader.snap.localResentmentAvg,
+                      trustInSuzerain: firstWithLeader.snap.localSupportAvg,
+                      fearOfSuzerain: firstWithLeader.snap.localFearAvg,
+                    },
+                  )
+                : null;
+              return (
+                <div className="space-y-2.5 text-[11px]">
+                  <div className="p-2.5 rounded bg-white/[0.03] border border-white/10 space-y-1.5">
+                    <div className="font-semibold text-[#ffe8b3]">1. Формальная и фактическая власть поселений (раздельные оси — без единого бонуса)</div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-[10px] font-mono-num">
+                        <thead>
+                          <tr className="text-white/55 border-b border-white/10 text-left">
+                            <th className="py-1 pr-2">Поселение</th>
+                            <th className="pr-2">Лидер</th>
+                            <th className="pr-2">Полномочия (довер.)</th>
+                            <th className="pr-2">Стража (своб/всего)</th>
+                            <th className="pr-2">Связь</th>
+                            <th className="pr-2">Доверие</th>
+                            <th className="pr-2">Легитим.</th>
+                            <th className="pr-2">Страх</th>
+                            <th className="pr-2">Обида</th>
+                            <th className="pr-2">Послуш.</th>
+                            <th>Отказы/Взятки</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {hubSnapshots.map(({ hub, snap, suzerainId }) => (
+                            <tr key={hub.id} className="border-b border-white/5 text-white/80">
+                              <td className="py-1 pr-2">{hub.name}{suzerainId ? <span className="text-amber-300/80"> → {suzerainId}</span> : null}</td>
+                              <td className="pr-2">{snap.leaderAlive ? (snap.leaderDetained ? 'арестован' : 'жив') : 'нет'}</td>
+                              <td className="pr-2">{snap.activeDelegationsCount} ({snap.trustedDeputiesCount})</td>
+                              <td className="pr-2">{snap.availableGuardsCount}/{snap.totalGuardsCount} (лоял. {Math.round(snap.avgGuardLoyalty * 100)}%)</td>
+                              <td className="pr-2">{Math.round(snap.communicationReach * 100)}%</td>
+                              <td className="pr-2">{Math.round(snap.localSupportAvg * 100)}%</td>
+                              <td className="pr-2">{Math.round(snap.localLegitimacyAvg * 100)}%</td>
+                              <td className="pr-2 text-amber-200">{Math.round(snap.localFearAvg * 100)}%</td>
+                              <td className="pr-2 text-rose-200">{Math.round(snap.localResentmentAvg * 100)}%</td>
+                              <td className="pr-2 text-emerald-200">{Math.round(snap.localComplianceAvg * 100)}%</td>
+                              <td>{snap.recentRefusals}/{snap.recentBribesOrAbuses}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    <div className="p-2.5 rounded bg-white/[0.03] border border-white/10 space-y-1">
+                      <div className="font-semibold text-[#ffe8b3]">2. Делегирование полномочий ({offices.length})</div>
+                      <div className="space-y-0.5 max-h-36 overflow-y-auto text-[10px] font-mono-num">
+                        {offices.length === 0 ? (
+                          <div className="text-white/50">Активных записей делегирования пока нет</div>
+                        ) : (
+                          offices.slice(-14).reverse().map((o) => (
+                            <div key={o.id} className="border-b border-white/5 pb-0.5 text-white/80">
+                              <span className={o.active ? 'text-emerald-300' : 'text-rose-300'}>[{o.delegationStatus ?? (o.active ? 'active' : 'inactive')}]</span>{' '}
+                              {o.title} ({o.hubId}) · права: {(o.allowedActions ?? [o.authorityScope]).join(', ')} · вып/отк/зл: {o.ordersExecuted ?? 0}/{o.ordersRefused ?? 0}/{o.abusesCount ?? 0}
+                              {o.revocationReason ? <span className="text-rose-200/80"> — {o.revocationReason}</span> : null}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded bg-white/[0.03] border border-white/10 space-y-1">
+                      <div className="font-semibold text-[#ffe8b3]">3. Физическая цепочка стражи ({arrests.length})</div>
+                      <div className="space-y-0.5 max-h-36 overflow-y-auto text-[10px] font-mono-num">
+                        {arrests.length === 0 ? (
+                          <div className="text-white/50">Событий стражи пока нет</div>
+                        ) : (
+                          arrests.map((a) => (
+                            <div key={a.id} className="border-b border-white/5 pb-0.5 text-white/80">
+                              <span className="text-amber-300">t={a.startedTick} [{a.status}]</span> {a.reason}
+                              {a.observerIds && a.observerIds.length > 0 ? <span className="text-sky-200/80"> · свид.: {a.observerIds.length}</span> : null}
+                              {a.failureReason ? <span className="text-rose-300"> · причина срыва: {a.failureReason}</span> : null}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    <div className="p-2.5 rounded bg-white/[0.03] border border-white/10 space-y-1">
+                      <div className="font-semibold text-[#ffe8b3]">4. Политические прогнозы лидера (ограниченные знания)</div>
+                      {sampleForecast ? (
+                        <div className="space-y-0.5 text-[10px] font-mono-num">
+                          <div className="text-white/65">Лидер: {leaderNpc?.name} («{firstWithLeader?.hub.name}») → лучший вариант: <span className="text-emerald-200">{sampleForecast.best.labelRu}</span></div>
+                          {sampleForecast.forecasts.map((f) => (
+                            <div key={f.option} className="border-b border-white/5 pb-0.5 text-white/80">
+                              {f.labelRu}: net={f.netScore.toFixed(2)} · успех={Math.round(f.perceivedSuccessProb * 100)}% · риск={Math.round(f.perceivedBacklashRisk * 100)}% · {f.basisRu}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-white/50 text-[10px]">Нет живого лидера для прогноза</div>
+                      )}
+                    </div>
+
+                    <div className="p-2.5 rounded bg-white/[0.03] border border-white/10 space-y-1">
+                      <div className="font-semibold text-[#ffe8b3]">5. Военные вмешательства ({interventions.length}) &amp; соц. реакция</div>
+                      <div className="space-y-0.5 max-h-36 overflow-y-auto text-[10px] font-mono-num">
+                        {interventions.map((iv) => (
+                          <div key={iv.id} className="border-b border-white/5 pb-0.5 text-amber-200/90">
+                            [{iv.status}] {iv.suzerainHubId} → {iv.targetHubId}: {iv.coercionCostNote ?? iv.reason}
+                          </div>
+                        ))}
+                        {socialTraces.map((tr, i) => (
+                          <div key={i} className="border-b border-white/5 pb-0.5 text-white/75">
+                            <span className="text-sky-300">t={tr.tick} [{tr.stage}]</span> {tr.summaryRu}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
                 </div>
               );
             })()}

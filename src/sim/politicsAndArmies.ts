@@ -33,6 +33,8 @@ import {
   recordDivergentPoliticalEvent,
   type ConflictOriginCategory,
 } from './politicalEscalation';
+import { evaluateLeaderPoliticalOptions } from './predictiveCognition';
+import { computeSettlementAuthoritySnapshot, revokeAuthority } from './governance';
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 const dist2 = (a: Vec2, b: Vec2): number => Math.hypot(a.x - b.x, a.z - b.z);
@@ -910,6 +912,214 @@ export function secedeFromSuzerain(
     outcomeNote: `Поселение «${vassalHubId}» вышло из вассалитета «${prevId}»`,
   });
   return { ok: true, previousSuzerainId: prevId };
+}
+
+export interface MilitaryInterventionRecord {
+  id: string;
+  suzerainHubId: string;
+  targetHubId: string;
+  armyId: string;
+  orderId: string;
+  status: 'in_transit' | 'yielded' | 'negotiated' | 'resisted' | 'deposed' | 'repelled' | 'aborted';
+  startedTick: number;
+  resolvedTick?: number;
+  reason: string;
+  coercionCostNote?: string;
+}
+
+/**
+ * Trigger secession where the suzerain does NOT learn instantly —
+ * a physical political courier carries notice via politicalEscalation.
+ */
+export function secedeFromSuzerainWithComms(
+  state: WorldState,
+  vassalHubId: string,
+  reason: string,
+): { ok: boolean; previousSuzerainId?: string; messageId?: string } {
+  const pa = ensurePoliticsAndArmiesState(state);
+  const vas = pa.settlements[vassalHubId];
+  if (!vas || !vas.immediateSuzerainId) return { ok: false };
+  const prevId = vas.immediateSuzerainId;
+  const res = secedeFromSuzerain(state, pa, vassalHubId, reason);
+  if (!res.ok) return res;
+  const edge = getOrCreateRelationEdge(state, pa, vassalHubId, prevId, vassalHubId);
+  // Suzerain has NOT learned yet until physical courier delivers!
+  if (edge.hubA === prevId) edge.knownByA = false;
+  else edge.knownByB = false;
+  const courier = state.subjects.find((s) => s.alive && s.homeHubId === vassalHubId && (s.silhouette === 'courier' || s.silhouette === 'traveler'))
+    ?? state.subjects.find((s) => s.alive && s.homeHubId === vassalHubId);
+  const msg = dispatchPoliticalMessage(state, {
+    kind: 'succession_notice',
+    fromHubId: vassalHubId,
+    toHubId: prevId,
+    courierNpcId: courier?.id,
+    summary: `Поселение «${vassalHubId}» объявило о выходе из подчинения «${prevId}»: ${reason}`,
+  });
+  recordTrace(
+    pa,
+    state,
+    vas.leaderId ?? vassalHubId,
+    vassalHubId,
+    'secession',
+    'secede_with_courier',
+    [`сюзерен=${prevId}`, `гонец=${courier?.id ?? 'нет'}`],
+    ['stay_subordinate', 'negotiate'],
+    `Отделение провозглашено локально; сюзерен получит весть только через физического гонца (${msg.id}).`,
+  );
+  return { ok: true, previousSuzerainId: prevId, messageId: msg.id };
+}
+
+function getInterventionStore(pa: PoliticsAndArmiesState): MilitaryInterventionRecord[] {
+  const holder = pa as unknown as { interventions?: MilitaryInterventionRecord[] };
+  if (!Array.isArray(holder.interventions)) holder.interventions = [];
+  return holder.interventions;
+}
+
+export function getMilitaryInterventions(state: WorldState): MilitaryInterventionRecord[] {
+  const pa = state.politicsAndArmies as PoliticsAndArmiesState | undefined;
+  return pa ? getInterventionStore(pa) : [];
+}
+
+/**
+ * Launch a real military intervention against a seceding/defiant hub
+ * using ONLY existing ArmyEntity, ArmyOrder & physical movement (NO political armies!).
+ */
+export function launchMilitaryIntervention(
+  state: WorldState,
+  suzerainHubId: string,
+  targetHubId: string,
+  reason: string,
+): { ok: boolean; intervention?: MilitaryInterventionRecord; reason: string } {
+  const pa = ensurePoliticsAndArmiesState(state);
+  const targetHub = state.hubs.find((h) => h.id === targetHubId);
+  if (!targetHub) return { ok: false, reason: 'целевое поселение не найдено' };
+
+  let army = pa.armies.find((a) => a.ownerHubId === suzerainHubId && a.memberIds.length > 0);
+  if (!army) {
+    const formed = formFractionalArmy(state, suzerainHubId, `Экспедиция контроля «${suzerainHubId}»`, [suzerainHubId], 0.35);
+    if (!formed.ok || !formed.army) {
+      return { ok: false, reason: `невозможно направить силы: ${formed.reason}` };
+    }
+    army = formed.army;
+  }
+  const ordRes = sendArmyOrder(state, army.id, 'liberate_hub', targetHub.pos, targetHubId, reason);
+  if (!ordRes.ok || !ordRes.order) {
+    return { ok: false, reason: 'не удалось отдать приказ армии' };
+  }
+  const rec: MilitaryInterventionRecord = {
+    id: `mint-${state.nextId++}`,
+    suzerainHubId,
+    targetHubId,
+    armyId: army.id,
+    orderId: ordRes.order.id,
+    status: 'in_transit',
+    startedTick: state.tick,
+    reason,
+  };
+  getInterventionStore(pa).push(rec);
+  return { ok: true, intervention: rec, reason: `армия ${army.name} получила приказ выдвинуться в «${targetHub.name}»` };
+}
+
+/**
+ * Resolve arriving interventions physically: outcome depends on real local forces,
+ * supply, support, loyalty & RZX; coercion ALWAYS leaves long-term social costs!
+ */
+export function stepMilitaryInterventions(state: WorldState, pa: PoliticsAndArmiesState): void {
+  const list = getInterventionStore(pa);
+  for (const iv of list) {
+    if (iv.status !== 'in_transit') continue;
+    const army = pa.armies.find((a) => a.id === iv.armyId);
+    const targetHub = state.hubs.find((h) => h.id === iv.targetHubId);
+    if (!army || army.memberIds.length === 0 || !targetHub) {
+      iv.status = 'aborted';
+      iv.resolvedTick = state.tick;
+      iv.reason = 'экспедиционный отряд распущен или цель недоступна';
+      continue;
+    }
+    // Check if the army order was refused
+    const ord = pa.orders.find((o) => o.id === iv.orderId);
+    if (ord?.status === 'refused' || ord?.status === 'lost') {
+      iv.status = 'aborted';
+      iv.resolvedTick = state.tick;
+      iv.reason = ord.distortion || 'приказ о вмешательстве отклонён/потерян';
+      continue;
+    }
+    const d = dist2(army.pos, targetHub.pos);
+    if (d > 28) continue; // Army MUST physically arrive!
+
+    const targetAuth = computeSettlementAuthoritySnapshot(state, iv.targetHubId);
+    const attackerForce = army.memberIds.length * (0.65 + army.discipline.score * 0.55 + army.discipline.supplyStability * 0.25);
+    const defenderForce =
+      targetAuth.availableGuardsCount * 1.15 +
+      targetAuth.localSupportAvg * 2.4 +
+      targetAuth.localResentmentAvg * 1.5;
+
+    const residents = state.subjects.filter((s) => s.alive && s.homeHubId === iv.targetHubId);
+    const suzLeaderId = state.hubs.find((h) => h.id === iv.suzerainHubId)?.leaderId;
+
+    if (attackerForce > defenderForce * 1.45) {
+      // Forced resubmission — realistic coercion cost!
+      establishVassalage(state, pa, iv.targetHubId, iv.suzerainHubId, 'восстановлено силой после интервенции');
+      iv.status = targetAuth.localSupportAvg > 0.65 ? 'deposed' : 'yielded';
+      iv.coercionCostNote = 'Страх и подчинение выросли, но доверие и легитимность упали, обида усилилась.';
+      if (iv.status === 'deposed' && targetHub.leaderId) {
+        const oldLeaderId = targetHub.leaderId;
+        for (const off of state.publicOffices ?? []) {
+          if (off.holderId === oldLeaderId && off.active) {
+            revokeAuthority(state, off.id, suzLeaderId ?? 'player', 'смещение после военного вмешательства');
+          }
+        }
+        const replacement = residents.find((s) => s.id !== oldLeaderId && (s.loyalty ?? 0.5) >= 0.45);
+        if (replacement) targetHub.leaderId = replacement.id;
+      }
+      // Apply divergent long-term coercion cost to residents (NOT instant universal loyalty!)
+      for (const r of residents) {
+        if (!suzLeaderId) continue;
+        if (!r.relations[suzLeaderId]) {
+          r.relations[suzLeaderId] = {
+            targetId: suzLeaderId,
+            familiarity: 0.5,
+            trust: 0.4,
+            reliance: 0.3,
+            wariness: 0.5,
+            obligation: 0,
+            sharedEvents: 1,
+            lastInteractionTick: state.tick,
+          };
+        }
+        const rel = r.relations[suzLeaderId];
+        rel.fearOfAuthority = clamp01((rel.fearOfAuthority ?? 0.15) + 0.32);
+        rel.compliance = clamp01((rel.compliance ?? 0.55) + 0.2);
+        rel.trust = clamp01(rel.trust - 0.24);
+        rel.legitimacyBelief = clamp01((rel.legitimacyBelief ?? 0.55) - 0.22);
+        rel.resentment = clamp01((rel.resentment ?? 0.1) + 0.28);
+        r.rzx.limbic.threat = clamp01(r.rzx.limbic.threat + 0.18);
+      }
+    } else if (attackerForce > defenderForce * 0.85) {
+      iv.status = 'negotiated';
+      iv.coercionCostNote = 'Стороны пошли на уступки без полного подавления.';
+      const vas = pa.settlements[iv.targetHubId];
+      if (vas) vas.autonomyScore = clamp01(Math.max(vas.autonomyScore, 0.65));
+    } else {
+      iv.status = 'repelled';
+      iv.coercionCostNote = 'Вмешательство отбито; авторитет сюзерена ослаб, обида осталась.';
+      army.discipline.morale = clamp01(army.discipline.morale - 0.22);
+      const edge = getOrCreateRelationEdge(state, pa, iv.targetHubId, iv.suzerainHubId, iv.suzerainHubId);
+      addRelationTag(edge, 'war', state.tick, 'неудачная карательная экспедиция');
+    }
+    iv.resolvedTick = state.tick;
+    recordTrace(
+      pa,
+      state,
+      army.generalId,
+      iv.targetHubId,
+      'army',
+      `intervention:${iv.status}`,
+      [`сила_атаки=${attackerForce.toFixed(1)}`, `сила_обороны=${defenderForce.toFixed(1)}`],
+      ['negotiate', 'withdraw'],
+      iv.coercionCostNote ?? iv.reason,
+    );
+  }
 }
 
 // ============================================================================
@@ -2231,11 +2441,42 @@ function stepAutonomousInterSettlementDecisions(state: WorldState, pa: PoliticsA
         }
       }
 
-      if (ps.immediateSuzerainId && ps.autonomyScore < 0.35 && ps.warExhaustion < 0.3) {
-        ps.secessionIntent = clamp01(ps.secessionIntent + 0.25);
-        if (ps.secessionIntent >= 0.75) {
-          sendDiplomaticProposal(state, hub.id, ps.immediateSuzerainId, 'declare_secession');
-          continue;
+      if (ps.immediateSuzerainId && ps.autonomyScore < 0.45 && ps.warExhaustion < 0.35) {
+        const leaderNpc = ps.leaderId ? state.subjects.find((s) => s.id === ps.leaderId && s.alive) : undefined;
+        const auth = computeSettlementAuthoritySnapshot(state, hub.id);
+        const perceivedRatio = (ps.perceivedRivalPower[ps.immediateSuzerainId] ?? (pa.settlements[ps.immediateSuzerainId]?.militaryPower ?? 6)) / Math.max(1, ps.militaryPower);
+        if (leaderNpc) {
+          const fc = evaluateLeaderPoliticalOptions(
+            state,
+            leaderNpc,
+            hub.id,
+            perceivedRatio,
+            ['stay_subordinate', 'secede', 'negotiate', 'seek_patron'],
+            {
+              localSupport: auth.localSupportAvg,
+              guardReadiness: auth.enforcementReadiness,
+              legitimacy: auth.localLegitimacyAvg,
+              resentment: auth.localResentmentAvg,
+              trustInSuzerain: lRel.trust,
+              fearOfSuzerain: lRel.fear,
+            },
+          );
+          if (fc.best.option === 'secede') {
+            ps.secessionIntent = clamp01(ps.secessionIntent + 0.35);
+            if (ps.secessionIntent >= 0.75) {
+              secedeFromSuzerainWithComms(state, hub.id, `RZX-прогноз: ${fc.best.basisRu}`);
+              continue;
+            }
+          } else if (fc.best.option === 'negotiate') {
+            sendDiplomaticProposal(state, hub.id, ps.immediateSuzerainId, 'request_release');
+            continue;
+          }
+        } else {
+          ps.secessionIntent = clamp01(ps.secessionIntent + 0.25);
+          if (ps.secessionIntent >= 0.75) {
+            sendDiplomaticProposal(state, hub.id, ps.immediateSuzerainId, 'declare_secession');
+            continue;
+          }
         }
       }
 
@@ -2350,6 +2591,7 @@ export function stepPoliticsAndArmies(state: WorldState, _dt: number): void {
   stepTradeDeals(state, pa);
   stepRoadProjects(state, pa);
   stepArmiesAndOrders(state, pa);
+  stepMilitaryInterventions(state, pa);
   if (state.tick % 24 === 0) {
     stepAutonomousInterSettlementDecisions(state, pa);
     maybeAutonomousMilitaryMobilization(state, pa);

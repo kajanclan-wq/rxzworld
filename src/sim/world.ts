@@ -2442,12 +2442,15 @@ export function raidTransport(
  * Elect living settlement leaders purely from earned influence, deeds, and RZX focus/horizon.
  * Also keeps each faction's capitalHubId and leaderId synced to its strongest settlement.
  */
-export function electSettlementLeaders(state: WorldState): void {
+export function electSettlementLeaders(state: WorldState, preserveExisting = false): void {
   ensureInitialFactions(state);
   for (const hub of state.hubs) {
     const residents = state.subjects.filter((s) => s.alive && s.homeHubId === hub.id);
     if (residents.length === 0) {
       hub.leaderId = undefined;
+      continue;
+    }
+    if (preserveExisting && hub.leaderId && residents.some((s) => s.id === hub.leaderId)) {
       continue;
     }
     const prevLeaderId = hub.leaderId;
@@ -6599,7 +6602,7 @@ export function deserializeWorld(raw: string): WorldState | null {
     if (typeof parsed.beaconsTendedCount !== 'number') parsed.beaconsTendedCount = 0;
     ensureInitialFactions(parsed);
     ensureTransportCrew(parsed);
-    electSettlementLeaders(parsed);
+    electSettlementLeaders(parsed, true);
     syncFactionMetrics(parsed);
     if (!parsed.autoStats || typeof parsed.autoStats !== 'object') {
       parsed.autoStats = {
@@ -6671,6 +6674,9 @@ export function deserializeWorld(raw: string): WorldState | null {
       if (parsed.ablation.politicsAndArmiesEnabled === undefined) parsed.ablation.politicsAndArmiesEnabled = true;
       if (parsed.ablation.relationalCommunicationEnabled === undefined) parsed.ablation.relationalCommunicationEnabled = true;
       if (parsed.ablation.eraIntegrationEnabled === undefined) parsed.ablation.eraIntegrationEnabled = true;
+      if (parsed.ablation.authorityDelegationEnabled === undefined) parsed.ablation.authorityDelegationEnabled = true;
+      if (parsed.ablation.guardPhysicalChainEnabled === undefined) parsed.ablation.guardPhysicalChainEnabled = true;
+      if (parsed.ablation.punishmentSocialReactionEnabled === undefined) parsed.ablation.punishmentSocialReactionEnabled = true;
     }
     if (!parsed.playerSpecies) parsed.playerSpecies = 'human';
     if (!Array.isArray(parsed.globalHybridPractices)) parsed.globalHybridPractices = [];
