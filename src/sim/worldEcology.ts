@@ -9,6 +9,7 @@
  */
 
 import { hashString } from './rzx';
+import { ingestCognitiveSignal } from './brainCore';
 import { distanceToRiver, PLAYABLE_WORLD_HALF, terrainHeightAt } from './terrain';
 import { getOrCreateActorKnowledge, recordKnowledgeEntry } from './factionEcology';
 import {
@@ -824,7 +825,19 @@ export function stepWorldEcology(state: WorldState): void {
     if (lowTimber || lowStone) {
       const residents = state.subjects.filter((s) => s.alive && s.homeHubId === hub.id);
       for (const r of residents.slice(0, 4)) {
-        r.rzx.limbic.threat = clamp01(r.rzx.limbic.threat + 0.04);
+        ingestCognitiveSignal(
+          r,
+          {
+            kind: 'ResourceDeficit',
+            tick: state.tick,
+            intensity: 0.2,
+            valence: -0.18,
+            sourceId: hub.id,
+            location: { ...hub.pos },
+            summary: `Дефицит материалов в «${hub.name}»`,
+          },
+          state.ablation?.rzxLimbicEnabled !== false,
+        );
       }
       // If another hub with surplus exists, record an authentic trade intent flow
       const partnerHub = state.hubs.find(

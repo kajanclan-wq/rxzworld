@@ -17,6 +17,7 @@
  */
 
 import { hashString } from './rzx';
+import { requestNpcDirective, updateActiveExecutionTarget } from './brainCore';
 import type { Expedition, SettlementHub, SpeciesId, Subject, Vec2, WorldState } from './types';
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
@@ -1198,7 +1199,18 @@ export function stepNpcSurvivalMetabolism(
     if (s.warmth < 0.35 && !nearHome && !isCamping && (nearestHub.shelterLevel >= 0.25 || nearestHub.beaconLit)) {
       const hd = Math.hypot(s.pos.x - nearestHub.pos.x, s.pos.z - nearestHub.pos.z);
       if (hd <= 140) {
-        s.targetPos = { x: nearestHub.pos.x, z: nearestHub.pos.z };
+        requestNpcDirective(state, s, {
+          proposerModule: 'survival:warmthShelter',
+          actionKind: 'seek-shelter',
+          intentCategory: 'shelter',
+          targetId: nearestHub.id,
+          targetPos: { x: nearestHub.pos.x, z: nearestHub.pos.z },
+          priority: 0.86,
+          expectedOutcome: 0.8,
+          risk: 0.14,
+          reasonRu: 'переохлаждение — поиск укрытия у очага',
+          forceOnCrisisReflex: true,
+        });
       }
     }
   }
@@ -1394,7 +1406,7 @@ export function stepExpeditionLogistics(state: WorldState, exp: Expedition, memb
       for (const m of members) {
         const prof = ensureNpcSurvivalProfile(state, m);
         prof.restMode = 'none';
-        m.targetPos = { ...exp.targetPos };
+        updateActiveExecutionTarget(m, { ...exp.targetPos }, exp.id);
       }
       report.lastEventNote = 'лагерь свёрнут, группа продолжает путь';
     } else {
@@ -1405,7 +1417,7 @@ export function stepExpeditionLogistics(state: WorldState, exp: Expedition, memb
         if (role === 'sleep' && prof.restMode === 'none') {
           beginRest(state, m, 'camp_rest', 'сон на групповом привале');
         }
-        m.targetPos = { ...camp.pos };
+        updateActiveExecutionTarget(m, { ...camp.pos }, exp.id);
       }
       shareSuppliesAcrossGroup(state, living);
     }
@@ -1429,7 +1441,20 @@ export function stepExpeditionLogistics(state: WorldState, exp: Expedition, memb
         report.routeChanges += 1;
         report.lastEventNote = `поворот за водой к «${ws.source.nameRu}»`;
         ss.telemetry.routeChangesCount += 1;
-        for (const m of members) m.targetPos = { ...ws.source.pos };
+        for (const m of members) {
+          requestNpcDirective(state, m, {
+            proposerModule: 'survival:waterDetour',
+            actionKind: 'draw-water',
+            intentCategory: 'economic',
+            targetId: ws.source.id,
+            targetPos: { ...ws.source.pos },
+            priority: 0.88,
+            expectedOutcome: 0.8,
+            risk: 0.12,
+            reasonRu: `поворот за водой к «${ws.source.nameRu}»`,
+            forceOnCrisisReflex: true,
+          });
+        }
         if (ws.dist <= ws.source.radius + 14) {
           for (const m of living) report.waterRefills += refillCanteenAtSource(state, m, ws.source);
         }
@@ -1458,7 +1483,7 @@ export function stepExpeditionLogistics(state: WorldState, exp: Expedition, memb
     report.lastEventNote = hasFire ? 'привал у костра' : 'полевой привал';
     ss.telemetry.campsMadeCount += 1;
     for (const m of members) {
-      m.targetPos = { ...members[0].pos };
+      updateActiveExecutionTarget(m, { ...members[0].pos }, exp.id);
       if (roles[m.id] === 'sleep') beginRest(state, m, 'camp_rest', 'коллективный привал');
     }
   }
@@ -1561,7 +1586,19 @@ export function executeSurvivalCard(state: WorldState, actor: Subject, hub: Sett
     const near = discoverNearbyWaterSources(state, actor, 110);
     if (near[0]) {
       const got = refillCanteenAtSource(state, actor, near[0]);
-      actor.targetPos = { ...near[0].pos };
+      requestNpcDirective(state, actor, {
+        proposerModule: 'survival:findWaterCard',
+        actionKind: 'draw-water',
+        intentCategory: 'economic',
+        targetId: near[0].id,
+        targetPos: { ...near[0].pos },
+        cardId,
+        priority: 0.76,
+        expectedOutcome: 0.8,
+        risk: 0.1,
+        reasonRu: `подход к воде «${near[0].nameRu}»`,
+        forceOnCrisisReflex: true,
+      });
       return { ok: got > 0 || true, summary: `${actor.name} нашёл «${near[0].nameRu}» (+${got} во флягу)` };
     }
     return { ok: false, summary: `${actor.name} не обнаружил воду поблизости` };
@@ -1613,16 +1650,107 @@ export function executeSurvivalCard(state: WorldState, actor: Subject, hub: Sett
     if (activeExp) shareSuppliesAcrossGroup(state, state.subjects.filter((s) => s.alive && s.expeditionId === activeExp.id));
     return { ok: true, summary: `${actor.name} распределил припасы в группе` };
   }
+  if (cardId.includes('divide_food') || cardId.includes('give_supplies')) {
+    if (!nearestPeer) return { ok: false, summary: `${actor.name}: рядом нет союзника для передачи припасов` };
+    const res = transferFoodOrWaterBetweenNpcs(state, actor, nearestPeer, 'food', 1);
+    return { ok: res.amountMoved > 0, summary: `${actor.name} разделил припасы с ${nearestPeer.name}: ${res.outcome}` };
+  }
+  if (cardId.includes('refuse_food') || cardId.includes('refuse_water')) {
+    if (cardId.includes('food')) prof.rationingFood = true;
+    else prof.rationingWater = true;
+    if (nearestPeer) {
+      const rel = nearestPeer.relations[actor.id];
+      if (rel) {
+        rel.trust = clamp01(rel.trust - 0.05);
+        rel.resentment = clamp01((rel.resentment ?? 0) + 0.06);
+      }
+    }
+    return { ok: true, summary: `${actor.name} отказался делиться припасами и перешёл на экономию` };
+  }
+  if (cardId.includes('gather_group_supplies') || cardId.includes('organize_wagon')) {
+    if (activeExp) {
+      shareSuppliesAcrossGroup(state, state.subjects.filter((s) => s.alive && s.expeditionId === activeExp.id));
+      return { ok: true, summary: `${actor.name} организовал общие припасы экспедиции` };
+    }
+    if (hub.stores.grain >= 2) {
+      hub.stores.grain -= 1;
+      prof.rationingFood = false;
+      actor.energy = clamp01(actor.energy + 0.08);
+      return { ok: true, summary: `${actor.name} собрал походные припасы в «${hub.name}»` };
+    }
+    return { ok: false, summary: `${actor.name}: недостаточно припасов для сборов` };
+  }
+  if (cardId.includes('reserve_for_ally')) {
+    prof.rationingFood = true;
+    if (nearestPeer) {
+      const rel = nearestPeer.relations[actor.id];
+      if (rel) rel.trust = clamp01(rel.trust + 0.05);
+    }
+    return { ok: true, summary: `${actor.name} отложил часть пайка для союзника` };
+  }
+  if (cardId.includes('request_supplies')) {
+    ss.telemetry.helpRequestsCount += 1;
+    if (nearestPeer) {
+      const res = transferFoodOrWaterBetweenNpcs(state, nearestPeer, actor, 'food', 1);
+      return { ok: res.amountMoved > 0, summary: `${actor.name} запросил припасы у ${nearestPeer.name}: ${res.outcome}` };
+    }
+    return { ok: false, summary: `${actor.name}: рядом нет никого для запроса припасов` };
+  }
+  if (cardId.includes('short_rest')) {
+    beginRest(state, actor, 'sit', 'короткий отдых');
+    actor.fatigue = clamp01(actor.fatigue - 0.08);
+    return { ok: true, summary: `${actor.name} сделал короткий привал` };
+  }
+  if (cardId.includes('take_canteens') || cardId.includes('prepare_kit')) {
+    const near = discoverNearbyWaterSources(state, actor, 120);
+    if (near[0]) {
+      const got = refillCanteenAtSource(state, actor, near[0]);
+      return { ok: true, summary: `${actor.name} подготовил ёмкости/снаряжение (+${got} воды)` };
+    }
+    actor.hydration = clamp01(actor.hydration + 0.05);
+    return { ok: true, summary: `${actor.name} проверил и подготовил походное снаряжение` };
+  }
+  if (cardId.includes('reduce_load')) {
+    actor.fatigue = clamp01(actor.fatigue - 0.14);
+    actor.energy = clamp01(actor.energy + 0.04);
+    return { ok: true, summary: `${actor.name} сбросил лишнюю нагрузку для сохранения сил` };
+  }
+  if (cardId.includes('wake_sleeper')) {
+    const sleeper = peers.find((p) => (ss.profiles[p.id]?.restMode ?? 'none') !== 'none');
+    if (!sleeper) return { ok: false, summary: `${actor.name}: рядом нет спящих` };
+    ss.profiles[sleeper.id].restMode = 'none';
+    return { ok: true, summary: `${actor.name} разбудил ${sleeper.name}` };
+  }
+  if (cardId.includes('guard_camp')) {
+    actor.experience.patrol = (actor.experience.patrol ?? 0) + 0.04;
+    return { ok: true, summary: `${actor.name} заступил на дежурство у стоянки` };
+  }
+  if (cardId.includes('choose_camp_spot')) {
+    beginRest(state, actor, 'camp_rest', 'выбор места для лагеря');
+    return { ok: true, summary: `${actor.name} выбрал безопасное место для привала` };
+  }
   if (cardId.includes('change_route')) {
     const ws = findNearestKnownWaterSource(state, actor);
     if (ws) {
-      actor.targetPos = { ...ws.source.pos };
+      requestNpcDirective(state, actor, {
+        proposerModule: 'survival:changeRouteCard',
+        actionKind: 'draw-water',
+        intentCategory: 'explore',
+        targetId: ws.source.id,
+        targetPos: { ...ws.source.pos },
+        cardId,
+        priority: 0.78,
+        expectedOutcome: 0.76,
+        risk: 0.14,
+        reasonRu: `смена маршрута к «${ws.source.nameRu}»`,
+        forceOnCrisisReflex: true,
+      });
       ss.telemetry.routeChangesCount += 1;
       return { ok: true, summary: `${actor.name} изменил маршрут к «${ws.source.nameRu}»` };
     }
     return { ok: false, summary: `${actor.name} не знает альтернативных источников воды` };
   }
-  return { ok: true, summary: `${actor.name} оценил состояние выживания` };
+  return { ok: false, summary: `${actor.name}: невыполнимая карточка выживания (${cardId})` };
 }
 
 export function inspectSurvivalAndCombat(state: WorldState) {

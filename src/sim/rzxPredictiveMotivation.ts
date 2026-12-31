@@ -8,7 +8,19 @@
  * global omniscience, zero magic teleports.
  */
 
-import type { SharedIntent, SpeciesId, Subject, Vec2, WorldState } from './types';
+import type {
+  NpcSensoryProfile,
+  SettlementHub,
+  SharedIntent,
+  SpatialPercept,
+  SpatialPerceptKind,
+  SpeciesId,
+  Subject,
+  Vec2,
+  WorldState,
+} from './types';
+import { inferIntentCategory, ingestCognitiveSignal, requestNpcDirective } from './brainCore';
+import { distanceToRiver, terrainHeightAt, terrainSlope } from './terrain';
 
 // ============================================================================
 // 1. ABLATION & CONFIGURATION (6-way reproducible ablation harness)
@@ -169,11 +181,19 @@ export interface PerceivedEntityMemory {
   kind: 'direct_perception' | 'memory' | 'predicted';
   lastKnownPos: Vec2;
   predictedPos?: Vec2;
-  sourceId: string; // 'self:vision' | 'self:hearing' | 'rumor:<speakerId>'
+  sourceId: string; // 'self:vision' | 'self:hearing' | 'self:multimodal' | 'rumor:<speakerId>'
   observedTick: number;
   confidence: number; // decays over age
   ageTicks: number;
   revisionCount: number;
+  /** Optional 4-component spatial perception snapshot from last direct/relayed observation */
+  perceptualStrength?: number;
+  perceptualConfidence?: number;
+  motivationalRelevance?: number;
+  actionAccessibility?: number;
+  dominantChannel?: 'vision' | 'hearing' | 'multimodal';
+  visionOcclusion?: number;
+  distance?: number;
 }
 
 export type TaskStatus =
@@ -456,26 +476,65 @@ export function evaluatePredictiveMotivation(
   const recommendedReactions = reactionsByDir[direction];
   const selectedReaction = recommendedReactions[0];
 
-  // Modulate existing RZX limbic/PFC lightly without replacing RZX core!
+  // Modulate existing RZX limbic/PFC through typed signals without bypassing RZX core!
   let pfcModulated = false;
   let resultingRzxShiftRu: string | undefined;
+  const limbicEnabled = state.ablation?.rzxLimbicEnabled !== false;
   if (cfg.predictiveMotivationEnabled && rzx) {
     if (direction === 'withdraw_avoid' && (rzx.prefrontal.inhibition > 0.35 || wound > 0.3 || hunger > 0.65)) {
-      rzx.limbic.threat = clamp01(rzx.limbic.threat + 0.08 * confidence);
+      ingestCognitiveSignal(
+        npc,
+        {
+          kind: 'ThreatCue',
+          tick: state.tick,
+          intensity: clamp01(0.28 * confidence),
+          valence: -0.35,
+          summary: `предиктивная угроза (${opts.contextLabelRu})`,
+        },
+        limbicEnabled,
+      );
       rzx.prefrontal.inhibition = clamp01(rzx.prefrontal.inhibition + 0.06);
       pfcModulated = true;
       resultingRzxShiftRu = 'усилена осторожность PFC → отказ/уход';
     } else if (direction === 'support_stimulate') {
-      rzx.limbic.opportunity = clamp01(rzx.limbic.opportunity + 0.06 * Math.abs(desirability));
-      rzx.limbic.valence = clamp11(rzx.limbic.valence + 0.05);
+      ingestCognitiveSignal(
+        npc,
+        {
+          kind: 'OpportunityCue',
+          tick: state.tick,
+          intensity: clamp01(0.24 * Math.abs(desirability)),
+          valence: 0.25,
+          summary: `предиктивная возможность (${opts.contextLabelRu})`,
+        },
+        limbicEnabled,
+      );
       resultingRzxShiftRu = 'усилена готовность поддерживать/стимулировать';
     } else if (direction === 'initiate_provoke') {
-      rzx.limbic.arousal = clamp01(rzx.limbic.arousal + 0.07);
-      rzx.limbic.opportunity = clamp01(rzx.limbic.opportunity + 0.04);
+      ingestCognitiveSignal(
+        npc,
+        {
+          kind: 'OpportunityCue',
+          tick: state.tick,
+          intensity: 0.26,
+          valence: 0.1,
+          summary: `инициатива при неопределённости (${opts.contextLabelRu})`,
+        },
+        limbicEnabled,
+      );
       resultingRzxShiftRu = 'активация собственной инициативы при низкой уверенности';
     } else if (direction === 'warn_dissuade') {
       rzx.prefrontal.conflictLoad = clamp01(rzx.prefrontal.conflictLoad + 0.06);
-      rzx.limbic.threat = clamp01(rzx.limbic.threat + 0.04);
+      ingestCognitiveSignal(
+        npc,
+        {
+          kind: 'ThreatCue',
+          tick: state.tick,
+          intensity: 0.16,
+          valence: -0.2,
+          summary: `предостережение (${opts.contextLabelRu})`,
+        },
+        limbicEnabled,
+      );
       pfcModulated = true;
       resultingRzxShiftRu = 'сформировано намерение предупредить/отговорить других';
     }
@@ -518,7 +577,12 @@ export function emitSocialPredictiveSignal(
 ): SocialPredictiveSignal | null {
   const cfg = getPredictiveIntegrationConfig(state);
   if (!cfg.socialPredictiveTransmission) return null;
-  if (evalRec.direction === 'withdraw_avoid') return null; // silent retreat does not broadcast speech
+  // A retreating NPC still emits an observable visual flight posture ('gesture'),
+  // or a warning shout if panicked/urgent, rather than silently vanishing from peers' perception.
+  const effectiveChannel: SocialPredictiveSignal['channel'] =
+    evalRec.direction === 'withdraw_avoid'
+      ? (speaker.rzx.limbic.arousal > 0.65 ? 'speech' : 'gesture')
+      : channel;
 
   const pi = ensurePredictiveIntegrationState(state);
   const sig: SocialPredictiveSignal = {
@@ -527,7 +591,7 @@ export function emitSocialPredictiveSignal(
     expiresTick: state.tick + 12,
     speakerId: speaker.id,
     speakerPos: { ...speaker.pos },
-    channel,
+    channel: effectiveChannel,
     direction: evalRec.direction,
     topicAction: evalRec.subjectAction,
     expressedDesirability: evalRec.desirability,
@@ -542,39 +606,100 @@ export function emitSocialPredictiveSignal(
 }
 
 /**
- * Listeners interpret perceived signals through their OWN trust, needs,
- * aggression, inhibition & RZX state — two listeners can react oppositely!
+ * Listeners interpret perceived signals through continuous distance attenuation,
+ * obstacle occlusion (hearing bends around walls/hills more than vision),
+ * and their OWN trust, needs, aggression, inhibition & RZX state —
+ * two listeners at different distances or dispositions can react very differently!
  */
 export function perceiveSocialPredictiveSignals(
   state: WorldState,
   listener: Subject,
   hearingRadius: number,
   visionRadius: number,
-): Array<{ signalId: string; ownReaction: PredictiveDirection; trust: number; shiftRu: string }> {
+): Array<{
+  signalId: string;
+  ownReaction: PredictiveDirection;
+  trust: number;
+  shiftRu: string;
+  perceptualStrength?: number;
+  perceptualConfidence?: number;
+}> {
   const cfg = getPredictiveIntegrationConfig(state);
   if (!cfg.socialPredictiveTransmission) return [];
   const pi = ensurePredictiveIntegrationState(state);
-  const out: Array<{ signalId: string; ownReaction: PredictiveDirection; trust: number; shiftRu: string }> = [];
+  const profile = computeNpcSensoryProfile(state, listener, visionRadius, hearingRadius);
+  const out: Array<{
+    signalId: string;
+    ownReaction: PredictiveDirection;
+    trust: number;
+    shiftRu: string;
+    perceptualStrength?: number;
+    perceptualConfidence?: number;
+  }> = [];
 
   for (const sig of pi.signals) {
     if (sig.expiresTick < state.tick || sig.speakerId === listener.id) continue;
     if (sig.perceivedByIds.includes(listener.id)) continue;
-    const range = sig.channel === 'speech' ? hearingRadius : visionRadius;
-    if (dist2(listener.pos, sig.speakerPos) > range) continue;
+
+    const d = dist2(listener.pos, sig.speakerPos);
+    const softHorizon = Math.max(profile.hearingRadius, profile.visionRadius) * 3.2;
+    if (d > softHorizon) continue;
+
+    const occ = evaluateLineOcclusion(state, listener.pos, sig.speakerPos);
+    const gazeAlign = computeGazeAlignment(listener, sig.speakerPos);
+    const isUrgentVocal =
+      sig.channel === 'speech' &&
+      (sig.direction === 'warn_dissuade' || sig.direction === 'withdraw_avoid' || sig.direction === 'initiate_provoke');
+    const loudness = sig.channel === 'speech' ? (isUrgentVocal ? 1.25 : 0.95) : 0.22;
+
+    const visualStrength = clamp01(
+      smoothSpatialDecay(d, profile.visionRadius * (sig.channel === 'demonstration' ? 1.1 : 0.95), profile.visionExponent) *
+        gazeAlign *
+        profile.lightingFactor *
+        (1 - occ.visionOcclusion * 0.92),
+    );
+    const audioStrength =
+      sig.channel === 'speech'
+        ? clamp01(
+            smoothSpatialDecay(d, profile.hearingRadius * loudness, profile.hearingExponent) *
+              occ.audioTransmission *
+              (1 - profile.ambientNoise * 0.35),
+          )
+        : clamp01(
+            smoothSpatialDecay(d, profile.hearingRadius * 0.42, profile.hearingExponent) *
+              occ.audioTransmission *
+              0.35,
+          );
+
+    const perceptualStrength = clamp01(1 - (1 - visualStrength) * (1 - audioStrength));
+    // Soft continuous perceptual floor (no abrupt step jump at a fixed meter cutoff)
+    if (perceptualStrength < 0.08) continue;
+
+    const visualClarity = clamp01(visualStrength * (0.55 + profile.lightingFactor * 0.45) * (1 - occ.visionOcclusion * 0.75));
+    const audioClarity = clamp01(audioStrength * (0.65 + occ.audioTransmission * 0.35) * (1 - profile.ambientNoise * 0.4));
+    const perceptualConfidence = clamp01(
+      Math.max(visualClarity, audioClarity * 0.86) * (0.72 + 0.28 * profile.acuityFactor),
+    );
 
     sig.perceivedByIds.push(listener.id);
     const rel = listener.relations[sig.speakerId];
     const trust = clamp01(rel?.trust ?? 0.35);
     const wariness = clamp01(rel?.wariness ?? 0.2);
 
-    // Individual subjective interpretation (NEVER copies speaker's RZX!)
-    const trustWeight = trust * 0.7 - wariness * 0.45;
+    // Individual subjective interpretation modulated continuously by perceptualStrength & perceptualConfidence!
+    // Distant or muffled signals carry higher misinterpretation drift and weaker pull.
+    const distAmbiguity = clamp01(1 - perceptualConfidence);
+    const misreadSeed = spatialHash(`${listener.id}:${sig.id}:${Math.floor(state.tick / 6)}`);
+    const misreadNoise = ((misreadSeed % 1000) / 1000 - 0.5) * distAmbiguity * 0.55;
+    const trustWeight = (trust * 0.7 - wariness * 0.45) * (0.35 + 0.65 * perceptualStrength);
     const ownBias =
       (listener.aggression ?? 0.25) * 0.35 -
       (listener.rzx.prefrontal.inhibition ?? 0.5) * 0.3 -
       (1 - listener.energy) * 0.4;
-    const perceivedDesir = clamp11(sig.expressedDesirability * trustWeight + ownBias);
-    const perceivedConf = clamp01(sig.expressedConfidence * (0.45 + trust * 0.5) * 0.85);
+    const perceivedDesir = clamp11(sig.expressedDesirability * trustWeight + ownBias + misreadNoise);
+    const perceivedConf = clamp01(
+      sig.expressedConfidence * (0.38 + trust * 0.42) * (0.32 + 0.68 * perceptualConfidence),
+    );
     const ownReaction = classifyPredictiveDirection(perceivedDesir, perceivedConf);
 
     if (ownReaction !== sig.direction) {
@@ -582,36 +707,866 @@ export function perceiveSocialPredictiveSignals(
     }
     pi.telemetry.socialSignalsInterpreted += 1;
 
-    // Apply bounded shift strictly to listener's own RZX
+    // Apply bounded, spatially-attenuated shift strictly through listener's own typed signal pathway
+    const limbicEnabled = state.ablation?.rzxLimbicEnabled !== false;
+    const impactScale = clamp01(0.22 + 0.78 * perceptualStrength);
     if (ownReaction === 'support_stimulate') {
-      listener.rzx.limbic.opportunity = clamp01(listener.rzx.limbic.opportunity + 0.05 * trust);
-      listener.rzx.limbic.valence = clamp11(listener.rzx.limbic.valence + 0.04 * trust);
+      ingestCognitiveSignal(
+        listener,
+        {
+          kind: 'SocialReassurance',
+          tick: state.tick,
+          intensity: clamp01(0.28 * trust * impactScale),
+          confidence: perceptualConfidence,
+          valence: 0.26 * trust * impactScale,
+          sourceId: sig.speakerId,
+          location: { ...sig.speakerPos },
+          summary: sig.summaryRu,
+        },
+        limbicEnabled,
+      );
     } else if (ownReaction === 'withdraw_avoid') {
-      listener.rzx.limbic.threat = clamp01(listener.rzx.limbic.threat + 0.07);
-      listener.rzx.prefrontal.inhibition = clamp01(listener.rzx.prefrontal.inhibition + 0.05);
+      ingestCognitiveSignal(
+        listener,
+        {
+          kind: 'ThreatCue',
+          tick: state.tick,
+          intensity: clamp01(0.3 * impactScale),
+          confidence: perceptualConfidence,
+          valence: -0.32 * impactScale,
+          sourceId: sig.speakerId,
+          location: { ...sig.speakerPos },
+          summary: sig.summaryRu,
+        },
+        limbicEnabled,
+      );
+      listener.rzx.prefrontal.inhibition = clamp01(listener.rzx.prefrontal.inhibition + 0.05 * impactScale);
     } else if (ownReaction === 'warn_dissuade') {
-      listener.rzx.limbic.threat = clamp01(listener.rzx.limbic.threat + 0.04);
-      listener.rzx.prefrontal.conflictLoad = clamp01(listener.rzx.prefrontal.conflictLoad + 0.05);
+      ingestCognitiveSignal(
+        listener,
+        {
+          kind: 'SocialWarningReceived',
+          tick: state.tick,
+          intensity: clamp01(0.22 * impactScale),
+          confidence: perceptualConfidence,
+          valence: -0.2 * impactScale,
+          sourceId: sig.speakerId,
+          location: { ...sig.speakerPos },
+          summary: sig.summaryRu,
+        },
+        limbicEnabled,
+      );
+      listener.rzx.prefrontal.conflictLoad = clamp01(listener.rzx.prefrontal.conflictLoad + 0.05 * impactScale);
     } else {
-      listener.rzx.limbic.arousal = clamp01(listener.rzx.limbic.arousal + 0.05);
+      ingestCognitiveSignal(
+        listener,
+        {
+          kind: 'OpportunityCue',
+          tick: state.tick,
+          intensity: clamp01(0.24 * impactScale),
+          confidence: perceptualConfidence,
+          valence: 0.1 * impactScale,
+          sourceId: sig.speakerId,
+          location: { ...sig.speakerPos },
+          summary: sig.summaryRu,
+        },
+        limbicEnabled,
+      );
     }
 
-    // Store heard position as rumor (NOT direct omniscient observation!)
-    recordPerceivedEntity(state, listener.id, sig.speakerId, sig.speakerPos, 'memory', `rumor:${sig.speakerId}`, 0.55 + trust * 0.3);
+    // Store heard/seen position as memory with spatial metadata (NOT direct omniscient observation!)
+    const sourceTag = visualStrength >= audioStrength ? `self:vision` : `rumor:${sig.speakerId}`;
+    recordPerceivedEntity(
+      state,
+      listener.id,
+      sig.speakerId,
+      sig.speakerPos,
+      visualStrength > 0.35 ? 'direct_perception' : 'memory',
+      sourceTag,
+      clamp01(0.25 + perceptualConfidence * 0.5 + trust * 0.25),
+      undefined,
+      {
+        perceptualStrength,
+        perceptualConfidence,
+        motivationalRelevance: clamp01(Math.abs(perceivedDesir) * impactScale),
+        actionAccessibility: smoothSpatialDecay(d, 26, 1.5),
+        dominantChannel: visualStrength > audioStrength * 1.25 ? 'vision' : audioStrength > visualStrength * 1.25 ? 'hearing' : 'multimodal',
+        visionOcclusion: occ.visionOcclusion,
+        distance: d,
+      },
+    );
 
     out.push({
       signalId: sig.id,
       ownReaction,
       trust,
-      shiftRu: `доверие=${trust.toFixed(2)} → ${ownReaction}`,
+      shiftRu: `d=${d.toFixed(0)}м, сила=${perceptualStrength.toFixed(2)}, ясн=${perceptualConfidence.toFixed(2)}, дов=${trust.toFixed(2)} → ${ownReaction}`,
+      perceptualStrength,
+      perceptualConfidence,
     });
   }
   return out;
 }
 
 // ============================================================================
-// 5. PERCEPTION SEPARATION (DIRECT / MEMORY / PREDICTED — ZERO OMNISCIENCE!)
+// 5. PERCEPTION SEPARATION & 4-COMPONENT CONTINUOUS SPATIAL PERCEPTION
 // ============================================================================
+
+function spatialHash(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h >>> 0);
+}
+
+/**
+ * Smooth, strictly continuous spatial decay without step discontinuities:
+ *   f(d) = 1 / (1 + (d / r)^p)
+ * Equals 1.0 at d=0, 0.5 at d=r, and approaches 0 smoothly as d -> infinity.
+ */
+export function smoothSpatialDecay(distance: number, characteristicRadius: number, exponent = 2.0): number {
+  if (distance <= 0) return 1;
+  const r = Math.max(0.5, characteristicRadius);
+  const ratio = distance / r;
+  return 1 / (1 + Math.pow(ratio, exponent));
+}
+
+/**
+ * Facing / gaze alignment (0.24 behind .. 0.62 peripheral .. 1.0 frontal cone).
+ * Uses strictly the NPC's own physical heading — no omniscient 360° laser sight!
+ */
+export function computeGazeAlignment(observer: Subject, targetPos: Vec2): number {
+  const dx = targetPos.x - observer.pos.x;
+  const dz = targetPos.z - observer.pos.z;
+  const d = Math.hypot(dx, dz);
+  if (d < 1.5) return 1.0;
+  // heading in world.ts is atan2(vel.x, vel.z) => forward vector is (sin(h), cos(h))
+  const fx = Math.sin(observer.heading ?? 0);
+  const fz = Math.cos(observer.heading ?? 0);
+  const cosAngle = clamp11((dx * fx + dz * fz) / d);
+  // Smooth continuous curve: frontal (+1) -> 1.0, side (0) -> 0.72, rear (-1) -> 0.28
+  return clamp01(0.64 + 0.36 * cosAngle);
+}
+
+/**
+ * Per-NPC individualized sensory profile: species, silhouette/role, experience,
+ * fatigue, injury, age stage, lighting/weather, and deterministic individual variance.
+ * Guarantees that no two NPCs share identical perception cutoffs or curves.
+ */
+export function computeNpcSensoryProfile(
+  state: WorldState,
+  subject: Subject,
+  baseVisionOverride?: number,
+  baseHearingOverride?: number,
+): NpcSensoryProfile {
+  const h = spatialHash(subject.id);
+  const indivVis = 0.9 + ((h % 200) / 1000); // 0.90..1.10
+  const indivHear = 0.92 + (((h >> 8) % 160) / 1000); // 0.92..1.08
+  const indivExpShift = (((h >> 16) % 100) / 100 - 0.5) * 0.26; // -0.13..+0.13
+
+  const sp = subject.species ?? subject.biology?.species ?? 'human';
+  const spVis = sp === 'elf' ? 1.24 : sp === 'orc' ? 0.94 : sp === 'undead' ? 0.88 : 1.0;
+  const spHear = sp === 'elf' ? 1.16 : sp === 'orc' ? 1.05 : sp === 'undead' ? 0.82 : 1.0;
+
+  const roleVis =
+    subject.silhouette === 'scout'
+      ? 1.18
+      : subject.silhouette === 'guard'
+        ? 1.14
+        : subject.silhouette === 'advisor'
+          ? 1.06
+          : subject.silhouette === 'courier'
+            ? 1.04
+            : 0.96;
+  const roleHear = subject.silhouette === 'scout' || subject.silhouette === 'guard' ? 1.08 : subject.silhouette === 'advisor' ? 1.04 : 1.0;
+
+  const obsExp = clamp01(subject.experience?.observe ?? 0);
+  const patExp = clamp01(subject.experience?.patrol ?? 0);
+  const expBonus = 1 + obsExp * 0.2 + patExp * 0.1;
+
+  const bioAge = subject.biology?.ageYears;
+  const bioSpan = Math.max(1, subject.biology?.lifespanYears ?? 70);
+  const ageRatio = bioAge !== undefined ? bioAge / bioSpan : 0.45;
+  const ageFactor = ageRatio > 0.72 ? 0.9 : ageRatio < 0.28 ? 1.04 : 1.0;
+
+  const fatigue = clamp01(subject.fatigue ?? 0);
+  const integrity = clamp01(subject.integrity ?? 1);
+  const bodyVisFactor = clamp01((1 - fatigue * 0.26) * (0.68 + integrity * 0.32));
+  const bodyHearFactor = clamp01((1 - fatigue * 0.16) * (0.78 + integrity * 0.22));
+
+  // Environmental lighting & weather affect vision strongly, hearing only via ambient noise
+  const hour = state.hourOfDay ?? 12;
+  const nightDepth = hour < 5.5 || hour > 20.5 ? 1 : hour < 7.5 || hour > 18 ? 0.45 : 0;
+  const nightVisMult =
+    sp === 'orc'
+      ? 1 - nightDepth * 0.26
+      : sp === 'undead'
+        ? 1 - nightDepth * 0.18
+        : sp === 'elf'
+          ? 1 - nightDepth * 0.32
+          : 1 - nightDepth * 0.48;
+  const weatherVisMult =
+    state.weather === 'heavy-fog'
+      ? 0.48
+      : state.weather === 'snow' || state.weather === 'rain'
+        ? 0.72
+        : state.weather === 'overcast'
+          ? 0.86
+          : 1.0;
+  const mistMult = Math.max(0.45, 1.18 - (state.ablation?.mistDensity ?? 0.5) * 0.36);
+  const lightingFactor = clamp01(nightVisMult * weatherVisMult * mistMult);
+
+  const weatherNoise =
+    state.weather === 'rain'
+      ? 0.26
+      : state.weather === 'snow'
+        ? 0.15
+        : state.weather === 'heavy-fog'
+          ? 0.08
+          : 0.04;
+  const skirmishNoise = (state.skirmishes ?? []).some((sk) => dist2(sk.location, subject.pos) < 42) ? 0.22 : 0;
+  const ambientNoise = clamp01(weatherNoise + skirmishNoise);
+
+  const baseVis = baseVisionOverride !== undefined ? baseVisionOverride * 0.68 : 34;
+  const baseHear = baseHearingOverride !== undefined ? baseHearingOverride * 0.82 : 30;
+  const localityOpen = state.ablation?.infoLocalityEnabled === false;
+
+  const acuityFactor = clamp01(bodyVisFactor * ageFactor * Math.min(1.15, spVis * 0.92));
+  const visionRadius = Math.max(
+    8,
+    (localityOpen ? 95 : baseVis) * spVis * roleVis * expBonus * ageFactor * bodyVisFactor * indivVis * (0.45 + 0.55 * lightingFactor),
+  );
+  const hearingRadius = Math.max(
+    10,
+    (localityOpen ? 95 : baseHear) * spHear * roleHear * ageFactor * bodyHearFactor * indivHear * (1 - ambientNoise * 0.28),
+  );
+
+  return {
+    visionRadius: Number(visionRadius.toFixed(2)),
+    hearingRadius: Number(hearingRadius.toFixed(2)),
+    visionExponent: Number(Math.max(1.75, Math.min(2.4, 2.05 + indivExpShift)).toFixed(2)),
+    hearingExponent: Number(Math.max(1.35, Math.min(1.85, 1.58 + indivExpShift * 0.7)).toFixed(2)),
+    lightingFactor: Number(lightingFactor.toFixed(3)),
+    ambientNoise: Number(ambientNoise.toFixed(3)),
+    acuityFactor: Number(acuityFactor.toFixed(3)),
+  };
+}
+
+function pointToSegDist2D(p: Vec2, a: Vec2, b: Vec2): { dist: number; t: number } {
+  const vx = b.x - a.x;
+  const vz = b.z - a.z;
+  const len2 = vx * vx + vz * vz;
+  if (len2 < 1e-6) return { dist: dist2(p, a), t: 0 };
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.z - a.z) * vz) / len2));
+  return { dist: Math.hypot(p.x - (a.x + t * vx), p.z - (a.z + t * vz)), t };
+}
+
+export interface LineOcclusionResult {
+  /** 0 = completely clear line of sight, 1 = fully occluded visually */
+  visionOcclusion: number;
+  /** 1 = unobstructed sound, 0.35..0.75 = muffled/diffracted around obstacles */
+  audioTransmission: number;
+  occludedBy: 'none' | 'terrain' | 'building' | 'hub';
+}
+
+/**
+ * Evaluates physical line-of-sight vs acoustic transmission across terrain ridges,
+ * settlement hub walls/structures, and constructed buildings.
+ * Crucially: walls/hills block VISION strongly while SOUND partially bends/penetrates!
+ */
+export function evaluateLineOcclusion(state: WorldState, fromPos: Vec2, toPos: Vec2): LineOcclusionResult {
+  const d = dist2(fromPos, toPos);
+  if (d < 3.0) {
+    return { visionOcclusion: 0, audioTransmission: 1, occludedBy: 'none' };
+  }
+
+  let visionOcclusion = 0;
+  let audioTransmission = 1;
+  let occludedBy: LineOcclusionResult['occludedBy'] = 'none';
+
+  // 1. Terrain ridge line-of-sight sampling (3 intermediate samples)
+  const hFrom = terrainHeightAt(fromPos.x, fromPos.z) + 1.65;
+  const hTo = terrainHeightAt(toPos.x, toPos.z) + 1.65;
+  if (d >= 10) {
+    for (const frac of [0.25, 0.5, 0.75]) {
+      const sx = fromPos.x + (toPos.x - fromPos.x) * frac;
+      const sz = fromPos.z + (toPos.z - fromPos.z) * frac;
+      const chordH = hFrom + (hTo - hFrom) * frac;
+      const groundH = terrainHeightAt(sx, sz);
+      const excess = groundH - chordH;
+      if (excess > 0.45) {
+        const ridgeBlock = clamp01((excess - 0.45) / 2.2);
+        if (ridgeBlock > visionOcclusion) {
+          visionOcclusion = ridgeBlock;
+          audioTransmission = Math.min(audioTransmission, 1 - ridgeBlock * 0.32);
+          occludedBy = 'terrain';
+        }
+      }
+    }
+  }
+
+  // 2. Hub structures / central walls between observer and target
+  for (const hub of state.hubs) {
+    if (dist2(hub.pos, fromPos) < 4.5 || dist2(hub.pos, toPos) < 4.5) continue;
+    const seg = pointToSegDist2D(hub.pos, fromPos, toPos);
+    if (seg.t > 0.08 && seg.t < 0.92 && seg.dist < 4.0) {
+      const block = clamp01(0.72 + (1 - seg.dist / 4.0) * 0.24);
+      if (block > visionOcclusion) {
+        visionOcclusion = block;
+        audioTransmission = Math.min(audioTransmission, 0.62);
+        occludedBy = 'hub';
+      }
+    }
+  }
+
+  // 3. Autonomous / settlement buildings between observer and target
+  const aut = state.worldAutonomy as { buildings?: Array<{ pos?: Vec2; integrity?: number; radius?: number }> } | undefined;
+  if (aut?.buildings) {
+    for (const b of aut.buildings) {
+      if (!b.pos || (b.integrity ?? 1) <= 0.15) continue;
+      const bRad = Math.max(2.0, b.radius ?? 2.4);
+      if (dist2(b.pos, fromPos) < bRad * 0.7 || dist2(b.pos, toPos) < bRad * 0.7) continue;
+      const seg = pointToSegDist2D(b.pos, fromPos, toPos);
+      if (seg.t > 0.05 && seg.t < 0.95 && seg.dist < bRad) {
+        const block = clamp01(0.8 + (1 - seg.dist / bRad) * 0.18);
+        if (block > visionOcclusion) {
+          visionOcclusion = block;
+          audioTransmission = Math.min(audioTransmission, 0.56);
+          occludedBy = 'building';
+        }
+      }
+    }
+  }
+
+  const se = state.settlementEconomy as { buildings?: Array<{ pos?: Vec2; integrity?: number }> } | undefined;
+  if (se?.buildings && visionOcclusion < 0.9) {
+    for (const b of se.buildings) {
+      if (!b.pos || (b.integrity ?? 1) <= 0.15) continue;
+      if (dist2(b.pos, fromPos) < 1.8 || dist2(b.pos, toPos) < 1.8) continue;
+      const seg = pointToSegDist2D(b.pos, fromPos, toPos);
+      if (seg.t > 0.05 && seg.t < 0.95 && seg.dist < 2.2) {
+        const block = clamp01(0.78 + (1 - seg.dist / 2.2) * 0.18);
+        if (block > visionOcclusion) {
+          visionOcclusion = block;
+          audioTransmission = Math.min(audioTransmission, 0.58);
+          occludedBy = 'building';
+        }
+      }
+    }
+  }
+
+  return {
+    visionOcclusion: Number(visionOcclusion.toFixed(3)),
+    audioTransmission: Number(clamp01(audioTransmission).toFixed(3)),
+    occludedBy,
+  };
+}
+
+export interface SpatialPerceptInput {
+  id: string;
+  kind: SpatialPerceptKind;
+  label: string;
+  pos: Vec2;
+  /** Intrinsic visual size / brightness multiplier (e.g. beacon=1.6, hub=1.4, person=1.0) */
+  visualSalience: number;
+  /** Acoustic emission loudness (0 = silent, 0.4 = footsteps, 0.95 = speech, 1.35 = combat/alarm) */
+  acousticLoudness: number;
+  /** Intrinsic non-spatial motivational salience for THIS NPC (0..1) */
+  intrinsicSalience: number;
+  /** Valence polarity (-1 = threat, +1 = opportunity/ally, 0 = neutral) */
+  valencePolarity: number;
+  /** Action-specific effective reach radius (m) for computing actionAccessibility */
+  actionReachRadius: number;
+  approaching?: boolean;
+  retreating?: boolean;
+  armed?: boolean;
+  speaking?: boolean;
+  suggestedAction?: SharedIntent['actionKind'];
+}
+
+/**
+ * Computes ALL 4 distinct interacting components of spatial perception for one target:
+ *  A. perceptualStrength   — continuous visual + acoustic presence
+ *  B. perceptualConfidence — identification/interpretation accuracy (lower when distant/foggy/occluded)
+ *  C. motivationalRelevance — personal salience modulated by slower motivational distance curve
+ *  D. actionAccessibility  — physical reachability given distance, slope, obstacle detour & motor readiness
+ */
+export function evaluateSpatialPercept(
+  state: WorldState,
+  observer: Subject,
+  input: SpatialPerceptInput,
+  profileArg?: NpcSensoryProfile,
+): SpatialPercept {
+  const profile = profileArg ?? computeNpcSensoryProfile(state, observer);
+  const d = dist2(observer.pos, input.pos);
+  const occ = evaluateLineOcclusion(state, observer.pos, input.pos);
+  const gaze = computeGazeAlignment(observer, input.pos);
+
+  // Vision channel: smooth rational decay * gaze * lighting * (1 - occlusion)
+  const visScale = Math.max(0.5, input.visualSalience);
+  const visualRaw = smoothSpatialDecay(d, profile.visionRadius * visScale, profile.visionExponent);
+  const visualStrength = clamp01(visualRaw * gaze * (0.25 + 0.75 * profile.lightingFactor) * (1 - occ.visionOcclusion * 0.94));
+
+  // Hearing channel: omnidirectional, slower decay, partially passes walls/hills
+  const audioStrength =
+    input.acousticLoudness > 0.02
+      ? clamp01(
+          smoothSpatialDecay(d, profile.hearingRadius * input.acousticLoudness, profile.hearingExponent) *
+            Math.min(1, input.acousticLoudness * 0.88) *
+            occ.audioTransmission *
+            (1 - profile.ambientNoise * 0.36),
+        )
+      : 0;
+
+  // Component A: Perceptual Strength (probabilistic multimodal presence)
+  const perceptualStrength = clamp01(1 - (1 - visualStrength) * (1 - audioStrength));
+
+  // Component B: Perceptual Confidence (accuracy of reading identity/intent)
+  // High up close in clear frontal view; drops sharply at distance, low light, peripheral angle, or when only heard behind an obstacle!
+  const visualConfidence = clamp01(
+    visualStrength * (0.45 + 0.55 * profile.lightingFactor) * (0.55 + 0.45 * gaze) * (1 - occ.visionOcclusion * 0.82),
+  );
+  const audioConfidence = clamp01(
+    audioStrength * (0.42 + 0.38 * occ.audioTransmission) * (1 - profile.ambientNoise * 0.45) * 0.76,
+  );
+  const multimodalBonus = visualStrength > 0.25 && audioStrength > 0.25 ? 0.12 * Math.min(visualStrength, audioStrength) : 0;
+  const perceptualConfidence = clamp01(
+    (Math.max(visualConfidence, audioConfidence) + multimodalBonus) * (0.72 + 0.28 * profile.acuityFactor),
+  );
+
+  // Component C: Motivational Relevance (intrinsic salience + slower spatial proximity curve)
+  // A burning beacon or war band far away can still matter; a close mundane object with low intrinsicSalience stays low!
+  const motRadius = Math.max(input.actionReachRadius * 1.45, profile.visionRadius * 1.15);
+  const motSpatialCurve = 0.2 + 0.8 * smoothSpatialDecay(d, motRadius, 1.32);
+  const approachUrgencyBoost = input.approaching && input.valencePolarity < -0.15 ? 0.14 * perceptualStrength : 0;
+  const motivationalRelevance = clamp01(
+    input.intrinsicSalience * motSpatialCurve * (0.28 + 0.72 * Math.sqrt(Math.max(0.001, perceptualStrength))) +
+      approachUrgencyBoost,
+  );
+
+  // Component D: Action Accessibility (physical feasibility of reaching/acting on this target)
+  const packWeight =
+    (observer.pack?.grain ?? 0) * 1.0 +
+    (observer.pack?.timber ?? 0) * 1.5 +
+    (observer.pack?.stone ?? 0) * 1.8 +
+    (observer.pack?.water ?? 0) * 1.1 +
+    (observer.pack?.tools ?? 0) * 1.2;
+  const packLoad = clamp01(packWeight / (observer.pilotingTransportId ? 95 : 26));
+  const motorReadiness = clamp01(1 - (observer.fatigue ?? 0) * 0.46 - (1 - (observer.integrity ?? 1)) * 0.34 - packLoad * 0.2);
+  const midX = (observer.pos.x + input.pos.x) * 0.5;
+  const midZ = (observer.pos.z + input.pos.z) * 0.5;
+  const slopeCost = Math.min(0.6, terrainSlope(midX, midZ) * 0.85);
+  const riverCrossPenalty =
+    distanceToRiver(midX, midZ) < 6 && distanceToRiver(observer.pos.x, observer.pos.z) > 6 ? 0.22 : 0;
+  const detourPenalty = occ.visionOcclusion * 0.35;
+  const effectiveTravelDist = d * (1 + slopeCost + riverCrossPenalty + detourPenalty);
+  const actionAccessibility = clamp01(
+    smoothSpatialDecay(effectiveTravelDist, Math.max(6, input.actionReachRadius), 1.65) * (0.38 + 0.62 * motorReadiness),
+  );
+
+  const dominantChannel: SpatialPercept['dominantChannel'] =
+    visualStrength > audioStrength * 1.3
+      ? 'vision'
+      : audioStrength > visualStrength * 1.3
+        ? 'hearing'
+        : 'multimodal';
+
+  // Composite spatial competition pull (interacts all 4 components without collapsing them!)
+  const effectivePull = clamp01(
+    motivationalRelevance *
+      (0.32 + 0.68 * perceptualStrength) *
+      (0.26 + 0.54 * actionAccessibility + 0.2 * perceptualConfidence),
+  );
+
+  return {
+    id: input.id,
+    kind: input.kind,
+    label: input.label,
+    pos: { ...input.pos },
+    distance: Number(d.toFixed(2)),
+    visualStrength: Number(visualStrength.toFixed(3)),
+    audioStrength: Number(audioStrength.toFixed(3)),
+    dominantChannel,
+    visionOcclusion: occ.visionOcclusion,
+    audioTransmission: occ.audioTransmission,
+    perceptualStrength: Number(perceptualStrength.toFixed(3)),
+    perceptualConfidence: Number(perceptualConfidence.toFixed(3)),
+    motivationalRelevance: Number(motivationalRelevance.toFixed(3)),
+    actionAccessibility: Number(actionAccessibility.toFixed(3)),
+    intrinsicSalience: Number(clamp01(input.intrinsicSalience).toFixed(3)),
+    valencePolarity: Number(clamp11(input.valencePolarity).toFixed(3)),
+    effectivePull: Number(effectivePull.toFixed(3)),
+    approaching: input.approaching,
+    retreating: input.retreating,
+    armed: input.armed,
+    speaking: input.speaking,
+    suggestedAction: input.suggestedAction,
+  };
+}
+
+export interface SpatialPerceptionField {
+  profile: NpcSensoryProfile;
+  /** Top competing percepts sorted by effectivePull (multi-object competition!) */
+  percepts: SpatialPercept[];
+  dominantPercept?: SpatialPercept;
+  dominantThreat?: SpatialPercept;
+  dominantOpportunity?: SpatialPercept;
+  dominantSocial?: SpatialPercept;
+  retreatingAlly?: SpatialPercept;
+  /** Continuous spatially-weighted social presence (replaces binary nearbySubjectCount > 0) */
+  socialDensity: number;
+  /** Continuous proximity resonance for Mirror/empathy (replaces binary dist < 16) */
+  proximityResonance: number;
+  /** Continuous perceptual ambiguity: strong-but-low-confidence percepts (fog, distance, behind wall) */
+  perceptualAmbiguity: number;
+  /** Continuous attractive fair weight (replaces binary fairOpenNearby <= 55) */
+  fairAttraction: number;
+  /** Continuous lit beacon warmth/landmark weight */
+  beaconPresence: number;
+}
+
+/**
+ * Builds the NPC's continuous, multi-object, spatially-weighted perception field
+ * for the current tick and updates PerceivedEntityMemory for directly perceived entities.
+ * Eliminates single-target tunnel vision and binary inside/outside radius cliffs.
+ */
+export function buildSpatialPerceptionField(
+  state: WorldState,
+  subject: Subject,
+  nearestHub?: SettlementHub,
+  visRangeHint?: number,
+  hearRangeHint?: number,
+): SpatialPerceptionField {
+  const profile = computeNpcSensoryProfile(state, subject, visRangeHint, hearRangeHint);
+  const softHorizon = Math.max(profile.visionRadius, profile.hearingRadius) * 3.6;
+  const myFac = state.factions.find((f) => f.id === subject.factionId);
+  const hunger = clamp01(1 - subject.energy);
+  const cold = clamp01(1 - subject.warmth);
+  const agg = clamp01(subject.aggression ?? 0.25);
+  const piCfg = getPredictiveIntegrationConfig(state);
+  const piState = ensurePredictiveIntegrationState(state);
+
+  const candidates: SpatialPercept[] = [];
+  let socialDensity = 0;
+  let proximityResonance = 0;
+
+  // 1. Other living NPCs (threats, retreating allies, speaking/social peers — strictly observable cues!)
+  for (const other of state.subjects) {
+    if (!other.alive || other.id === subject.id) continue;
+    const d = dist2(subject.pos, other.pos);
+    if (d > softHorizon) {
+      if (piCfg.perceptionStrictLocality && d < softHorizon * 1.4) {
+        piState.telemetry.omniLeaksBlocked += 1;
+      }
+      continue;
+    }
+
+    const sameFaction = other.factionId === subject.factionId;
+    const atWar = Boolean(other.factionId && !sameFaction && myFac?.diplomacy?.[other.factionId] === 'war');
+    const rel = subject.relations[other.id];
+    const trust = clamp01(rel?.trust ?? (sameFaction ? 0.48 : 0.26));
+    const wariness = clamp01(rel?.wariness ?? (atWar ? 0.72 : sameFaction ? 0.1 : 0.3));
+    const resentment = clamp01(rel?.resentment ?? 0);
+
+    // Strictly observable kinematics & posture (ZERO telepathy!)
+    const dxToMe = subject.pos.x - other.pos.x;
+    const dzToMe = subject.pos.z - other.pos.z;
+    const speedOther = Math.hypot(other.vel.x, other.vel.z);
+    const closingDot = d > 0.1 ? (other.vel.x * dxToMe + other.vel.z * dzToMe) / d : 0;
+    const approaching = closingDot > 0.22;
+    const movingAwayFast = closingDot < -0.35 && speedOther > 0.6;
+    const armed = Boolean(
+      other.silhouette === 'guard' ||
+        (other.pack?.tools ?? 0) > 0 ||
+        other.rzx.sharedIntent.actionKind === 'patrol',
+    );
+    const speaking = other.talkPulse > 0.2;
+    const isVisiblyRetreating =
+      sameFaction &&
+      (other.rzx.sharedIntent.actionKind === 'withdraw' ||
+        other.rzx.sharedIntent.gesture === 'shrug' ||
+        (movingAwayFast && (other.integrity ?? 1) < 0.72));
+
+    // Acoustic emission depends on observable physical activity
+    const loudness = speaking
+      ? 1.05
+      : isVisiblyRetreating
+        ? 0.88
+        : approaching && armed
+          ? 0.78
+          : speedOther > 0.5
+            ? 0.48
+            : 0.2;
+    const visualSalience = armed || speaking || isVisiblyRetreating ? 1.15 : 0.98;
+
+    // Classify observable percept role
+    const threatIndex = clamp01(
+      (atWar ? 0.68 : 0) +
+        (!sameFaction ? 0.16 : 0) +
+        wariness * 0.48 +
+        resentment * 0.25 +
+        (approaching ? 0.18 : 0) +
+        (armed && !sameFaction ? 0.2 : 0) +
+        ((other.aggression ?? 0) > 0.55 && !sameFaction ? 0.18 : 0) -
+        trust * 0.35,
+    );
+
+    let kind: SpatialPerceptKind = 'social_npc';
+    let intrinsicSalience = clamp01(0.28 + trust * 0.36 + (speaking ? 0.22 : 0) + (rel?.familiarity ?? 0) * 0.16);
+    let valencePolarity = clamp11(trust - wariness - resentment * 0.5);
+    let actionReachRadius = 18;
+    let suggestedAction: SharedIntent['actionKind'] = 'converse';
+
+    if (isVisiblyRetreating) {
+      kind = 'retreating_ally';
+      intrinsicSalience = clamp01(0.55 + trust * 0.3 + (1 - (other.integrity ?? 1)) * 0.25);
+      valencePolarity = -0.52;
+      actionReachRadius = 26;
+      suggestedAction = agg > 0.55 && subject.integrity > 0.65 ? 'observe' : 'withdraw';
+    } else if (!sameFaction && threatIndex >= 0.42) {
+      kind = 'threat_npc';
+      intrinsicSalience = clamp01(0.36 + threatIndex * 0.58 + (atWar ? 0.14 : 0));
+      valencePolarity = -clamp01(0.35 + threatIndex * 0.65);
+      actionReachRadius = 24;
+      suggestedAction = agg >= 0.52 && subject.integrity > 0.5 ? 'patrol' : 'withdraw';
+    } else if (wariness >= 0.55 && trust < 0.35) {
+      kind = 'threat_npc';
+      intrinsicSalience = clamp01(0.34 + wariness * 0.5);
+      valencePolarity = -clamp01(0.3 + wariness * 0.55);
+      actionReachRadius = 22;
+      suggestedAction = 'observe';
+    }
+
+    const percept = evaluateSpatialPercept(
+      state,
+      subject,
+      {
+        id: other.id,
+        kind,
+        label: other.name,
+        pos: other.pos,
+        visualSalience,
+        acousticLoudness: loudness,
+        intrinsicSalience,
+        valencePolarity,
+        actionReachRadius,
+        approaching,
+        retreating: isVisiblyRetreating,
+        armed,
+        speaking,
+        suggestedAction,
+      },
+      profile,
+    );
+
+    if (percept.perceptualStrength >= 0.06) {
+      candidates.push(percept);
+      socialDensity += percept.perceptualStrength * (sameFaction ? 0.42 : 0.32);
+      proximityResonance = Math.max(
+        proximityResonance,
+        percept.perceptualStrength * (0.45 + 0.55 * percept.actionAccessibility),
+      );
+    }
+  }
+
+  // 2. Active Skirmishes (loud combat events audible even behind obstacles!)
+  for (const sk of state.skirmishes ?? []) {
+    if (sk.endsTick < state.tick && state.tick - sk.startedTick > 18) continue;
+    const d = dist2(subject.pos, sk.location);
+    if (d > softHorizon * 1.25) continue;
+    const p = evaluateSpatialPercept(
+      state,
+      subject,
+      {
+        id: sk.id,
+        kind: 'skirmish',
+        label: 'стычка',
+        pos: sk.location,
+        visualSalience: 1.35,
+        acousticLoudness: 1.45,
+        intrinsicSalience: clamp01(0.72 + (1 - subject.integrity) * 0.2),
+        valencePolarity: -0.85,
+        actionReachRadius: 28,
+        suggestedAction: agg > 0.56 && subject.integrity > 0.6 ? 'patrol' : 'withdraw',
+      },
+      profile,
+    );
+    if (p.perceptualStrength >= 0.07) candidates.push(p);
+  }
+
+  // 3. Active Fairs (attractive social/economic opportunity)
+  let fairAttraction = 0;
+  for (const fair of state.activeFairs ?? []) {
+    if (fair.endsTick <= state.tick) continue;
+    const fairPos = fair.pos ?? nearestHub?.pos;
+    if (!fairPos) continue;
+    const d = dist2(subject.pos, fairPos);
+    if (d > softHorizon * 1.2) continue;
+    const p = evaluateSpatialPercept(
+      state,
+      subject,
+      {
+        id: fair.id,
+        kind: 'fair',
+        label: fair.label ?? 'ярмарка',
+        pos: fairPos,
+        visualSalience: 1.45,
+        acousticLoudness: 1.05,
+        intrinsicSalience: clamp01(0.54 + (1 - subject.fatigue) * 0.2 + (subject.silhouette === 'courier' || subject.silhouette === 'traveler' ? 0.16 : 0)),
+        valencePolarity: 0.72,
+        actionReachRadius: 40,
+        suggestedAction: 'trade-fair',
+      },
+      profile,
+    );
+    if (p.perceptualStrength >= 0.06) {
+      candidates.push(p);
+      fairAttraction = Math.max(fairAttraction, p.effectivePull);
+    }
+  }
+
+  // 4. Field Beacons & Hub Beacons (high visual landmark salience, warmth/alert)
+  let beaconPresence = 0;
+  for (const fb of state.fieldBeacons ?? []) {
+    if (!fb.lit) continue;
+    const d = dist2(subject.pos, fb.pos);
+    if (d > softHorizon * 1.5) continue;
+    const lowFuel = fb.fuel < 0.34;
+    const p = evaluateSpatialPercept(
+      state,
+      subject,
+      {
+        id: fb.id,
+        kind: 'beacon',
+        label: lowFuel ? 'угасающий маяк' : 'сигнальный маяк',
+        pos: fb.pos,
+        visualSalience: 1.7,
+        acousticLoudness: 0.25,
+        intrinsicSalience: clamp01(lowFuel ? 0.72 : 0.42 + cold * 0.32),
+        valencePolarity: lowFuel ? -0.15 : 0.55,
+        actionReachRadius: 34,
+        suggestedAction: lowFuel ? 'tend-beacon' : 'observe',
+      },
+      profile,
+    );
+    if (p.perceptualStrength >= 0.06) {
+      candidates.push(p);
+      beaconPresence = Math.max(beaconPresence, p.perceptualStrength);
+    }
+  }
+
+  // 5. Nearby Hubs / Resource Sites (competing attractive opportunities or rival strongholds)
+  for (const hub of state.hubs) {
+    const d = dist2(subject.pos, hub.pos);
+    if (d > softHorizon * 1.5) continue;
+    if (hub.beaconLit) {
+      beaconPresence = Math.max(
+        beaconPresence,
+        smoothSpatialDecay(d, profile.visionRadius * 1.65, 1.7) * (0.4 + 0.6 * profile.lightingFactor),
+      );
+    }
+    const sameFac = hub.factionId === subject.factionId;
+    const atWarHub = Boolean(hub.factionId && !sameFac && myFac?.diplomacy?.[hub.factionId] === 'war');
+    const grainRichness = clamp01(hub.stores.grain / 50);
+    const matRichness = clamp01((hub.stores.timber + hub.stores.stone) / 80);
+    const intrinsic = atWarHub
+      ? clamp01(0.5 + agg * 0.3)
+      : clamp01(0.32 + hunger * grainRichness * 0.45 + cold * hub.shelterLevel * 0.32 + matRichness * 0.16);
+    const p = evaluateSpatialPercept(
+      state,
+      subject,
+      {
+        id: hub.id,
+        kind: 'hub',
+        label: hub.name,
+        pos: hub.pos,
+        visualSalience: 1.55,
+        acousticLoudness: 0.55,
+        intrinsicSalience: intrinsic,
+        valencePolarity: atWarHub ? -0.65 : clamp01(0.35 + grainRichness * 0.4 + hub.shelterLevel * 0.25),
+        actionReachRadius: 48,
+        suggestedAction: atWarHub
+          ? 'observe'
+          : cold > 0.55
+            ? 'seek-shelter'
+            : hunger > 0.45
+              ? 'forage'
+              : 'build',
+      },
+      profile,
+    );
+    if (p.perceptualStrength >= 0.06) candidates.push(p);
+  }
+
+  // Sort ALL competing percepts by effectivePull (multi-object spatial competition!)
+  candidates.sort((a, b) => b.effectivePull - a.effectivePull || a.distance - b.distance);
+  const topPercepts = candidates.slice(0, 8);
+
+  // Record directly perceived entities into PerceivedEntityMemory with 4 spatial components
+  if (piCfg.perceptionStrictLocality) {
+    for (const p of topPercepts.slice(0, 4)) {
+      if (p.perceptualStrength >= 0.14) {
+        const src =
+          p.dominantChannel === 'vision'
+            ? 'self:vision'
+            : p.dominantChannel === 'hearing'
+              ? 'self:hearing'
+              : 'self:multimodal';
+        recordPerceivedEntity(
+          state,
+          subject.id,
+          p.id,
+          p.pos,
+          'direct_perception',
+          src,
+          p.perceptualConfidence,
+          undefined,
+          {
+            perceptualStrength: p.perceptualStrength,
+            perceptualConfidence: p.perceptualConfidence,
+            motivationalRelevance: p.motivationalRelevance,
+            actionAccessibility: p.actionAccessibility,
+            dominantChannel: p.dominantChannel,
+            visionOcclusion: p.visionOcclusion,
+            distance: p.distance,
+          },
+        );
+      }
+    }
+  }
+
+  const dominantPercept = topPercepts[0];
+  const dominantThreat = topPercepts.find((p) => p.kind === 'threat_npc' || p.kind === 'skirmish' || (p.kind === 'hub' && p.valencePolarity < -0.35));
+  const retreatingAlly = topPercepts.find((p) => p.kind === 'retreating_ally');
+  const dominantOpportunity = topPercepts.find(
+    (p) => p.kind === 'fair' || p.kind === 'beacon' || p.kind === 'resource_site' || (p.kind === 'hub' && p.valencePolarity > 0.15),
+  );
+  const dominantSocial = topPercepts.find((p) => p.kind === 'social_npc' || p.kind === 'retreating_ally' || p.kind === 'threat_npc');
+
+  // Perceptual ambiguity: strong presence combined with low identification confidence (e.g. loud sound behind wall, silhouette in fog/distance)
+  let perceptualAmbiguity = 0;
+  for (const p of topPercepts.slice(0, 4)) {
+    const amb = p.perceptualStrength * (1 - p.perceptualConfidence);
+    if (amb > perceptualAmbiguity) perceptualAmbiguity = amb;
+  }
+
+  return {
+    profile,
+    percepts: topPercepts,
+    dominantPercept,
+    dominantThreat,
+    dominantOpportunity,
+    dominantSocial,
+    retreatingAlly,
+    socialDensity: Number(clamp01(socialDensity).toFixed(3)),
+    proximityResonance: Number(clamp01(proximityResonance).toFixed(3)),
+    perceptualAmbiguity: Number(clamp01(perceptualAmbiguity).toFixed(3)),
+    fairAttraction: Number(clamp01(fairAttraction).toFixed(3)),
+    beaconPresence: Number(clamp01(beaconPresence).toFixed(3)),
+  };
+}
 
 export function recordPerceivedEntity(
   state: WorldState,
@@ -622,6 +1577,18 @@ export function recordPerceivedEntity(
   sourceId: string,
   confidence: number,
   predictedPos?: Vec2,
+  spatial?: Partial<
+    Pick<
+      PerceivedEntityMemory,
+      | 'perceptualStrength'
+      | 'perceptualConfidence'
+      | 'motivationalRelevance'
+      | 'actionAccessibility'
+      | 'dominantChannel'
+      | 'visionOcclusion'
+      | 'distance'
+    >
+  >,
 ): PerceivedEntityMemory {
   const pi = ensurePredictiveIntegrationState(state);
   if (!pi.perceptionMemoryByNpc[observerId]) pi.perceptionMemoryByNpc[observerId] = {};
@@ -637,6 +1604,13 @@ export function recordPerceivedEntity(
     confidence: Number(clamp01(confidence).toFixed(3)),
     ageTicks: 0,
     revisionCount: (prev?.revisionCount ?? 0) + 1,
+    perceptualStrength: spatial?.perceptualStrength ?? prev?.perceptualStrength,
+    perceptualConfidence: spatial?.perceptualConfidence ?? prev?.perceptualConfidence,
+    motivationalRelevance: spatial?.motivationalRelevance ?? prev?.motivationalRelevance,
+    actionAccessibility: spatial?.actionAccessibility ?? prev?.actionAccessibility,
+    dominantChannel: spatial?.dominantChannel ?? prev?.dominantChannel,
+    visionOcclusion: spatial?.visionOcclusion ?? prev?.visionOcclusion,
+    distance: spatial?.distance ?? prev?.distance,
   };
   map[entityId] = rec;
   return rec;
@@ -834,8 +1808,18 @@ export function completeActiveTaskAndMaybeResume(
     tc.activeTask = best;
     tc.resumedCount += 1;
     pi.telemetry.tasksResumed += 1;
-    npc.rzx.sharedIntent.actionKind = best.actionKind;
-    if (best.targetPos) npc.targetPos = { ...best.targetPos };
+    requestNpcDirective(state, npc, {
+      proposerModule: 'rzxPredictiveMotivation:resumeTask',
+      actionKind: best.actionKind,
+      intentCategory: inferIntentCategory(best.actionKind),
+      targetId: best.targetId,
+      targetPos: best.targetPos ? { ...best.targetPos } : undefined,
+      priority: clamp01(best.priority),
+      expectedOutcome: clamp01(best.expectedOutcome),
+      risk: 0.16,
+      reasonRu: 'возобновление прерванной задачи',
+      forceOnCrisisReflex: true,
+    });
   }
   return best;
 }

@@ -6,7 +6,6 @@
 import {
   ACTION_CONCEPT_LEXICON,
   actionLabelRu,
-  applyFeedbackLoop,
   createInitialRzxState,
   evaluateRzxRaidOrConflictDeliberation,
   hashString,
@@ -16,6 +15,21 @@ import {
   type RzxCoreAblationOptions,
   type RzxStimulus,
 } from './rzx';
+import {
+  commitExecutionFeedback,
+  encodeMemory,
+  ingestCognitiveSignal,
+  recordMemeApplication,
+  requestNpcDirective,
+  stepMemoryLifecycle,
+  triggerEmergencyReflex,
+  updateActiveExecutionTarget,
+} from './brainCore';
+import {
+  ensureHesolState,
+  reactivateEmotionalMemories,
+  stepHesolEmotionalDynamics,
+} from './hesolEmotions';
 import { ensureCoEvolutionTelemetry, getActiveCoEvolutionProfile } from './rzxCoEvolution';
 import {
   broadcastRzxEvent,
@@ -97,6 +111,7 @@ import {
   boostFieldsFromBumperWeather,
   createPhysicalTaskForNpc,
   ensurePhysicalEconomy,
+  getOrInitFoodProcessing,
   isLegacyResourceEconomyEnabled,
   isPhysicalEconomyEnabled,
   resolveWorldGenParams,
@@ -130,10 +145,13 @@ import {
 } from './worldAutonomyRework';
 import {
   dropAllNpcCargoOnDeath,
+  ensureCargoOwnershipState,
+  finalizeNpcDeathCleanup,
   stepPhysicalCargoAndOwnership,
 } from './physicalCargoAndOwnership';
 import {
   ensurePoliticsAndArmiesState,
+  registerDiscoveredHubForSettlement,
   stepPoliticsAndArmies,
 } from './politicsAndArmies';
 import {
@@ -200,7 +218,7 @@ import {
   type ConflictOriginCategory,
 } from './politicalEscalation';
 import { ensureSocialEpistemicsState, stepSocialEpistemicsJustice } from './socialEpistemicsJustice';
-import { ensurePredictiveState, stepPredictiveCognition } from './predictiveCognition';
+import { ensurePredictiveState, getLatestPredictiveAdjustments, stepPredictiveCognition } from './predictiveCognition';
 import { ensureConstructionSkillsState, stepConstructionAndSkills } from './programmableSkills';
 import {
   ensureMaterialCultureState,
@@ -210,14 +228,18 @@ import {
   stepMaterialCulture,
 } from './materialCulture';
 import {
+  buildSpatialPerceptionField,
   completeActiveTaskAndMaybeResume,
+  computeNpcPackWeight,
   computePredictiveMovementProfile,
   emitSocialPredictiveSignal,
   ensurePredictiveIntegrationState,
+  evaluateNeedAcquisitionStrategy,
   evaluatePredictiveMotivation,
   getPredictiveIntegrationConfig,
   perceiveSocialPredictiveSignals,
   recordPerceivedEntity,
+  reportEntityLocationViaSpeech,
   stepPerceptionDecay,
   transitionNpcTask,
 } from './rzxPredictiveMotivation';
@@ -878,6 +900,15 @@ export function createInitialWorld(seed = 20261221, genConfig?: WorldGenConfig):
     politicsAndArmiesEnabled: true,
     relationalCommunicationEnabled: true,
     eraIntegrationEnabled: true,
+    hesolEnabled: true,
+    ucolAoeEnabled: true,
+    hesolCardInfluenceEnabled: true,
+    hesolEmotionalMemoryEnabled: true,
+    ucolAdaptiveVolumeEnabled: true,
+    ucolAttentionGatingEnabled: true,
+    ucolAcousticCompetitionEnabled: true,
+    ucolSpeechRzxFeedbackEnabled: true,
+    ucolNonverbalEnabled: true,
   };
 
   const state: WorldState = {
@@ -1343,14 +1374,7 @@ function pushCausal(state: WorldState, ev: Omit<CausalEvent, 'id' | 'tick' | 'da
 }
 
 function pushMemory(subject: Subject, mem: Omit<MemoryTrace, 'id'>, memoryEnabled: boolean, idCounter: () => string): void {
-  if (!memoryEnabled) return;
-  subject.memories.push({ ...mem, id: idCounter() });
-  if (subject.memories.length > MAX_MEMORIES) {
-    // Keep highest salience/recent traces rather than blindly dropping old significant episodes
-    subject.memories.sort((a, b) => b.salience * 0.6 + (b.tick / Math.max(1, mem.tick)) * 0.4 - (a.salience * 0.6 + (a.tick / Math.max(1, mem.tick)) * 0.4));
-    subject.memories.length = MAX_MEMORIES;
-    subject.memories.sort((a, b) => a.tick - b.tick);
-  }
+  encodeMemory(subject, mem, memoryEnabled, idCounter);
 }
 
 export function getVisibilityRange(state: WorldState): number {
@@ -1578,8 +1602,19 @@ export function triggerBeaconSignal(
   for (const s of state.subjects) {
     if (!s.alive) continue;
     if (dist2(s.pos, hub.pos) <= 28) {
-      s.rzx.limbic.arousal = clamp01(s.rzx.limbic.arousal + 0.28);
-      s.rzx.limbic.threat = clamp01(s.rzx.limbic.threat + 0.16);
+      ingestCognitiveSignal(
+        s,
+        {
+          kind: 'BeaconAlert',
+          tick: state.tick,
+          intensity: 0.72,
+          valence: -0.25,
+          sourceId: keeper?.id ?? hub.id,
+          location: { ...hub.pos },
+          summary: `Сигнал маяка «${hub.name}»: ${reason}`,
+        },
+        state.ablation.rzxLimbicEnabled !== false,
+      );
       s.talkPulse = Math.max(s.talkPulse, 0.7);
       pushMemory(
         s,
@@ -1647,11 +1682,22 @@ export function dispatchMediation(
   envoy.pack.grain += 6;
   envoy.pack.water += 4;
   envoy.targetHubId = toHub.id;
-  envoy.targetPos = { ...toHub.pos };
+  requestNpcDirective(state, envoy, {
+    proposerModule: 'world:dispatchMediation',
+    actionKind: 'escort-envoy',
+    intentCategory: 'diplomatic',
+    targetId: toHub.id,
+    targetPos: { ...toHub.pos },
+    priority: 0.86,
+    expectedOutcome: 0.76,
+    risk: 0.22,
+    reasonRu: `посольство с даром в «${toHub.name}»`,
+    interruptible: false,
+    forceOnCrisisReflex: true,
+  });
   envoy.activeConceptId = ACTION_CONCEPT_LEXICON['escort-envoy'].id;
   envoy.experience['escort-envoy'] = clamp01((envoy.experience['escort-envoy'] ?? 0) + 0.08);
   envoy.observedTendency = describeTendency(envoy.experience);
-  envoy.rzx.sharedIntent.actionKind = 'escort-envoy';
   envoy.rzx.lastUtterance = `Несу посольский дар в «${toHub.name}» — зерно и воду ради мира.`;
   envoy.rzx.lastUtteranceTick = state.tick;
   envoy.talkPulse = 0.9;
@@ -1852,12 +1898,23 @@ export function tryStartMarketFair(
   };
 
   for (const a of attendees) {
-    a.targetPos = {
-      x: fairPos.x + Math.cos(hashString(a.id)) * 4.5,
-      z: fairPos.z + Math.sin(hashString(a.id)) * 4.5,
-    };
+    requestNpcDirective(state, a, {
+      proposerModule: 'world:tryStartMarketFair',
+      actionKind: 'trade-fair',
+      intentCategory: 'trade',
+      targetId: fair.id,
+      targetPos: {
+        x: fairPos.x + Math.cos(hashString(a.id)) * 4.5,
+        z: fairPos.z + Math.sin(hashString(a.id)) * 4.5,
+      },
+      priority: 0.72,
+      expectedOutcome: 0.78,
+      risk: 0.1,
+      reasonRu: `участие в ${fair.label}`,
+      interruptible: true,
+      forceOnCrisisReflex: true,
+    });
     a.activeConceptId = ACTION_CONCEPT_LEXICON['trade-fair'].id;
-    a.rzx.sharedIntent.actionKind = 'trade-fair';
     a.rzx.lastUtterance = `Иду на ${fair.label} — обменяться товарами и новостями.`;
     a.rzx.lastUtteranceTick = state.tick;
     a.talkPulse = 0.8;
@@ -1902,9 +1959,20 @@ export function dispatchRoadRepair(
   hub.stores.timber -= 2;
   worker.pack.timber += 2;
   worker.pendingRoadId = road.id;
-  worker.targetPos = { ...mid };
+  requestNpcDirective(state, worker, {
+    proposerModule: 'world:dispatchRoadRepair',
+    actionKind: 'repair-road',
+    intentCategory: 'build',
+    targetId: road.id,
+    targetPos: { ...mid },
+    priority: 0.78,
+    expectedOutcome: 0.8,
+    risk: 0.14,
+    reasonRu: 'ремонт разбитого тракта',
+    interruptible: false,
+    forceOnCrisisReflex: true,
+  });
   worker.activeConceptId = ACTION_CONCEPT_LEXICON['repair-road'].id;
-  worker.rzx.sharedIntent.actionKind = 'repair-road';
   worker.rzx.lastUtterance = 'Несу брёвна к разбитой колее — пора выровнять тракт.';
   worker.rzx.lastUtteranceTick = state.tick;
   worker.talkPulse = 0.75;
@@ -2270,7 +2338,18 @@ export function ensureTransportCrew(state: WorldState): void {
     } else {
       cart.status = 'unmanned';
       if (candidate) {
-        candidate.targetPos = { ...cart.pos };
+        requestNpcDirective(state, candidate, {
+          proposerModule: 'world:assignTransportPilots',
+          actionKind: 'pilot-transport',
+          intentCategory: 'logistics',
+          targetId: cart.id,
+          targetPos: { ...cart.pos },
+          priority: 0.74,
+          expectedOutcome: 0.74,
+          risk: 0.14,
+          reasonRu: `подход к бесхозной телеге «${cart.name}»`,
+          forceOnCrisisReflex: true,
+        });
       }
     }
   }
@@ -2297,7 +2376,18 @@ export function ensureTransportCrew(state: WorldState): void {
     } else {
       barge.status = 'unmanned';
       if (candidate) {
-        candidate.targetPos = { ...bargePos };
+        requestNpcDirective(state, candidate, {
+          proposerModule: 'world:assignTransportPilots',
+          actionKind: 'pilot-transport',
+          intentCategory: 'logistics',
+          targetId: barge.id,
+          targetPos: { ...bargePos },
+          priority: 0.74,
+          expectedOutcome: 0.74,
+          risk: 0.14,
+          reasonRu: `подход к барже «${barge.name}»`,
+          forceOnCrisisReflex: true,
+        });
       }
     }
   }
@@ -2370,8 +2460,7 @@ export function raidTransport(
     updateAsymmetricRelation(pilot, raider.id, state.tick, -0.45, -0.1, 0.5);
     updateAsymmetricRelation(raider, pilot.id, state.tick, -0.25, -0.05, 0.3);
     if (pilot.integrity <= 0.02) {
-      pilot.alive = false;
-      pilot.pilotingTransportId = undefined;
+      finalizeNpcDeathCleanup(state, pilot, `Погиб при налёте на обоз от руки ${raider.name}`);
       recordSubjectDeathForUndead(state, pilot);
       recordDeathDiagnostic(state, pilot, 'combat', `Погиб при налёте на обоз от руки ${raider.name}`);
       registerCorpseFromDeath(state, pilot, `Погиб при налёте на обоз от руки ${raider.name}`, raider.id, raider.factionId);
@@ -2405,7 +2494,18 @@ export function raidTransport(
       }
     } else {
       raider.targetHubId = raiderHome.id;
-      raider.targetPos = { ...raiderHome.pos };
+      requestNpcDirective(state, raider, {
+        proposerModule: 'world:raidTransport',
+        actionKind: 'haul',
+        intentCategory: 'logistics',
+        targetId: raiderHome.id,
+        targetPos: { ...raiderHome.pos },
+        priority: 0.82,
+        expectedOutcome: 0.75,
+        risk: 0.25,
+        reasonRu: 'доставка трофеев домой',
+        forceOnCrisisReflex: true,
+      });
     }
   }
 
@@ -2936,7 +3036,18 @@ export function stepCombatAndRaids(state: WorldState, _dt: number): ActiveSkirmi
       : undefined;
     if (targetCart || targetBarge) {
       const tPos = targetCart ? targetCart.pos : { x: targetBarge!.x, z: riverCenterZ(targetBarge!.x) };
-      s.targetPos = { ...tPos };
+      requestNpcDirective(state, s, {
+        proposerModule: 'world:stepCombatAndRaids',
+        actionKind: 'patrol',
+        intentCategory: 'combat',
+        targetId: (targetCart ?? targetBarge)!.id,
+        targetPos: { ...tPos },
+        priority: 0.78,
+        expectedOutcome: 0.65,
+        risk: 0.42,
+        reasonRu: 'перехват вражеского обоза',
+        forceOnCrisisReflex: true,
+      });
       if (dist2(s.pos, tPos) <= 10.5) {
         raidTransport(state, (targetCart ?? targetBarge)!.id, s.id);
       }
@@ -2989,7 +3100,19 @@ export function stepCombatAndRaids(state: WorldState, _dt: number): ActiveSkirmi
       }
       if (!allowHubRaid && delib.chosenStrategy === 'forage' && dist2(s.pos, candidateHub.pos) > 30) {
         const home = getHubById(state, s.homeHubId);
-        if (home) s.targetPos = { ...home.pos };
+        if (home) {
+          requestNpcDirective(state, s, {
+            proposerModule: 'world:raidDeliberationFallback',
+            actionKind: 'forage',
+            intentCategory: 'economic',
+            targetId: home.id,
+            targetPos: { ...home.pos },
+            priority: 0.62,
+            expectedOutcome: 0.7,
+            risk: 0.12,
+            reasonRu: 'отказ PFC от рейда → сбор у дома',
+          });
+        }
       }
     }
 
@@ -3002,7 +3125,18 @@ export function stepCombatAndRaids(state: WorldState, _dt: number): ActiveSkirmi
       const flankAng = ((hashString(s.id) + Math.floor(state.tick / 12)) % 12) * ((Math.PI * 2) / 12);
       const offsetR = undeadHuntTrigger && allyCountNear < 2 ? 9 : allyCountNear >= 4 ? 0 : 4.5;
       s.targetHubId = targetHub.id;
-      s.targetPos = { x: targetHub.pos.x + Math.cos(flankAng) * offsetR, z: targetHub.pos.z + Math.sin(flankAng) * offsetR };
+      requestNpcDirective(state, s, {
+        proposerModule: 'world:stepCombatAndRaids',
+        actionKind: 'patrol',
+        intentCategory: 'combat',
+        targetId: targetHub.id,
+        targetPos: { x: targetHub.pos.x + Math.cos(flankAng) * offsetR, z: targetHub.pos.z + Math.sin(flankAng) * offsetR },
+        priority: 0.82,
+        expectedOutcome: 0.64,
+        risk: 0.45,
+        reasonRu: `рейд на «${targetHub.name}»`,
+        forceOnCrisisReflex: true,
+      });
       if (dist2(s.pos, targetHub.pos) <= targetHub.radius + 4.5) {
         if (undeadHuntTrigger) {
           // Undead pressure defenders & contaminate stores rather than eating grain
@@ -3017,14 +3151,16 @@ export function stepCombatAndRaids(state: WorldState, _dt: number): ActiveSkirmi
           s.energy = clamp01(s.energy + 0.35);
         }
         state.foodRaidsCount = (state.foodRaidsCount ?? 0) + 1;
-        s.rzx = applyFeedbackLoop(
-          s.rzx,
-          state.tick,
-          0.62,
-          loot >= 3 ? 0.78 : 0.25,
-          `рейд на «${targetHub.name}» (+${loot} зерна)`,
-          state.ablation.feedbackEnabled,
-        );
+        commitExecutionFeedback(state, s, {
+          expected: 0.62,
+          actual: loot >= 3 ? 0.78 : 0.25,
+          outcomeKind: loot >= 3 ? 'success' : 'partial',
+          selfCaused: true,
+          actionKind: 'patrol',
+          intentCategory: 'combat',
+          note: `рейд на «${targetHub.name}» (+${loot} зерна)`,
+          location: { ...targetHub.pos },
+        });
         pushCausal(state, {
           kind: 'conflict',
           actorIds: [s.id],
@@ -3072,12 +3208,16 @@ export function stepCombatAndRaids(state: WorldState, _dt: number): ActiveSkirmi
       const aPressing = aAttacking || (a.integrity >= 0.3 && (a.aggression ?? 0) >= 0.38 && !sameFaction && d <= 8.0);
       const bPressing = bAttacking || (b.integrity >= 0.3 && (b.aggression ?? 0) >= 0.38 && !sameFaction && d <= 8.0);
       if (spA !== 'undead' && a.integrity < 0.3 && !bPressing) {
-        if (homeA) a.targetPos = { ...homeA.pos };
+        if (homeA) {
+          triggerEmergencyReflex(state, a, 'world:combatDisengage', 'withdraw', 'retreat', { ...homeA.pos }, 'тяжёлое ранение — отход домой');
+        }
         continue;
       }
       if (spB !== 'undead' && b.integrity < 0.3 && !aPressing) {
         const homeB = getHubById(state, b.homeHubId);
-        if (homeB) b.targetPos = { ...homeB.pos };
+        if (homeB) {
+          triggerEmergencyReflex(state, b, 'world:combatDisengage', 'withdraw', 'retreat', { ...homeB.pos }, 'тяжёлое ранение — отход домой');
+        }
         continue;
       }
 
@@ -3230,8 +3370,7 @@ export function stepCombatAndRaids(state: WorldState, _dt: number): ActiveSkirmi
 
       const casualties: string[] = [];
       if (victor.integrity <= 0.02 && victor.alive) {
-        victor.alive = false;
-        dropAllNpcCargoOnDeath(state, victor, `Погиб в ответном ударе от руки ${loser.name}`);
+        finalizeNpcDeathCleanup(state, victor, `Погиб в ответном ударе от руки ${loser.name}`);
         recordSubjectDeathForUndead(state, victor);
         recordDeathDiagnostic(state, victor, 'combat', `Погиб в ответном ударе от руки ${loser.name}`);
         registerCorpseFromDeath(state, victor, `Погиб в ответном ударе от руки ${loser.name}`, loser.id, loser.factionId);
@@ -3239,8 +3378,7 @@ export function stepCombatAndRaids(state: WorldState, _dt: number): ActiveSkirmi
         state.combatCasualties = (state.combatCasualties ?? 0) + 1;
       }
       if (loser.integrity <= 0.02 && loser.alive) {
-        loser.alive = false;
-        dropAllNpcCargoOnDeath(state, loser, `Погиб в схватке от руки ${victor.name}`);
+        finalizeNpcDeathCleanup(state, loser, `Погиб в схватке от руки ${victor.name}`);
         recordSubjectDeathForUndead(state, loser);
         recordDeathDiagnostic(state, loser, 'combat', `Погиб в схватке от руки ${victor.name}`);
         const corpse = registerCorpseFromDeath(
@@ -3789,7 +3927,19 @@ export function buildProceduralBeacon(
   for (const s of state.subjects) {
     if (!s.alive) continue;
     if (dist2(s.pos, fb.pos) <= 34) {
-      s.rzx.limbic.arousal = clamp01(s.rzx.limbic.arousal + 0.24);
+      ingestCognitiveSignal(
+        s,
+        {
+          kind: 'BeaconAlert',
+          tick: state.tick,
+          intensity: 0.62,
+          valence: -0.15,
+          sourceId: builderId ?? fb.id,
+          location: { ...fb.pos },
+          summary: `Зажжён полевой маяк «${fb.name}»`,
+        },
+        state.ablation.rzxLimbicEnabled !== false,
+      );
       s.talkPulse = Math.max(s.talkPulse, 0.65);
     }
   }
@@ -3878,9 +4028,10 @@ export function findProceduralOutpostSite(
   const origin = getHubById(state, originHubId) ?? state.hubs[0];
   let best: { pos: Vec2; name: string; score: number; tier: ExpeditionTier; distance: number } | null = null;
   const maxFrontier = 5400;
-  const minRad = tier === 'far' ? 2100 : tier === 'medium' ? 850 : 280;
-  const maxRad = tier === 'far' ? 4400 : tier === 'medium' ? 1850 : tier === 'short' ? 750 : 1850;
+  const minRad = tier === 'far' ? 2100 : tier === 'medium' ? 680 : 115;
+  const maxRad = tier === 'far' ? 4400 : tier === 'medium' ? 1650 : tier === 'short' ? 480 : 1450;
   const maxSlope = tier === 'far' ? 0.48 : 0.42;
+  const minHubSpacing = origin.foundingSpecies === 'elf' ? 120 : 84;
 
   // Deterministic golden-angle radial sweep over the requested distance band
   const samples = tier === 'far' ? 180 : 140;
@@ -3907,7 +4058,7 @@ export function findProceduralOutpostSite(
     for (const hub of state.hubs) {
       minHubDist = Math.min(minHubDist, Math.hypot(cx - hub.pos.x, cz - hub.pos.z));
     }
-    if (minHubDist < 25) continue;
+    if (minHubDist < minHubSpacing) continue;
 
     const conflictsExp = state.expeditions.some(
       (e) =>
@@ -3960,6 +4111,7 @@ export interface AutonomousDecision {
   targetPos?: Vec2;
   placeName?: string;
   expeditionTier?: ExpeditionTier;
+  missionType?: ExpeditionMissionType;
   rzxReason: string;
 }
 
@@ -4081,25 +4233,40 @@ export function evaluateRzxAutonomousAction(
     };
   }
 
-  // 5. Autonomous procedural frontier expedition driven by opportunity + horizon + multifocal exploration
+  // 5. Autonomous procedural frontier expedition driven by opportunity + horizon + overcrowding + multifocal exploration
+  const hubAliveCount = state.subjects.filter((s) => s.alive && s.homeHubId === hub.id && !s.expeditionId).length;
+  const overcrowdingBonus = hubAliveCount >= 8 ? Math.min(0.24, (hubAliveCount - 6) * 0.04) : 0;
   const exploreScore =
-    limbic.opportunity * 0.4 +
+    limbic.opportunity * 0.38 +
     prefrontal.horizon * 0.32 +
-    tokens['πολυεστιακη-ημιφωτιση'].activation * 0.3 +
-    (opSet.has('FRACTALIZE') || opSet.has('SEED') ? 0.16 : 0);
+    tokens['πολυεστιακη-ημιφωτιση'].activation * 0.28 +
+    (opSet.has('FRACTALIZE') || opSet.has('SEED') ? 0.14 : 0) +
+    overcrowdingBonus;
   const emergentCount = state.hubs.filter((h) => h.isEmergent).length;
   const activeExpCount = state.expeditions.filter((e) => e.status === 'traveling' || e.status === 'building').length;
+  const isUndeadHub = (hub.foundingSpecies ?? 'human') === 'undead';
+  const paRaw = state.politicsAndArmies as unknown as { settlements?: Record<string, { knownHubIds?: string[] }> } | undefined;
+  const knownCount = paRaw?.settlements?.[hub.id]?.knownHubIds?.length ?? 1;
+  const canColonizeStores = isUndeadHub || (hub.stores.timber >= 14 && hub.stores.grain >= 16);
+  const canReconStores = isUndeadHub || hub.stores.grain >= 10;
   if (
-    exploreScore >= 0.6 &&
-    emergentCount + activeExpCount < 38 &&
-    activeExpCount < 12 &&
-    hub.stores.timber >= 42 &&
-    hub.stores.grain >= 32
+    exploreScore >= 0.52 &&
+    hubAliveCount >= 5 &&
+    emergentCount + activeExpCount < 42 &&
+    activeExpCount < 16 &&
+    (canColonizeStores || (canReconStores && knownCount < Math.min(state.hubs.length, 4)))
   ) {
     const expSeed = hashString(subject.id) + state.tick;
-    let rolledTier = rollExpeditionTier(expSeed);
-    if (rolledTier === 'far' && hub.stores.timber < 60) {
+    const chosenMission: ExpeditionMissionType =
+      !canColonizeStores || (knownCount < 3 && (expSeed % 2 === 0))
+        ? 'recon'
+        : 'colonization';
+    let rolledTier: ExpeditionTier = chosenMission === 'recon' ? 'short' : rollExpeditionTier(expSeed);
+    if (rolledTier === 'far' && hub.stores.timber < 40) {
       rolledTier = 'medium';
+    }
+    if (rolledTier === 'medium' && hub.stores.timber < 20) {
+      rolledTier = 'short';
     }
     const site = findProceduralOutpostSite(state, hub.id, expSeed, rolledTier);
     if (site) {
@@ -4111,7 +4278,8 @@ export function evaluateRzxAutonomousAction(
         targetPos: site.pos,
         placeName: site.name,
         expeditionTier: site.tier,
-        rzxReason: `поход ${tierLabel} (${site.distance}м), возможность ${Math.round(limbic.opportunity * 100)}%, горизонт ${Math.round(prefrontal.horizon * 100)}%, опер. [${activeOperators.join('/')}]`,
+        missionType: chosenMission,
+        rzxReason: `${chosenMission === 'recon' ? 'разведка' : 'поход'} ${tierLabel} (${site.distance}м), возможность ${Math.round(limbic.opportunity * 100)}%, горизонт ${Math.round(prefrontal.horizon * 100)}%, опер. [${activeOperators.join('/')}]`,
       };
     }
   }
@@ -4204,12 +4372,19 @@ export function launchExpedition(
     battleChallengeId?: string;
     reason?: string;
     bypassBudget?: boolean;
+    outFailure?: { reason: string };
   } = {},
 ): Expedition | null {
   ensureFactionEcologyState(state);
   const origin = getHubById(state, originHubId);
-  if (!origin) return null;
-  if (actor === 'player' && !isHubPlayerControlled(state, originHubId)) return null;
+  if (!origin) {
+    if (options.outFailure) options.outFailure.reason = 'origin_not_found';
+    return null;
+  }
+  if (actor === 'player' && !isHubPlayerControlled(state, originHubId)) {
+    if (options.outFailure) options.outFailure.reason = 'not_player_hub';
+    return null;
+  }
 
   const clampedTarget = {
     x: Math.max(-PLAYABLE_WORLD_HALF, Math.min(PLAYABLE_WORLD_HALF, targetPos.x)),
@@ -4223,6 +4398,7 @@ export function launchExpedition(
     const dupCheck = checkDuplicateOrMergeMission(state, originHubId, missionType, clampedTarget);
     if (dupCheck.duplicate) {
       state.suppressedDuplicateMissions = (state.suppressedDuplicateMissions ?? 0) + 1;
+      if (options.outFailure) options.outFailure.reason = 'duplicate_mission';
       return null;
     }
     if (dupCheck.shouldMerge) {
@@ -4232,6 +4408,7 @@ export function launchExpedition(
       return dupCheck.shouldMerge;
     }
     if (!options.bypassBudget && !canAcceptMissionWithinBudget(state, missionType)) {
+      if (options.outFailure) options.outFailure.reason = 'budget_full';
       return null;
     }
   }
@@ -4240,11 +4417,15 @@ export function launchExpedition(
     ? state.subjects.filter((s) => preferredMemberIds.includes(s.id) && s.alive && !s.expeditionId)
     : state.subjects.filter((s) => s.alive && !s.expeditionId && s.homeHubId === origin.id)
   ).slice(0, 3);
-  if (candidates.length === 0) return null;
+  if (candidates.length === 0) {
+    if (options.outFailure) options.outFailure.reason = 'no_candidates';
+    return null;
+  }
 
   // Dynamic faction range check (undead very far, orc far, human medium, elf short)
   const maxRange = calculateDynamicExpeditionRange(state, origin, missionType, candidates);
   if (actor === 'autonomous' && distance > maxRange) {
+    if (options.outFailure) options.outFailure.reason = 'out_of_range';
     return null;
   }
 
@@ -4253,18 +4434,25 @@ export function launchExpedition(
 
   const logPlan = planExpeditionLogistics(state, origin, clampedTarget, candidates, tier);
   const isColony = missionType === 'colonization';
-  const maxTimber = isColony ? (tier === 'far' ? 26 : tier === 'medium' ? 22 : 18) : 6;
-  const maxStone = isColony ? (tier === 'far' ? 16 : tier === 'medium' ? 14 : 12) : 2;
-  const maxGrain = originSpecies === 'undead' ? 0 : Math.max(tier === 'far' ? 24 : tier === 'medium' ? 18 : 14, logPlan.recommendedGrain);
-  const waterDesired = originSpecies === 'undead' ? 0 : Math.max(tier === 'far' ? 18 : tier === 'medium' ? 12 : 8, logPlan.recommendedWater);
-  const memberGrain = originSpecies === 'undead' ? 0 : tier === 'far' ? 6 : tier === 'medium' ? 4 : 3;
-  const memberWater = originSpecies === 'undead' ? 0 : tier === 'far' ? 6 : tier === 'medium' ? 4 : 3;
+  const maxTimber = isColony ? (tier === 'far' ? 24 : tier === 'medium' ? 20 : 16) : 6;
+  const maxStone = isColony ? (tier === 'far' ? 14 : tier === 'medium' ? 12 : 10) : 2;
+  const maxGrain = originSpecies === 'undead' ? 0 : Math.max(tier === 'far' ? 22 : tier === 'medium' ? 16 : 12, logPlan.recommendedGrain);
+  const waterDesired = originSpecies === 'undead' ? 0 : Math.max(tier === 'far' ? 16 : tier === 'medium' ? 10 : 7, logPlan.recommendedWater);
+  const memberGrain = originSpecies === 'undead' ? 0 : tier === 'far' ? 5 : tier === 'medium' ? 4 : 3;
+  const memberWater = originSpecies === 'undead' ? 0 : tier === 'far' ? 5 : tier === 'medium' ? 4 : 3;
 
-  const timberTake = isColony ? Math.min(maxTimber, Math.floor(origin.stores.timber * 0.32)) : Math.min(maxTimber, Math.floor(origin.stores.timber * 0.1));
+  const timberTake = isColony
+    ? origin.stores.timber >= 10
+      ? Math.min(maxTimber, Math.max(6, Math.floor(origin.stores.timber * 0.45)))
+      : Math.floor(origin.stores.timber * 0.45)
+    : Math.min(maxTimber, Math.floor(origin.stores.timber * 0.1));
   const stoneTake = isColony ? Math.min(maxStone, Math.floor(origin.stores.stone * 0.25)) : Math.min(maxStone, Math.floor(origin.stores.stone * 0.08));
   const grainTake = originSpecies === 'undead' ? 0 : Math.min(maxGrain, Math.floor(origin.stores.grain * 0.35));
   const waterPack = originSpecies === 'undead' ? 0 : Math.min(waterDesired, Math.floor(origin.stores.water * 0.35));
-  if (isColony && originSpecies !== 'undead' && timberTake < 8) return null; // physical constraint: insufficient timber
+  if (isColony && originSpecies !== 'undead' && timberTake < 6) {
+    if (options.outFailure) options.outFailure.reason = 'insufficient_timber';
+    return null; // physical constraint: insufficient timber
+  }
 
   origin.stores.timber = Math.max(0, origin.stores.timber - timberTake);
   origin.stores.stone = Math.max(0, origin.stores.stone - stoneTake);
@@ -4330,7 +4518,19 @@ export function launchExpedition(
 
   for (const m of candidates) {
     m.expeditionId = exp.id;
-    m.targetPos = { ...exp.targetPos };
+    requestNpcDirective(state, m, {
+      proposerModule: 'world:launchExpedition',
+      actionKind: 'observe',
+      intentCategory: 'explore',
+      targetId: exp.id,
+      targetPos: { ...exp.targetPos },
+      priority: 0.84,
+      expectedOutcome: 0.72,
+      risk: 0.3,
+      reasonRu: `участие в экспедиции «${exp.name}»`,
+      interruptible: false,
+      forceOnCrisisReflex: true,
+    });
     const prof = ensureNpcSurvivalProfile(state, m);
     const ration = Math.min(memberGrain, Math.floor(origin.stores.grain));
     if (ration > 0) {
@@ -4418,8 +4618,20 @@ export function issueIndirectMandate(
 
   if (carrier) {
     carrier.carriedMessageIds.push(mandate.id);
-    carrier.targetPos = { ...target.pos };
     carrier.targetHubId = target.homeHubId;
+    requestNpcDirective(state, carrier, {
+      proposerModule: 'world:issueIndirectMandate',
+      actionKind: 'deliver',
+      intentCategory: 'logistics',
+      targetId: target.id,
+      targetPos: { ...target.pos },
+      priority: 0.85,
+      expectedOutcome: 0.78,
+      risk: 0.12,
+      reasonRu: `доставка поручения для ${target.name}`,
+      interruptible: false,
+      forceOnCrisisReflex: true,
+    });
   }
 
   state.mandates.push(mandate);
@@ -4499,7 +4711,31 @@ function resolveMandateAtRecipient(state: WorldState, mandate: Mandate, target: 
     } else if (mandate.targetHubId) {
       target.targetHubId = mandate.targetHubId;
       const destHub = getHubById(state, mandate.targetHubId);
-      if (destHub) target.targetPos = { x: destHub.pos.x + (Math.sin(state.tick) * 4), z: destHub.pos.z + (Math.cos(state.tick) * 4) };
+      if (destHub) {
+        requestNpcDirective(state, target, {
+          proposerModule: 'world:resolveMandateAtRecipient',
+          actionKind:
+            mandate.intentKind === 'build'
+              ? 'build'
+              : mandate.intentKind === 'scout'
+                ? 'patrol'
+                : mandate.intentKind === 'beacon'
+                  ? 'tend-beacon'
+                  : mandate.intentKind === 'gather'
+                    ? 'forage'
+                    : mandate.intentKind === 'report'
+                      ? 'converse'
+                      : 'deliver',
+          intentCategory: mandate.intentKind === 'scout' ? 'defend' : 'logistics',
+          targetId: destHub.id,
+          targetPos: { x: destHub.pos.x + (Math.sin(state.tick) * 4), z: destHub.pos.z + (Math.cos(state.tick) * 4) },
+          priority: 0.8,
+          expectedOutcome: 0.72,
+          risk: 0.18,
+          reasonRu: `принятое поручение: ${mandate.text.slice(0, 32)}`,
+          forceOnCrisisReflex: true,
+        });
+      }
     }
   }
   mandate.updatedTick = state.tick;
@@ -4524,14 +4760,16 @@ function resolveMandateAtRecipient(state: WorldState, mandate: Mandate, target: 
   );
 
   // FeedbackLoop reacts to accepting vs refusing a demanding order
-  target.rzx = applyFeedbackLoop(
-    target.rzx,
-    state.tick,
-    0.65,
-    mandate.status === 'accepted' ? 0.72 : mandate.status === 'adapted' ? 0.52 : 0.25,
-    `реакция на поручение (${mandate.status})`,
-    state.ablation.feedbackEnabled,
-  );
+  commitExecutionFeedback(state, target, {
+    expected: 0.65,
+    actual: mandate.status === 'accepted' ? 0.72 : mandate.status === 'adapted' ? 0.52 : 0.25,
+    outcomeKind: mandate.status === 'accepted' ? 'success' : mandate.status === 'adapted' ? 'partial' : 'failure',
+    selfCaused: mandate.status !== 'refused',
+    externalFactor: mandate.status === 'refused' ? 'высокая усталость/угроза' : undefined,
+    actionKind: target.rzx.sharedIntent.actionKind,
+    note: `реакция на поручение (${mandate.status})`,
+    location: { ...target.pos },
+  });
 
   pushCausal(state, {
     kind: 'mandate',
@@ -4550,7 +4788,17 @@ function getRzxAblationOpts(state: WorldState): RzxCoreAblationOptions {
     dialecticsEnabled: state.ablation.rzxDialecticsEnabled !== false,
     pfcEnabled: state.ablation.rzxPfcEnabled !== false,
     memesEnabled: state.ablation.rzxMemesEnabled !== false,
+    metaSyntaxEnabled: state.ablation.rzxMetaSyntaxEnabled !== false,
+    leftChannelEnabled: state.ablation.rzxLeftChannelEnabled !== false,
+    rightChannelEnabled: state.ablation.rzxRightChannelEnabled !== false,
+    synthesisEnabled: state.ablation.rzxSynthesisEnabled !== false,
+    limbicEnabled: state.ablation.rzxLimbicEnabled !== false,
+    tokensEnabled: state.ablation.rzxTokensEnabled !== false,
+    operatorsEnabled: state.ablation.rzxOperatorsEnabled !== false,
+    modesEnabled: state.ablation.rzxModesEnabled !== false,
     disabledOperator: state.ablation.rzxDisabledOperator ?? null,
+    hesolEnabled: state.ablation.hesolEnabled !== false,
+    ucolNonverbalEnabled: state.ablation.ucolNonverbalEnabled !== false,
   };
 }
 
@@ -4561,8 +4809,14 @@ function buildStimulusForSubject(
   pendingMandate?: Mandate,
 ): RzxStimulus {
   const piCfg = getPredictiveIntegrationConfig(state);
-  const piState = ensurePredictiveIntegrationState(state);
   const visRange = state.ablation.infoLocalityEnabled ? getVisibilityRange(state) : 200;
+
+  // Multi-object, continuous 4-component spatial perception field (vision + hearing + occlusion + gaze + traits)
+  const spatialField = buildSpatialPerceptionField(state, subject, nearestHub, visRange, HEARING_RADIUS);
+  const domThreat = spatialField.dominantThreat;
+  const domSocial = spatialField.dominantSocial;
+  const softScanRange = Math.max(visRange, spatialField.profile.visionRadius * 2.2, spatialField.profile.hearingRadius * 2.2);
+
   let nearestOther: Subject | undefined;
   let nearestDist = 999;
   let nearbyCount = 0;
@@ -4570,9 +4824,8 @@ function buildStimulusForSubject(
   for (const other of state.subjects) {
     if (!other.alive || other.id === subject.id) continue;
     const d = dist2(subject.pos, other.pos);
-    if (d < visRange * 0.45) nearbyCount++;
-    if (piCfg.perceptionStrictLocality && d > visRange) {
-      if (d < nearestDist) piState.telemetry.omniLeaksBlocked += 1;
+    if (d < spatialField.profile.visionRadius * 0.72) nearbyCount++;
+    if (piCfg.perceptionStrictLocality && d > softScanRange) {
       continue;
     }
     if (d < nearestDist) {
@@ -4580,22 +4833,24 @@ function buildStimulusForSubject(
       nearestOther = other;
     }
   }
-  if (nearestOther && piCfg.perceptionStrictLocality) {
-    recordPerceivedEntity(
-      state,
-      subject.id,
-      nearestOther.id,
-      nearestOther.pos,
-      'direct_perception',
-      'self:vision',
-      clamp01(1 - (nearestDist / Math.max(1, visRange)) * 0.45),
-    );
-  }
 
-  const rel = nearestOther ? subject.relations[nearestOther.id] : undefined;
+  // Prefer the perceptually dominant perceived NPC (threat or social) when nearbyOther is purely a passive bystander
+  const salientNpcId =
+    domThreat && domThreat.kind === 'threat_npc' && domThreat.perceptualStrength >= 0.14
+      ? domThreat.id
+      : domSocial && (domSocial.kind === 'social_npc' || domSocial.kind === 'retreating_ally') && domSocial.perceptualStrength >= 0.14
+        ? domSocial.id
+        : nearestOther?.id;
+  const salientOther =
+    (salientNpcId && salientNpcId !== nearestOther?.id
+      ? state.subjects.find((o) => o.alive && o.id === salientNpcId)
+      : nearestOther) ?? nearestOther;
+  const salientDist = salientOther ? dist2(subject.pos, salientOther.pos) : nearestDist;
+
+  const rel = salientOther ? subject.relations[salientOther.id] : undefined;
   const hub = nearestHub ?? state.hubs[0];
   const localGrain = hub.stores.grain;
-  const visibility = clamp01(visRange / VISION_DAY_RADIUS);
+  const visibility = clamp01(spatialField.profile.lightingFactor * (0.45 + 0.55 * clamp01(visRange / VISION_DAY_RADIUS)));
 
   const isEnvoy = (state.envoys ?? []).some((e) => e.status === 'traveling' && e.envoyId === subject.id);
   const beaconFuelLow =
@@ -4604,24 +4859,43 @@ function buildStimulusForSubject(
   const wornRoadNearby = state.roads.some(
     (r) => (r.fromHubId === hub.id || r.toHubId === hub.id) && (r.wear >= 0.52 || r.blocked),
   );
-  const fairOpenNearby = (state.activeFairs ?? []).some(
-    (f) => f.endsTick > state.tick && dist2(f.pos ?? hub.pos, subject.pos) <= 55,
-  );
+  const fairOpenNearby =
+    spatialField.fairAttraction >= 0.12 ||
+    (state.activeFairs ?? []).some((f) => f.endsTick > state.tick && dist2(f.pos ?? hub.pos, subject.pos) <= 55);
 
-  // Pull active memes from RelationalComm (when enabled) + active concepts
+  // Pull active memes from BOTH RelationalComm and CulturalProfile (unified meme bridge) + active concepts
   const activeMemes: string[] = [];
   if (state.ablation.rzxMemesEnabled !== false) {
     if (state.relationalComm) {
       const rcActor = ensureRelationalCommState(state).actors[subject.id];
       if (rcActor?.memes) {
         for (const m of Object.values(rcActor.memes)) {
-          if (m.state === 'acquired' || m.state === 'mastered') activeMemes.push(m.tag);
+          if (m.state === 'acquired' || m.state === 'practiced' || m.state === 'mastered') {
+            if (!activeMemes.includes(m.tag)) activeMemes.push(m.tag);
+          }
           if (activeMemes.length >= 6) break;
         }
       }
     }
+    if (subject.culture?.memes) {
+      for (const cm of Object.values(subject.culture.memes)) {
+        if ((cm.stage === 'acquired' || cm.stage === 'understood') && !activeMemes.includes(cm.memeId)) {
+          activeMemes.push(cm.memeId);
+        }
+        if (activeMemes.length >= 8) break;
+      }
+    }
+    // Bridge acquired cultural cards into playable action card repertoire (without overriding existing cards)
+    if (subject.culture?.acquiredCulturalCards && subject.culture.acquiredCulturalCards.length > 0) {
+      if (!subject.actionCardRepertoire) subject.actionCardRepertoire = [];
+      for (const cardId of subject.culture.acquiredCulturalCards) {
+        if (!subject.actionCardRepertoire.includes(cardId)) {
+          subject.actionCardRepertoire.push(cardId);
+        }
+      }
+    }
     for (const c of subject.rzx.leftChannel.activeConcepts) {
-      if (activeMemes.length < 8 && !activeMemes.includes(c)) activeMemes.push(c);
+      if (activeMemes.length < 10 && !activeMemes.includes(c)) activeMemes.push(c);
     }
   }
 
@@ -4630,25 +4904,80 @@ function buildStimulusForSubject(
   if (localGrain < 18) perceivedEvents.push('deficit:grain');
   if (subject.energy < 0.35) perceivedEvents.push('need:hunger');
   if (hub.stores.timber < 8 || hub.stores.stone < 6) perceivedEvents.push('deficit:materials');
-  if (fairOpenNearby) perceivedEvents.push('social:fair');
+  if (spatialField.fairAttraction >= 0.14) perceivedEvents.push('social:fair');
   if (wornRoadNearby) perceivedEvents.push('infra:road_worn');
   if (beaconFuelLow) perceivedEvents.push('infra:beacon_low');
+  if (spatialField.retreatingAlly && spatialField.retreatingAlly.perceptualStrength >= 0.15) {
+    perceivedEvents.push('social:ally_retreat');
+  }
   const myFac = state.factions.find((f) => f.id === subject.factionId);
-  const otherFacId = nearestOther?.factionId;
+  const otherFacId = salientOther?.factionId;
   const atWar = Boolean(otherFacId && otherFacId !== subject.factionId && myFac?.diplomacy?.[otherFacId] === 'war');
-  const nearestOtherHostility = nearestOther
-    ? clamp01((atWar ? 0.85 : 0) + (rel?.wariness ?? 0) * 0.55 + ((nearestOther.aggression ?? 0) > 0.5 ? 0.25 : 0))
+  // Continuous spatially-weighted hostility (NOT a flat 0.85 cliff regardless of distance!)
+  const rawHostility = salientOther
+    ? clamp01((atWar ? 0.85 : 0) + (rel?.wariness ?? 0) * 0.55 + ((salientOther.aggression ?? 0) > 0.5 ? 0.25 : 0))
     : 0;
-  if (atWar) perceivedEvents.push('conflict:war');
+  const threatPerceptWeight = domThreat
+    ? clamp01(0.2 + 0.8 * domThreat.perceptualStrength * (0.45 + 0.55 * domThreat.motivationalRelevance))
+    : clamp01(spatialField.proximityResonance);
+  const nearestOtherHostility = clamp01(rawHostility * Math.max(threatPerceptWeight, domThreat ? domThreat.perceptualStrength : 0.15));
+  if (atWar && (domThreat?.perceptualStrength ?? 0) >= 0.15) perceivedEvents.push('conflict:war');
+
+  // Strictly observable cues from salient perceived other (zero telepathy into other's inner RZX!)
+  let nearestOtherApproaching = domThreat?.approaching ?? domSocial?.approaching ?? false;
+  let nearestOtherArmed = domThreat?.armed ?? domSocial?.armed ?? false;
+  if (salientOther && !domThreat && !domSocial && salientDist < softScanRange) {
+    const dxToMe = subject.pos.x - salientOther.pos.x;
+    const dzToMe = subject.pos.z - salientOther.pos.z;
+    const dotVel = salientOther.vel.x * dxToMe + salientOther.vel.z * dzToMe;
+    nearestOtherApproaching = dotVel > 0.25;
+    nearestOtherArmed = Boolean(
+      salientOther.silhouette === 'guard' ||
+      (salientOther.pack?.tools ?? 0) > 0 ||
+      salientOther.rzx.sharedIntent.actionKind === 'patrol',
+    );
+  }
+  const nearestOtherResentment = clamp01(rel?.resentment ?? 0);
+
+  // Local decree pressure known to subject (only locally known / enforced decrees in own hub/faction)
+  const activeDecrees = (state.governance?.decrees ?? []).filter(
+    (d) =>
+      (d.status === 'locally_known' || d.status === 'partially_enforced' || d.status === 'actively_enforced') &&
+      (d.targetHubId === undefined || d.targetHubId === hub.id || d.targetHubId === subject.homeHubId) &&
+      (d.issuerFactionId === undefined || d.issuerFactionId === subject.factionId),
+  );
+  const activeDecreeCount = activeDecrees.length;
+  const decreeCompliancePressure = clamp01(
+    activeDecrees.reduce((acc, d) => acc + (0.22 + (d.effectParams?.guardStrictnessDelta ?? 0) * 0.6 + (d.effectParams?.laborDrag ?? 0) * 0.4), 0),
+  );
+
+  // Own pack load ratio (strictly internal body proprioception)
+  const packWeight = computeNpcPackWeight(subject);
+  const packLoadRatio = clamp01(packWeight / (subject.pilotingTransportId ? 95 : 26));
+
+  // Local belief contradiction from subject's OWN subjective beliefs (zero global omniscience!)
+  let beliefContradiction = 0;
+  const ownBeliefs = ensureSocialEpistemicsState(state).beliefs[subject.id];
+  if (ownBeliefs && ownBeliefs.length > 0) {
+    let contested = 0;
+    for (let i = Math.max(0, ownBeliefs.length - 12); i < ownBeliefs.length; i++) {
+      const b = ownBeliefs[i];
+      if (b.stance === 'doubt' || b.stance === 'reject' || b.stance === 'misunderstood') contested++;
+    }
+    beliefContradiction = clamp01(contested * 0.24);
+  }
+
+  // Wire SubjectiveWorldModel / PredictiveCognition adjustments directly into RZX stimulus!
+  const predAdj = getLatestPredictiveAdjustments(state, subject.id);
 
   const localAllies = nearbyCount + 1;
-  const otherNearby = nearestOther
+  const otherNearby = salientOther
     ? (state.subjects.filter(
         (o) =>
           o.alive &&
-          o.factionId === nearestOther!.factionId &&
-          dist2(o.pos, nearestOther!.pos) <= 45 &&
-          (!piCfg.perceptionStrictLocality || dist2(subject.pos, o.pos) <= visRange),
+          o.factionId === salientOther!.factionId &&
+          dist2(o.pos, salientOther!.pos) <= 45 &&
+          (!piCfg.perceptionStrictLocality || dist2(subject.pos, o.pos) <= softScanRange),
       ).length || 1)
     : 1;
   const nearestOtherStrengthRatio = otherNearby / Math.max(1, localAllies);
@@ -4659,6 +4988,8 @@ function buildStimulusForSubject(
     hydration: subject.hydration,
     fatigue: subject.fatigue,
     warmth: subject.warmth,
+    integrity: subject.integrity,
+    packLoadRatio,
     localGrain,
     localTimber: hub.stores.timber,
     localStone: hub.stores.stone,
@@ -4675,14 +5006,20 @@ function buildStimulusForSubject(
     hasStoneRate: Boolean(hub.productionRate.stone),
     hasWaterRate: Boolean(hub.productionRate.water),
     nearbySubjectCount: nearbyCount,
-    nearestOtherId: nearestOther?.id,
-    nearestOtherDist: nearestDist,
+    nearestOtherId: salientOther?.id,
+    nearestOtherDist: salientDist,
     nearestOtherTrust: rel?.trust ?? 0.35,
     nearestOtherWariness: rel?.wariness ?? 0.15,
-    nearestOtherSpeaking: nearestOther ? nearestOther.talkPulse > 0.2 : false,
+    nearestOtherResentment,
+    nearestOtherSpeaking: salientOther ? salientOther.talkPulse > 0.2 : false,
+    nearestOtherApproaching,
+    nearestOtherArmed,
     beaconNearbyLit: hub.beaconLit,
     visibility,
-    noiseLevel: state.weather === 'heavy-fog' ? 0.55 : state.weather === 'amber-dusk' ? 0.35 : 0.2,
+    noiseLevel: clamp01(
+      (state.weather === 'heavy-fog' ? 0.55 : state.weather === 'amber-dusk' ? 0.35 : 0.2) +
+        spatialField.profile.ambientNoise * 0.4,
+    ),
     inCrisis: localGrain < 16 || subject.energy < 0.25 || subject.warmth < 0.3,
     pendingMandateText: pendingMandate?.perceivedText ?? pendingMandate?.text,
     pendingMandateKind: pendingMandate?.intentKind,
@@ -4695,6 +5032,48 @@ function buildStimulusForSubject(
     perceivedEvents,
     nearestOtherHostility,
     nearestOtherStrengthRatio,
+    activeDecreeCount,
+    decreeCompliancePressure,
+    beliefContradiction,
+    predictionAdjustments: predAdj?.adjustments,
+    predictionSummary: predAdj?.summary,
+    sensoryProfile: spatialField.profile,
+    spatialPercepts: spatialField.percepts,
+    dominantPercept: spatialField.dominantPercept,
+    dominantThreatPercept: spatialField.dominantThreat,
+    dominantOpportunityPercept: spatialField.dominantOpportunity,
+    dominantSocialPercept: spatialField.dominantSocial,
+    retreatingAllyPercept: spatialField.retreatingAlly,
+    spatialSocialDensity: spatialField.socialDensity,
+    spatialProximityResonance: spatialField.proximityResonance,
+    spatialPerceptualAmbiguity: spatialField.perceptualAmbiguity,
+    fairAttraction: spatialField.fairAttraction,
+    beaconPresence: spatialField.beaconPresence,
+    // Strictly observable displayed nonverbal expression of salientOther (NEVER masked internal feeling!)
+    nearestOtherDisplayedEmotion:
+      salientOther && salientDist <= visRange ? salientOther.rzx?.hesol?.regulation.displayedEmotion : undefined,
+    nearestOtherDisplayedValence:
+      salientOther && salientDist <= visRange && salientOther.rzx?.hesol
+        ? (() => {
+            const f = salientOther.rzx.hesol.nonverbal.facialExpression;
+            const i = salientOther.rzx.hesol.nonverbal.intensity;
+            if (f === 'smile' || f === 'affectionate' || f === 'proud' || f === 'confident') return i * 0.8;
+            if (f === 'frown' || f === 'irritated' || f === 'sad' || f === 'startled') return -i * 0.8;
+            return 0;
+          })()
+        : undefined,
+    nearestOtherDisplayedTension:
+      salientOther && salientDist <= visRange && salientOther.rzx?.hesol
+        ? salientOther.rzx.hesol.nonverbal.isMasked
+          ? 0.18
+          : salientOther.rzx.hesol.nonverbal.posture === 'defensive' || salientOther.rzx.hesol.nonverbal.posture === 'arguing' || salientOther.rzx.hesol.nonverbal.posture === 'nervous_fidget'
+            ? salientOther.rzx.hesol.nonverbal.intensity
+            : 0.2
+        : undefined,
+    nearestOtherDisplayedPosture:
+      salientOther && salientDist <= visRange ? salientOther.rzx?.hesol?.nonverbal.posture : undefined,
+    nearestOtherDisplayedGesture:
+      salientOther && salientDist <= visRange ? salientOther.rzx?.hesol?.nonverbal.gestureIntent : undefined,
   };
 }
 
@@ -4799,7 +5178,12 @@ export function stepWorld(state: WorldState, realDt: number): void {
   // Step universal decree governance, physical couriers, guards & autonomous NPC action cards
   const tGov0 = nowMs();
   if (state.governance) {
-    stepGovernanceSystem(state, dt);
+    stepGovernanceSystem(state, dt, (st, hId, tPos, nm, members, mType, reason, tHubId) =>
+      launchExpedition(st, hId, tPos, nm, members, 'autonomous', undefined, mType, {
+        targetHubId: tHubId,
+        reason,
+      }),
+    );
     const tAdv0 = nowMs();
     stepAdvisorSystem(state);
     subTiming.advisor += nowMs() - tAdv0;
@@ -5107,7 +5491,20 @@ export function stepWorld(state: WorldState, realDt: number): void {
     // Keep the living captain physically standing aboard the river barge
     captain.pos.x = barge.x;
     captain.pos.z = riverCenterZ(barge.x);
-    captain.rzx.sharedIntent.actionKind = 'pilot-transport';
+    if (captain.rzx.sharedIntent.actionKind !== 'pilot-transport') {
+      requestNpcDirective(state, captain, {
+        proposerModule: 'world:bargePilot',
+        actionKind: 'pilot-transport',
+        intentCategory: 'logistics',
+        targetId: barge.id,
+        priority: 0.8,
+        expectedOutcome: 0.78,
+        risk: 0.12,
+        reasonRu: `управление баржей «${barge.name}»`,
+        interruptible: false,
+        forceOnCrisisReflex: true,
+      });
+    }
     captain.activeConceptId = ACTION_CONCEPT_LEXICON['pilot-transport'].id;
   }
 
@@ -5121,9 +5518,8 @@ export function stepWorld(state: WorldState, realDt: number): void {
       env.status = 'lost';
       continue;
     }
-    subject.targetPos = { ...toHub.pos };
+    updateActiveExecutionTarget(subject, { ...toHub.pos }, toHub.id);
     subject.activeConceptId = ACTION_CONCEPT_LEXICON['escort-envoy'].id;
-    subject.rzx.sharedIntent.actionKind = 'escort-envoy';
     if (dist2(subject.pos, toHub.pos) <= toHub.radius + 6) {
       for (const k of ['grain', 'timber', 'stone', 'water', 'tools'] as const) {
         const gift = Math.min(subject.pack[k], env.cargo[k]);
@@ -5135,6 +5531,17 @@ export function stepWorld(state: WorldState, realDt: number): void {
       env.status = 'delivered';
       const rel = updateHubRelation(state, env.fromHubId, env.toHubId, 0.14, -0.28, 1);
       recordDeed(subject, `Вручил мирный дар «${toHub.name}»`, 0.9);
+      commitExecutionFeedback(state, subject, {
+        expected: 0.75,
+        actual: 0.9,
+        outcomeKind: 'success',
+        selfCaused: true,
+        actionKind: 'escort-envoy',
+        intentCategory: 'diplomatic',
+        note: `посольский дар доставлен в «${toHub.name}»`,
+        location: { ...toHub.pos },
+      });
+      recordMemeApplication(state, subject, ['diplomacy', 'escort-envoy', 'trade'], true);
       subject.rzx.lastUtterance = `Дар передан в «${toHub.name}».`;
       subject.rzx.lastUtteranceTick = state.tick;
       subject.talkPulse = 0.9;
@@ -5163,9 +5570,8 @@ export function stepWorld(state: WorldState, realDt: number): void {
       if (worker) worker.pendingRoadId = undefined;
       continue;
     }
-    worker.targetPos = { ...rep.targetPos };
+    updateActiveExecutionTarget(worker, { ...rep.targetPos }, road.id);
     worker.activeConceptId = ACTION_CONCEPT_LEXICON['repair-road'].id;
-    worker.rzx.sharedIntent.actionKind = 'repair-road';
     if (dist2(worker.pos, rep.targetPos) <= 10) {
       const used = Math.min(worker.pack.timber, rep.timberCarried);
       worker.pack.timber -= used;
@@ -5244,7 +5650,20 @@ export function stepWorld(state: WorldState, realDt: number): void {
 
     // Physical cart driver intent tag
     if (s.pilotingTransportId) {
-      s.rzx.sharedIntent.actionKind = 'pilot-transport';
+      if (s.rzx.sharedIntent.actionKind !== 'pilot-transport') {
+        requestNpcDirective(state, s, {
+          proposerModule: 'world:cartPilot',
+          actionKind: 'pilot-transport',
+          intentCategory: 'logistics',
+          targetId: s.pilotingTransportId,
+          priority: 0.8,
+          expectedOutcome: 0.78,
+          risk: 0.12,
+          reasonRu: 'ведение повозки',
+          interruptible: false,
+          forceOnCrisisReflex: true,
+        });
+      }
       s.activeConceptId = ACTION_CONCEPT_LEXICON['pilot-transport'].id;
     }
 
@@ -5254,14 +5673,23 @@ export function stepWorld(state: WorldState, realDt: number): void {
       if (!destHub) {
         s.pendingMigrationHubId = undefined;
       } else {
-        s.targetPos = { ...destHub.pos };
-        s.rzx.sharedIntent.actionKind = 'migrate';
+        updateActiveExecutionTarget(s, { ...destHub.pos }, destHub.id);
         s.activeConceptId = ACTION_CONCEPT_LEXICON.migrate.id;
         if (dist2(s.pos, destHub.pos) <= destHub.radius + 6) {
           s.homeHubId = destHub.id;
           s.pendingMigrationHubId = undefined;
           s.arrivedTick = state.tick;
           recordDeed(s, `Переселился в «${destHub.name}»`, 0.35);
+          commitExecutionFeedback(state, s, {
+            expected: 0.7,
+            actual: 0.85,
+            outcomeKind: 'success',
+            selfCaused: true,
+            actionKind: 'migrate',
+            intentCategory: 'explore',
+            note: `переселение в «${destHub.name}» завершено`,
+            location: { ...destHub.pos },
+          });
         }
       }
     }
@@ -5272,7 +5700,7 @@ export function stepWorld(state: WorldState, realDt: number): void {
       if (!aidHub) {
         s.pendingAidHubId = undefined;
       } else {
-        s.targetPos = { ...aidHub.pos };
+        updateActiveExecutionTarget(s, { ...aidHub.pos }, aidHub.id);
         if (dist2(s.pos, aidHub.pos) <= aidHub.radius + 6) {
           const aidGrain = Math.max(0, s.pack.grain - 2);
           if (aidGrain > 0) {
@@ -5379,7 +5807,7 @@ export function stepWorld(state: WorldState, realDt: number): void {
       if (mandate) {
         const dest = state.subjects.find((x) => x.id === mandate.targetSubjectId && x.alive);
         if (dest) {
-          s.targetPos = { ...dest.pos };
+          updateActiveExecutionTarget(s, { ...dest.pos }, dest.id);
           mandate.pos = { ...s.pos };
           if (dist2(s.pos, dest.pos) < 5.5) {
             s.carriedMessageIds.shift();
@@ -5420,18 +5848,52 @@ export function stepWorld(state: WorldState, realDt: number): void {
           threatNear: s.rzx.limbic.threat > 0.45,
         });
         const moveSpeed = moveProfile.effectiveSpeed * expPace;
-        s.vel.x = (dx / d) * moveSpeed;
-        s.vel.z = (dz / d) * moveSpeed;
+        // Physically-grounded movement & turning inertia (NO cognitive decision locking!):
+        // heavy pack / fatigue slows braking & acceleration so sudden intent shifts curve smoothly
+        // instead of snapping velocity 180° in a single tick.
+        const desiredVx = (dx / d) * moveSpeed;
+        const desiredVz = (dz / d) * moveSpeed;
+        const packRatio = clamp01(moveProfile.carriedWeight / Math.max(1, moveProfile.effectiveCapacity));
+        const accelRate = Math.max(1.2, 3.6 - packRatio * 1.15 - s.fatigue * 0.85);
+        const blend = clamp01(1 - Math.exp(-accelRate * dt));
+        const curSpeed = Math.hypot(s.vel.x, s.vel.z);
+        if (curSpeed < 0.05) {
+          // Starting from standstill accelerates smoothly from rest
+          const startBlend = clamp01(blend * 1.15);
+          s.vel.x = desiredVx * startBlend;
+          s.vel.z = desiredVz * startBlend;
+        } else {
+          s.vel.x = s.vel.x + (desiredVx - s.vel.x) * blend;
+          s.vel.z = s.vel.z + (desiredVz - s.vel.z) * blend;
+        }
+        const nextSpeed = Math.hypot(s.vel.x, s.vel.z);
+        if (nextSpeed > moveSpeed * 1.05) {
+          const clampScale = moveSpeed / nextSpeed;
+          s.vel.x *= clampScale;
+          s.vel.z *= clampScale;
+        }
         s.pos.x += s.vel.x * dt;
         s.pos.z += s.vel.z * dt;
-        s.heading = Math.atan2(s.vel.x, s.vel.z);
-        s.gaitPhase += moveSpeed * dt * 2.8;
+        if (nextSpeed > 0.08) {
+          const desiredHeading = Math.atan2(s.vel.x, s.vel.z);
+          let dh = desiredHeading - (s.heading ?? desiredHeading);
+          while (dh > Math.PI) dh -= Math.PI * 2;
+          while (dh < -Math.PI) dh += Math.PI * 2;
+          const maxTurn = Math.max(0.45, (4.4 - packRatio * 1.3) * dt);
+          s.heading = (s.heading ?? desiredHeading) + Math.max(-maxTurn, Math.min(maxTurn, dh));
+        }
+        s.gaitPhase += nextSpeed * dt * 2.8;
         if (!useSurvivalAutonomy) {
           s.fatigue = clamp01(s.fatigue + dt * moveProfile.energyDrainPerTick);
         }
       } else {
-        s.vel.x = 0;
-        s.vel.z = 0;
+        // Gentle physical deceleration at waypoint
+        s.vel.x *= 0.35;
+        s.vel.z *= 0.35;
+        if (Math.hypot(s.vel.x, s.vel.z) < 0.05) {
+          s.vel.x = 0;
+          s.vel.z = 0;
+        }
         s.dwellTimer -= dt;
         if (!useSurvivalAutonomy) s.fatigue = clamp01(s.fatigue - dt * 0.025);
         if (s.dwellTimer <= 0 && runCognitiveTick) {
@@ -5470,10 +5932,16 @@ export function stepWorld(state: WorldState, realDt: number): void {
               actual = 0.74;
             }
           } else if (act === 'draw-water' && nearestHub && nearestHub.productionRate.water) {
-            nearestHub.stores.water = Math.min(200, nearestHub.stores.water + 2.6);
-            actual = 0.78;
+            if (dist2(s.pos, nearestHub.pos) <= nearestHub.radius + 18 || distanceToRiver(s.pos.x, s.pos.z) <= 22) {
+              nearestHub.stores.water = Math.min(200, nearestHub.stores.water + 2.6);
+              actual = 0.78;
+            } else {
+              updateActiveExecutionTarget(s, { ...nearestHub.pos }, nearestHub.id);
+              actual = 0.35;
+            }
           } else if (act === 'craft-tools' && nearestHub) {
-            if ((nearestHub.workshopLevel ?? 0.45) > 0.3 && nearestHub.stores.tools < 16 && nearestHub.stores.timber >= 14 && nearestHub.stores.stone >= 10) {
+            const atWorkshop = dist2(s.pos, nearestHub.pos) <= nearestHub.radius + 18;
+            if (atWorkshop && (nearestHub.workshopLevel ?? 0.45) > 0.3 && nearestHub.stores.tools < 16 && nearestHub.stores.timber >= 14 && nearestHub.stores.stone >= 10) {
               nearestHub.stores.timber -= 2;
               nearestHub.stores.stone -= 1;
               nearestHub.stores.tools += 1;
@@ -5483,11 +5951,15 @@ export function stepWorld(state: WorldState, realDt: number): void {
               s.talkPulse = 0.6;
               actual = 0.88;
             } else {
+              if (!atWorkshop) updateActiveExecutionTarget(s, { ...nearestHub.pos }, nearestHub.id);
               actual = 0.28;
             }
           } else if (act === 'tend-beacon' && nearestHub) {
-            const lowFb = (state.fieldBeacons ?? []).find((fb) => fb.lit && fb.originHubId === nearestHub.id && fb.fuel < 0.38);
-            if (nearestHub.beaconLit && nearestHub.beaconFuel < 0.45 && nearestHub.stores.timber >= 2) {
+            const atHubBeacon = dist2(s.pos, nearestHub.pos) <= nearestHub.radius + 20;
+            const lowFb = (state.fieldBeacons ?? []).find(
+              (fb) => fb.lit && fb.originHubId === nearestHub.id && fb.fuel < 0.38 && dist2(s.pos, fb.pos) <= 24,
+            );
+            if (atHubBeacon && nearestHub.beaconLit && nearestHub.beaconFuel < 0.45 && nearestHub.stores.timber >= 2) {
               nearestHub.stores.timber -= 2;
               nearestHub.beaconFuel = Math.min(1, nearestHub.beaconFuel + 0.65);
               state.beaconsTendedCount = (state.beaconsTendedCount ?? 0) + 1;
@@ -5500,6 +5972,7 @@ export function stepWorld(state: WorldState, realDt: number): void {
               if (state.autoStats) state.autoStats.beaconTends = (state.autoStats.beaconTends ?? 0) + 1;
               actual = 0.82;
             } else {
+              if (!atHubBeacon) updateActiveExecutionTarget(s, { ...nearestHub.pos }, nearestHub.id);
               actual = 0.32;
             }
           } else if (act === 'trade-fair') {
@@ -5533,7 +6006,8 @@ export function stepWorld(state: WorldState, realDt: number): void {
               actual = 0.86;
             }
           } else if (act === 'build' && nearestHub) {
-            if (nearestHub.stores.timber >= 2 && nearestHub.stores.stone >= 1) {
+            const atHubSite = dist2(s.pos, nearestHub.pos) <= nearestHub.radius + 20;
+            if (atHubSite && nearestHub.stores.timber >= 2 && nearestHub.stores.stone >= 1) {
               nearestHub.stores.timber -= 2;
               nearestHub.stores.stone -= 1;
               const hasTools = nearestHub.stores.tools >= 1;
@@ -5548,21 +6022,28 @@ export function stepWorld(state: WorldState, realDt: number): void {
               }
               actual = hasTools ? 0.85 : 0.45;
             } else {
-              actual = 0.22; // material deficit surprise!
+              if (!atHubSite) updateActiveExecutionTarget(s, { ...nearestHub.pos }, nearestHub.id);
+              actual = 0.22; // material deficit or not at build site!
             }
           } else if (act === 'rest') {
             s.fatigue = clamp01(s.fatigue - 0.35);
             actual = 0.8;
           }
 
-          s.rzx = applyFeedbackLoop(
-            s.rzx,
-            state.tick,
+          const externalSurprise =
+            (act === 'forage' && Boolean(state.ablation.grainScarcity)) ||
+            (act === 'build' && actual < 0.3);
+          commitExecutionFeedback(state, s, {
             expected,
             actual,
-            `${actionLabelRu(act)}: ожид. ${Math.round(expected * 100)}% / факт ${Math.round(actual * 100)}%`,
-            state.ablation.feedbackEnabled,
-          );
+            outcomeKind: actual >= 0.6 ? 'success' : actual >= 0.35 ? 'partial' : externalSurprise ? 'world_surprise' : 'failure',
+            selfCaused: !externalSurprise,
+            externalFactor: externalSurprise ? 'локальный дефицит ресурсов' : undefined,
+            actionKind: act,
+            note: `${actionLabelRu(act)}: ожид. ${Math.round(expected * 100)}% / факт ${Math.round(actual * 100)}%`,
+            location: { ...s.pos },
+          });
+          recordMemeApplication(state, s, [act, ACTION_CONCEPT_LEXICON[act].id], actual >= 0.5);
           completeActiveTaskAndMaybeResume(state, s, actual >= 0.35 ? 'completed' : 'cancelled');
 
           // Pick next contextual destination around home or neighbor hub (unless committed to an active expedition)
@@ -5571,17 +6052,21 @@ export function stepWorld(state: WorldState, realDt: number): void {
             : undefined;
           if (activeExp) {
             const activeCamp = useSurvivalAutonomy ? ensureSurvivalState(state).camps[activeExp.id] : undefined;
-            if (!activeCamp?.active) s.targetPos = { ...activeExp.targetPos };
+            if (!activeCamp?.active) updateActiveExecutionTarget(s, { ...activeExp.targetPos }, activeExp.id);
             s.dwellTimer = 0.8;
           } else {
             const home = getHubById(state, s.homeHubId) ?? nearestHub;
             if (act === 'haul' || act === 'deliver') {
               const otherHub = state.hubs[(hashString(s.id) + state.tick) % state.hubs.length];
-              s.targetPos = { x: otherHub.pos.x + (Math.sin(state.tick * 0.7) * 5), z: otherHub.pos.z + (Math.cos(state.tick * 0.7) * 5) };
+              updateActiveExecutionTarget(
+                s,
+                { x: otherHub.pos.x + (Math.sin(state.tick * 0.7) * 5), z: otherHub.pos.z + (Math.cos(state.tick * 0.7) * 5) },
+                otherHub.id,
+              );
             } else {
               const angle = hashString(s.id) * 0.1 + state.tick * 0.9;
               const r = act === 'patrol' || act === 'observe' ? home.radius * 0.92 : home.radius * 0.52;
-              s.targetPos = { x: home.pos.x + Math.cos(angle) * r, z: home.pos.z + Math.sin(angle) * r };
+              updateActiveExecutionTarget(s, { x: home.pos.x + Math.cos(angle) * r, z: home.pos.z + Math.sin(angle) * r }, home.id);
             }
             s.dwellTimer = 2.0 + ((hashString(s.id) + state.tick) % 5);
           }
@@ -5635,10 +6120,9 @@ export function stepWorld(state: WorldState, realDt: number): void {
         : 0.012;
       s.integrity = clamp01(s.integrity - dt * dmgRate);
       if (s.integrity <= 0.01) {
-        s.alive = false;
         const dCat = isDehydrated ? 'dehydration' : isStarving ? 'starvation' : isExhausted ? 'exhaustion' : 'other';
         const dLabel = isDehydrated ? 'обезвоживания' : isStarving ? 'голода' : isExhausted ? 'истощения' : 'холода';
-        dropAllNpcCargoOnDeath(state, s, `Погиб от ${dLabel}`);
+        finalizeNpcDeathCleanup(state, s, `Погиб от ${dLabel}`);
         recordSubjectDeathForUndead(state, s);
         registerCorpseFromDeath(state, s, `Погиб от ${dLabel} возле «${nearestHub.name}».`);
         recordDeathDiagnostic(
@@ -5655,11 +6139,11 @@ export function stepWorld(state: WorldState, realDt: number): void {
           location: { ...s.pos },
           causeIds: [],
           objectiveSummary: `${s.name} погиб от ${dLabel} возле «${nearestHub.name}».`,
-          perceivedSummary: 'Связанные жители запомнят утрату и усилят осторожность.',
+          perceivedSummary: 'Находившиеся рядом свидетели запомнят утрату и усилят осторожность.',
           mechanism: 'Физическая непрерывность состояния организма',
         });
         for (const peer of state.subjects) {
-          if (peer.alive && peer.relations[s.id]) {
+          if (peer.alive && peer.relations[s.id] && dist2(peer.pos, s.pos) <= 44) {
             enqueueRzxEvent(state, peer, 'ally_death', s.id, s.name);
             pushMemory(
               peer,
@@ -5786,6 +6270,15 @@ export function stepWorld(state: WorldState, realDt: number): void {
         const prevActionKind = s.rzx.sharedIntent.actionKind;
         stepPerceptionDecay(state, s);
         perceiveSocialPredictiveSignals(state, s, HEARING_RADIUS, getVisibilityRange(state));
+        if (state.ablation.hesolEnabled !== false) {
+          stepHesolEmotionalDynamics(state, s, dt * Math.max(1, stateAge));
+          if (stimulus.nearestOtherId && stimulus.nearestOtherDist <= getVisibilityRange(state) * 0.85) {
+            reactivateEmotionalMemories(state, s, {
+              cueActorId: stimulus.nearestOtherId,
+              cueTags: [nearestHub.id],
+            });
+          }
+        }
         const res = stepRzxCognition(
           s,
           stimulus,
@@ -5799,22 +6292,82 @@ export function stepWorld(state: WorldState, realDt: number): void {
           ensureCoEvolutionTelemetry(state).pfcOverridesObserved += 1;
         }
         const chosenAct = res.state.sharedIntent.actionKind;
+        // Propagate spatially-grounded RZX target smoothly into physical navigation when no expedition/reflex overrides it
+        if (
+          res.state.sharedIntent.targetPos &&
+          !s.expeditionId &&
+          !s.pilotingTransportId &&
+          s.carriedMessageIds.length === 0 &&
+          (!s.rzx.activeExecutionPlan?.isReflex || state.tick - s.rzx.activeExecutionPlan.startedTick > 10)
+        ) {
+          if (
+            chosenAct === 'withdraw' ||
+            chosenAct === 'observe' ||
+            chosenAct === 'trade-fair' ||
+            chosenAct === 'converse' ||
+            (chosenAct === 'patrol' && Boolean(stimulus.dominantThreatPercept))
+          ) {
+            updateActiveExecutionTarget(s, { ...res.state.sharedIntent.targetPos }, res.state.sharedIntent.targetId, state.tick);
+          }
+        }
+        const threatScale = stimulus.dominantThreatPercept
+          ? stimulus.dominantThreatPercept.perceptualStrength * stimulus.dominantThreatPercept.motivationalRelevance
+          : stimulus.nearestOtherWariness * (stimulus.spatialProximityResonance ?? 0.4);
         const predMot = evaluatePredictiveMotivation(state, s, {
           subjectAction: chosenAct,
           contextLabelRu: actionLabelRu(chosenAct),
           expectedResourceGain: chosenAct === 'forage' || chosenAct === 'fell-timber' || chosenAct === 'quarry-stone' ? 3.5 : 0,
-          expectedDamage: stimulus.inCrisis ? 0.35 : stimulus.nearestOtherWariness * 0.45,
+          expectedDamage: clamp01((stimulus.inCrisis ? 0.25 : 0) + threatScale * 0.55),
           expectedSocialGain: chosenAct === 'converse' || chosenAct === 'trade-fair' || chosenAct === 'escort-envoy' ? 0.4 : 0,
-          informationQuality: stimulus.nearestOtherId ? clamp01(1 - stimulus.nearestOtherDist / Math.max(1, getVisibilityRange(state))) : 0.45,
-          isDuelOrSpectacle: chosenAct === 'patrol' && ((s.aggression ?? 0) > 0.65 || stimulus.nearestOtherWariness > 0.55),
+          informationQuality: stimulus.dominantPercept?.perceptualConfidence ?? clamp01(stimulus.visibility),
+          isDuelOrSpectacle: chosenAct === 'patrol' && ((s.aggression ?? 0) > 0.65 || threatScale > 0.42),
         });
-        if (predMot.direction === 'withdraw_avoid' && chosenAct !== 'withdraw' && chosenAct !== 'rest') {
-          if (s.rzx.limbic.threat > 0.58 || s.integrity < 0.45) {
-            s.rzx.sharedIntent.actionKind = 'withdraw';
+        if (predMot.direction === 'withdraw_avoid') {
+          // Emit observable retreat posture/warning so nearby peers perceive and react individually via RZX!
+          emitSocialPredictiveSignal(state, s, predMot, 'gesture');
+          if (chosenAct !== 'withdraw' && chosenAct !== 'rest' && (s.rzx.limbic.threat > 0.58 || s.integrity < 0.45)) {
+            requestNpcDirective(state, s, {
+              proposerModule: 'world:predictiveMotivation',
+              actionKind: 'withdraw',
+              intentCategory: 'retreat',
+              targetPos: res.state.sharedIntent.targetPos,
+              priority: 0.84,
+              expectedOutcome: 0.65,
+              risk: 0.2,
+              reasonRu: predMot.selectedReaction,
+              forceOnCrisisReflex: true,
+            });
           }
         } else if (predMot.direction === 'support_stimulate' || predMot.direction === 'initiate_provoke' || predMot.direction === 'warn_dissuade') {
           if (res.utterance || chosenAct === 'converse' || chosenAct === 'patrol' || chosenAct === 'trade-fair') {
             emitSocialPredictiveSignal(state, s, predMot, 'speech');
+          }
+        }
+        // Wire Need Acquisition Strategy into autonomous food/tool need arbitration
+        if ((s.energy < 0.42 || nearestHub.stores.grain < 14) && getPredictiveIntegrationConfig(state).needAcquisitionStrategy) {
+          const se = state.settlementEconomy as { inventories?: Record<string, { gold?: number }> } | undefined;
+          const ownGold = se?.inventories?.[s.id]?.gold ?? 0;
+          const needDec = evaluateNeedAcquisitionStrategy(state, s, 'grain', {
+            freeAvailable: nearestHub.stores.grain >= 6,
+            sellerAvailable: Boolean(stimulus.fairOpenNearby || stimulus.nearbySubjectCount >= 2),
+            goldAvailable: ownGold,
+            price: 6,
+            canCraft: false,
+            craftTimeTicks: 24,
+            ownerPresent: stimulus.nearbySubjectCount > 0,
+            targetStrengthRatio: stimulus.nearestOtherStrengthRatio ?? 1,
+            trustInSeller: stimulus.nearestOtherTrust,
+          });
+          if (needDec.chosenMethod === 'buy' && stimulus.fairOpenNearby) {
+            requestNpcDirective(state, s, {
+              proposerModule: 'world:needAcquisition',
+              actionKind: 'trade-fair',
+              intentCategory: 'trade',
+              priority: 0.68,
+              expectedOutcome: 0.72,
+              risk: 0.12,
+              reasonRu: 'стратегия добычи пищи: покупка',
+            });
           }
         }
         if (s.rzx.sharedIntent.actionKind !== prevActionKind) {
@@ -5875,74 +6428,101 @@ export function stepWorld(state: WorldState, realDt: number): void {
             }
             if (listener) {
               s.lastConverseTick = state.tick;
-              updateAsymmetricRelation(s, listener.id, state.tick, 0.04, 0.02);
-              updateAsymmetricRelation(listener, s.id, state.tick, 0.05, 0.015);
-              enqueueRzxEvent(state, listener, 'social_interaction', s.id);
+              const useUcolAoe =
+                state.ablation.relationalCommunicationEnabled !== false &&
+                state.ablation.ucolAoeEnabled !== false;
 
               const shareMem = s.memories[s.memories.length - 1];
-              if (shareMem && state.ablation.memoryEnabled) {
-                const drifted = state.ablation.infoLocalityEnabled
-                  ? mutateRumorText(shareMem.summary, shareMem.hopCount + 1, hashString(listener.id) + state.tick)
-                  : { text: shareMem.summary, mutated: false };
-                pushMemory(
-                  listener,
-                  {
-                    tick: state.tick,
-                    channel: drifted.mutated ? 'rumor' : 'social',
-                    summary: drifted.text,
-                    objectiveEventId: shareMem.objectiveEventId,
-                    sourceId: s.id,
-                    hopCount: shareMem.hopCount + 1,
-                    confidence: clamp01(shareMem.confidence * 0.84),
-                    emotionalCharge: shareMem.emotionalCharge * 0.9,
-                    salience: shareMem.salience * 0.85,
-                    location: shareMem.location,
-                    mutated: drifted.mutated,
-                  },
-                  state.ablation.memoryEnabled,
-                  uidMem,
+              if (useUcolAoe) {
+                // Physical UCOL Spatial AOE emission — NO direct 1-to-1 bypass!
+                const hesolTone = s.rzx.hesol?.regulation.displayedEmotion;
+                const mappedTone: 'calm' | 'alarmed' | 'angry' | 'joyful' | 'mocking' | 'sad' | 'neutral' =
+                  hesolTone === 'joy' || hesolTone === 'delight' || hesolTone === 'amusement' || hesolTone === 'euphoria'
+                    ? 'joyful'
+                    : hesolTone === 'anger' || hesolTone === 'irritation' || hesolTone === 'contempt'
+                      ? 'angry'
+                      : hesolTone === 'fear' || hesolTone === 'anxiety' || hesolTone === 'panic' || hesolTone === 'shock'
+                        ? 'alarmed'
+                        : hesolTone === 'sadness' || hesolTone === 'grief' || hesolTone === 'loneliness'
+                          ? 'sad'
+                          : s.rzx.limbic.threat > 0.48
+                            ? 'alarmed'
+                            : s.rzx.limbic.valence > 0.25
+                              ? 'calm'
+                              : 'neutral';
+                const hasShareableMem = Boolean(
+                  shareMem && state.ablation.memoryEnabled && (shareMem.salience >= 0.48 || shareMem.channel === 'rumor') && shareMem.hopCount < 5,
                 );
-
-                // Unified rumor channel: mirror salient or rumor memories using a stable factKey
-                // so retells advance existing chains instead of spawning duplicate RumorChains on every hop.
-                if (
-                  state.ablation.relationalCommunicationEnabled !== false &&
-                  (shareMem.salience >= 0.58 || shareMem.channel === 'rumor') &&
-                  shareMem.hopCount < 5
-                ) {
-                  const stableFactKey = shareMem.objectiveEventId
-                    ? `ev:${shareMem.objectiveEventId}`
-                    : `sum:${hashString(shareMem.summary.replace(/^Говорят, что |^Пересказывают: /i, '').slice(0, 48))}`;
-                  emitSemanticMessage(state, s, {
-                    category: 'past_event',
-                    speechAct: drifted.mutated ? 'share_rumor' : 'tell',
-                    style: 'normal',
-                    originEventId: shareMem.objectiveEventId,
-                    originatorId: shareMem.sourceId,
-                    transmissionChain: [shareMem.sourceId, s.id],
-                    hopCount: shareMem.hopCount + 1,
-                    sourceKind: 'rumor',
-                    distortionLevel: drifted.mutated ? 0.28 : 0.06,
-                    claimedFactKey: stableFactKey,
-                    claimedValue: drifted.text,
-                    confidence: clamp01(shareMem.confidence * 0.84),
-                    tags: ['слух', 'пересказ', drifted.mutated ? 'искажение' : 'память'],
-                    summaryRu: drifted.text,
-                    emotionTone: shareMem.emotionalCharge < -0.2 ? 'alarmed' : 'neutral',
-                    urgency: clamp01(shareMem.salience * 0.7),
-                  });
+                const drifted = hasShareableMem && shareMem
+                  ? (state.ablation.infoLocalityEnabled
+                      ? mutateRumorText(shareMem.summary, shareMem.hopCount + 1, hashString(s.id) + state.tick)
+                      : { text: shareMem.summary, mutated: false })
+                  : undefined;
+                const stableFactKey = hasShareableMem && shareMem
+                  ? (shareMem.objectiveEventId
+                      ? `ev:${shareMem.objectiveEventId}`
+                      : `sum:${hashString(shareMem.summary.replace(/^Говорят, что |^Пересказывают: /i, '').slice(0, 48))}`)
+                  : undefined;
+                emitSemanticMessage(state, s, {
+                  category: hasShareableMem ? 'past_event' : 'emotion_expression',
+                  speechAct: hasShareableMem ? (drifted?.mutated ? 'share_rumor' : 'tell') : 'tell',
+                  style: s.rzx.limbic.threat > 0.62 ? 'shout' : 'normal',
+                  intendedTargetIds: [listener.id],
+                  originEventId: shareMem?.objectiveEventId,
+                  originatorId: shareMem?.sourceId ?? s.id,
+                  transmissionChain: shareMem ? [shareMem.sourceId, s.id] : [s.id],
+                  hopCount: shareMem ? shareMem.hopCount + 1 : 0,
+                  sourceKind: hasShareableMem ? 'rumor' : 'direct',
+                  distortionLevel: drifted?.mutated ? 0.26 : 0.04,
+                  claimedFactKey: stableFactKey,
+                  claimedValue: drifted?.text ?? res.utterance,
+                  confidence: shareMem ? clamp01(shareMem.confidence * 0.86) : clamp01(s.rzx.sharedIntent.confidence),
+                  tags: hasShareableMem ? ['слух', 'пересказ', drifted?.mutated ? 'искажение' : 'память'] : ['речь', 'rzx'],
+                  summaryRu: drifted?.text ?? res.utterance,
+                  emotionTone: mappedTone,
+                  urgency: clamp01(Math.max(s.rzx.limbic.threat, s.rzx.limbic.arousal * 0.7)),
+                });
+              } else {
+                // Legacy non-AOE path strictly preserved for ablation comparison (ucolAoeEnabled: false)
+                updateAsymmetricRelation(s, listener.id, state.tick, 0.04, 0.02);
+                updateAsymmetricRelation(listener, s.id, state.tick, 0.05, 0.015);
+                enqueueRzxEvent(state, listener, 'social_interaction', s.id);
+                if (stimulus.nearestOtherId && stimulus.nearestOtherId !== listener.id) {
+                  reportEntityLocationViaSpeech(state, s, listener, stimulus.nearestOtherId);
                 }
-
-                if (drifted.mutated && state.causalLog.length > 0 && (state.tick % 8 === 0)) {
-                  pushCausal(state, {
-                    kind: 'rumor',
-                    actorIds: [s.id, listener.id],
-                    location: { ...s.pos },
-                    causeIds: [],
-                    objectiveSummary: `${s.name} передал сведение ${listener.name} (перескок #${shareMem.hopCount + 1}) — смысл исказился.`,
-                    perceivedSummary: `${listener.name} запомнил: «${drifted.text}»`,
-                    mechanism: 'Информационная локальность и мутация слуха (единый канал)',
-                  });
+                if (shareMem && state.ablation.memoryEnabled) {
+                  const drifted = state.ablation.infoLocalityEnabled
+                    ? mutateRumorText(shareMem.summary, shareMem.hopCount + 1, hashString(listener.id) + state.tick)
+                    : { text: shareMem.summary, mutated: false };
+                  pushMemory(
+                    listener,
+                    {
+                      tick: state.tick,
+                      channel: drifted.mutated ? 'rumor' : 'social',
+                      summary: drifted.text,
+                      objectiveEventId: shareMem.objectiveEventId,
+                      sourceId: s.id,
+                      hopCount: shareMem.hopCount + 1,
+                      confidence: clamp01(shareMem.confidence * 0.84),
+                      emotionalCharge: shareMem.emotionalCharge * 0.9,
+                      salience: shareMem.salience * 0.85,
+                      location: shareMem.location,
+                      mutated: drifted.mutated,
+                    },
+                    state.ablation.memoryEnabled,
+                    uidMem,
+                  );
+                  if (drifted.mutated && state.causalLog.length > 0 && (state.tick % 8 === 0)) {
+                    pushCausal(state, {
+                      kind: 'rumor',
+                      actorIds: [s.id, listener.id],
+                      location: { ...s.pos },
+                      causeIds: [],
+                      objectiveSummary: `${s.name} передал сведение ${listener.name} (перескок #${shareMem.hopCount + 1}) — смысл исказился.`,
+                      perceivedSummary: `${listener.name} запомнил: «${drifted.text}»`,
+                      mechanism: 'Информационная локальность и мутация слуха (единый канал)',
+                    });
+                  }
                 }
               }
             }
@@ -5965,13 +6545,11 @@ export function stepWorld(state: WorldState, realDt: number): void {
       }
     }
 
-    // 4. Independent Memory Integration cadence (gentle forgetting)
+    // 4. Independent Memory Integration cadence (unified lifecycle: decay, consolidation, forgetting)
     if (state.ablation.memoryEnabled && state.tick - sched.lastMemoryTick >= cfg.memoryIntegrationInterval) {
       const tMem0 = nowMs();
       sched.lastMemoryTick = state.tick;
-      for (const m of s.memories) {
-        m.confidence = Math.max(0.08, m.confidence - 0.004 * Math.min(4, cfg.memoryIntegrationInterval / 4));
-      }
+      stepMemoryLifecycle(s, state.tick, state.ablation.memoryEnabled);
       subTiming.memory += nowMs() - tMem0;
     }
   }
@@ -6005,13 +6583,23 @@ export function stepWorld(state: WorldState, realDt: number): void {
     if (isSurvivalAutonomyEnabled(state) && exp.status === 'traveling') {
       stepExpeditionLogistics(state, exp, members);
     }
-    const arrivedCount = members.filter((m) => dist2(m.pos, exp.targetPos) < 8.5).length;
+    const activeExpCamp = isSurvivalAutonomyEnabled(state) ? ensureSurvivalState(state).camps[exp.id] : undefined;
+    if (!activeExpCamp?.active) {
+      for (const m of members) {
+        const plan = m.rzx?.activeExecutionPlan;
+        const inActiveReflex = Boolean(plan?.isReflex && state.tick - plan.startedTick <= (plan.expectedDurationTicks || 14));
+        if (!inActiveReflex && (!m.targetPos || dist2(m.targetPos, exp.targetPos) > 12)) {
+          updateActiveExecutionTarget(m, { ...exp.targetPos }, exp.id, state.tick);
+        }
+      }
+    }
+    const arrivedCount = members.filter((m) => dist2(m.pos, exp.targetPos) < 14).length;
     if (exp.status === 'traveling' && arrivedCount >= 1) {
       exp.status = 'building';
     }
     if (exp.status === 'building') {
       const mType = exp.missionType ?? 'colonization';
-      exp.progress = clamp01(exp.progress + dt * (mType === 'colonization' ? 0.045 : 0.12) * arrivedCount);
+      exp.progress = clamp01(exp.progress + dt * (mType === 'colonization' ? 0.085 : 0.16) * Math.max(1, arrivedCount));
       if (exp.progress >= 1) {
         const originHub = getHubById(state, exp.originHubId);
         const ownerSpecies = originHub?.foundingSpecies ?? members[0]?.species ?? 'human';
@@ -6020,7 +6608,7 @@ export function stepWorld(state: WorldState, realDt: number): void {
         if (mType !== 'colonization') {
           if (mType === 'recon') {
             for (const hub of state.hubs) {
-              if (dist2(hub.pos, exp.targetPos) <= 280) {
+              if (dist2(hub.pos, exp.targetPos) <= 360) {
                 recordNpcDirectObservation(
                   state,
                   members[0],
@@ -6030,6 +6618,8 @@ export function stepWorld(state: WorldState, realDt: number): void {
                   hub.pos,
                   { factionIdHint: hub.factionId, statusHint: hub.lifecycleStatus ?? 'stable' },
                 );
+                // Populate real political memory (`knownHubIds`) for the dispatching settlement so diplomacy & trade can begin!
+                registerDiscoveredHubForSettlement(state, exp.originHubId, hub.id, false);
               }
             }
             for (const bf of state.battlefields ?? []) {
@@ -6066,7 +6656,18 @@ export function stepWorld(state: WorldState, realDt: number): void {
             if (getPredictiveIntegrationConfig(state).physicalLogisticsAndRuinRepair) {
               for (const m of members) {
                 m.pack.grain = Number((m.pack.grain + share).toFixed(2));
-                m.targetPos = { ...originHub.pos };
+                requestNpcDirective(state, m, {
+                  proposerModule: 'world:huntingReturn',
+                  actionKind: 'haul',
+                  intentCategory: 'logistics',
+                  targetId: originHub.id,
+                  targetPos: { ...originHub.pos },
+                  priority: 0.78,
+                  expectedOutcome: 0.82,
+                  risk: 0.14,
+                  reasonRu: 'возвращение с охотничьей добычей',
+                  forceOnCrisisReflex: true,
+                });
               }
             } else {
               originHub.trophyMeat = (originHub.trophyMeat ?? 0) + 6;
@@ -6125,6 +6726,7 @@ export function stepWorld(state: WorldState, realDt: number): void {
           isEmergent: true,
           foundedTick: state.tick,
           factionId: originHub?.factionId ?? 'faction-player',
+          leaderId: members[0]?.id,
           isFarRegion: dist2(exp.targetPos, getHubById(state, 'castle-central')?.pos ?? { x: 0, z: 0 }) >= 2100,
         };
         if (newSiteType === 'barrow') state.barrowsBuiltCount = (state.barrowsBuiltCount ?? 0) + 1;
@@ -6132,6 +6734,12 @@ export function stepWorld(state: WorldState, realDt: number): void {
         state.hubs.push(newHub);
         exp.status = 'founded';
         exp.foundedHubId = newHubId;
+        ensurePoliticsAndArmiesState(state);
+        ensureSettlementEconomy(state);
+        ensurePhysicalEconomy(state);
+        if (originHub) {
+          registerDiscoveredHubForSettlement(state, originHub.id, newHubId, true);
+        }
 
         // Dynamically connect the emergent site back to its origin with a real physical road & cart (not for undead barrows)
         if (originHub && newSiteType !== 'barrow') {
@@ -6350,7 +6958,16 @@ export function stepWorld(state: WorldState, realDt: number): void {
               .slice(0, 2)
               .map((s) => s.id),
           ];
-          const exp = launchExpedition(state, hub.id, decision.targetPos, decision.placeName, party, 'autonomous', decision.expeditionTier);
+          const exp = launchExpedition(
+            state,
+            hub.id,
+            decision.targetPos,
+            decision.placeName,
+            party,
+            'autonomous',
+            decision.expeditionTier,
+            decision.missionType ?? 'colonization',
+          );
           if (exp) {
             state.autoStats.expeditions += 1;
             recordDeed(actor, `Возглавил поход «${exp.name}»`, 1.6);
@@ -6380,10 +6997,21 @@ export function stepWorld(state: WorldState, realDt: number): void {
       if (migrant) {
         migrant.pendingMigrationHubId = richHub.id;
         migrant.targetHubId = richHub.id;
-        migrant.targetPos = { ...richHub.pos };
+        requestNpcDirective(state, migrant, {
+          proposerModule: 'world:scarcityMigration',
+          actionKind: 'migrate',
+          intentCategory: 'explore',
+          targetId: richHub.id,
+          targetPos: { ...richHub.pos },
+          priority: 0.82,
+          expectedOutcome: 0.74,
+          risk: 0.2,
+          reasonRu: `переселение из «${starvingHub.name}» в «${richHub.name}»`,
+          interruptible: false,
+          forceOnCrisisReflex: true,
+        });
         migrant.migrations = (migrant.migrations ?? 0) + 1;
         migrant.activeConceptId = ACTION_CONCEPT_LEXICON.migrate.id;
-        migrant.rzx.sharedIntent.actionKind = 'migrate';
         migrant.rzx.lastUtterance = `Ухожу пешком из «${starvingHub.name}» к «${richHub.name}» — дома зерна не осталось.`;
         migrant.rzx.lastUtteranceTick = state.tick;
         migrant.talkPulse = 0.85;
@@ -6456,7 +7084,19 @@ export function stepWorld(state: WorldState, realDt: number): void {
           carrier.pack.grain += 4;
           carrier.pendingAidHubId = needy.id;
           carrier.targetHubId = needy.id;
-          carrier.targetPos = { ...needy.pos };
+          requestNpcDirective(state, carrier, {
+            proposerModule: 'world:pactMutualAid',
+            actionKind: 'haul',
+            intentCategory: 'logistics',
+            targetId: needy.id,
+            targetPos: { ...needy.pos },
+            priority: 0.78,
+            expectedOutcome: 0.78,
+            risk: 0.14,
+            reasonRu: `доставка союзного хлеба в «${needy.name}»`,
+            interruptible: false,
+            forceOnCrisisReflex: true,
+          });
           carrier.activeConceptId = ACTION_CONCEPT_LEXICON.haul.id;
           if (state.autoStats) state.autoStats.aidRuns = (state.autoStats.aidRuns ?? 0) + 1;
         }
@@ -6512,7 +7152,13 @@ export function stepWorld(state: WorldState, realDt: number): void {
   }
   stepPhysicalCargoAndOwnership(state, dt);
   if (state.ablation?.politicsAndArmiesEnabled !== false) {
-    stepPoliticsAndArmies(state, dt);
+    stepPoliticsAndArmies(state, dt, (st, hId, tPos, nm, mType, opts) =>
+      launchExpedition(st, hId, tPos, nm, opts?.preferredMemberIds, 'autonomous', undefined, mType, {
+        targetHubId: opts?.targetHubId,
+        reason: opts?.reason,
+        outFailure: opts?.outFailure,
+      }),
+    );
     stepPoliticalEscalation(state);
   }
   stepSocialEpistemicsJustice(state, dt);
@@ -6535,7 +7181,10 @@ export function stepWorld(state: WorldState, realDt: number): void {
     stepWorldEcology(state);
   }
   stepCivilizationReconstruction(state, dt, (st, hId, tPos, nm, mType, opts) =>
-    launchExpedition(st, hId, tPos, nm, undefined, 'autonomous', undefined, mType, { reason: opts?.reason }),
+    launchExpedition(st, hId, tPos, nm, opts?.preferredMemberIds, 'autonomous', undefined, mType, {
+      reason: opts?.reason,
+      outFailure: opts?.outFailure,
+    }),
   );
 
   // Real total step duration & rolling telemetry flush
@@ -6677,6 +7326,15 @@ export function deserializeWorld(raw: string): WorldState | null {
       if (parsed.ablation.authorityDelegationEnabled === undefined) parsed.ablation.authorityDelegationEnabled = true;
       if (parsed.ablation.guardPhysicalChainEnabled === undefined) parsed.ablation.guardPhysicalChainEnabled = true;
       if (parsed.ablation.punishmentSocialReactionEnabled === undefined) parsed.ablation.punishmentSocialReactionEnabled = true;
+      if (parsed.ablation.hesolEnabled === undefined) parsed.ablation.hesolEnabled = true;
+      if (parsed.ablation.ucolAoeEnabled === undefined) parsed.ablation.ucolAoeEnabled = true;
+      if (parsed.ablation.hesolCardInfluenceEnabled === undefined) parsed.ablation.hesolCardInfluenceEnabled = true;
+      if (parsed.ablation.hesolEmotionalMemoryEnabled === undefined) parsed.ablation.hesolEmotionalMemoryEnabled = true;
+      if (parsed.ablation.ucolAdaptiveVolumeEnabled === undefined) parsed.ablation.ucolAdaptiveVolumeEnabled = true;
+      if (parsed.ablation.ucolAttentionGatingEnabled === undefined) parsed.ablation.ucolAttentionGatingEnabled = true;
+      if (parsed.ablation.ucolAcousticCompetitionEnabled === undefined) parsed.ablation.ucolAcousticCompetitionEnabled = true;
+      if (parsed.ablation.ucolSpeechRzxFeedbackEnabled === undefined) parsed.ablation.ucolSpeechRzxFeedbackEnabled = true;
+      if (parsed.ablation.ucolNonverbalEnabled === undefined) parsed.ablation.ucolNonverbalEnabled = true;
     }
     if (!parsed.playerSpecies) parsed.playerSpecies = 'human';
     if (!Array.isArray(parsed.globalHybridPractices)) parsed.globalHybridPractices = [];
@@ -6722,6 +7380,7 @@ export function deserializeWorld(raw: string): WorldState | null {
       if (!s.species) s.species = sp;
       if (!s.biology) s.biology = createSubjectBiologyState(sp, hashString(s.id));
       if (!s.culture) s.culture = createInitialCulturalProfile(sp, hashString(s.id));
+      if (s.rzx && !s.rzx.hesol) ensureHesolState(s, parsed.tick ?? 0);
       if (!Array.isArray(s.pendingEvents)) s.pendingEvents = [];
       const sch = ensureSubjectScheduler(s, parsed.seed ?? 20261221, parsed.tick ?? 0, parsed.freqLab.config);
       if (sch.behaviorState === 'background' || sch.behaviorState === 'abstract') {
@@ -6744,6 +7403,8 @@ export function deserializeWorld(raw: string): WorldState | null {
     ensureSpeciesHostilityState(parsed);
     ensureWorldEcologyState(parsed);
     ensurePhysicalEconomy(parsed);
+    getOrInitFoodProcessing(parsed);
+    ensureCargoOwnershipState(parsed);
     ensureSettlementEconomy(parsed);
     ensureSurvivalState(parsed);
     ensureWorldAutonomyState(parsed);
@@ -6756,7 +7417,50 @@ export function deserializeWorld(raw: string): WorldState | null {
     ensureConstructionSkillsState(parsed);
     ensureMaterialCultureState(parsed);
     ensureCivilizationState(parsed);
+    if (!Array.isArray(parsed.activeNpcAnimations)) parsed.activeNpcAnimations = [];
     for (const s of parsed.subjects) ensureNpcAgeProfile(parsed, s);
+    // Sanitize dead-NPC references on active tasks/transports after load without erasing valid in-progress work
+    const aliveIdsAfterLoad = new Set(parsed.subjects.filter((s) => s.alive).map((s) => s.id));
+    if (parsed.physicalEconomy) {
+      const pe = parsed.physicalEconomy;
+      for (const t of pe.farmTasks) {
+        if ((t.status === 'pending' || t.status === 'in_progress') && t.assignedNpcId && !aliveIdsAfterLoad.has(t.assignedNpcId)) t.status = 'failed';
+      }
+      for (const t of pe.harvestTasks) {
+        if (t.status === 'in_progress' && t.assignedNpcId && !aliveIdsAfterLoad.has(t.assignedNpcId)) t.status = 'failed';
+      }
+      for (const t of pe.treeTasks) {
+        if (t.status === 'in_progress' && t.assignedNpcId && !aliveIdsAfterLoad.has(t.assignedNpcId)) {
+          t.status = 'failed';
+          const tree = pe.trees.find((tr) => tr.id === t.treeId);
+          if (tree && tree.reservedByNpcId === t.assignedNpcId) tree.reservedByNpcId = undefined;
+        }
+      }
+      for (const t of pe.stoneTasks) {
+        if (t.status === 'in_progress' && t.assignedNpcId && !aliveIdsAfterLoad.has(t.assignedNpcId)) {
+          t.status = 'failed';
+          const rock = pe.rocks.find((rk) => rk.id === t.rockId);
+          if (rock && rock.reservedByNpcId === t.assignedNpcId) rock.reservedByNpcId = undefined;
+        }
+      }
+      for (const tr of pe.transfers) {
+        if (tr.status === 'in_transit' && tr.carrierNpcId && !aliveIdsAfterLoad.has(tr.carrierNpcId)) {
+          tr.status = 'lost';
+        }
+      }
+    }
+    for (const c of parsed.carts ?? []) {
+      if (c.driverId && !aliveIdsAfterLoad.has(c.driverId)) {
+        c.driverId = undefined;
+        c.status = 'unmanned';
+      }
+    }
+    for (const b of parsed.barges ?? []) {
+      if (b.captainId && !aliveIdsAfterLoad.has(b.captainId)) {
+        b.captainId = undefined;
+        b.status = 'unmanned';
+      }
+    }
     return parsed;
   } catch {
     return null;

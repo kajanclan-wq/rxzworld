@@ -12,7 +12,9 @@
  */
 
 import { hashString } from './rzx';
+import { ingestCognitiveSignal } from './brainCore';
 import { getOrCreateActorKnowledge, recordKnowledgeEntry } from './factionEcology';
+import { finalizeNpcDeathCleanup } from './physicalCargoAndOwnership';
 
 function detRand(seed: number): number {
   const s = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
@@ -1261,7 +1263,9 @@ export function executeSpeciesHostilityAction(
   if (code.startsWith('EN-')) {
     if (target && resolveSpecies(target, state) === 'undead' && (code === 'EN-01' || code === 'EN-03' || code === 'EN-08')) {
       target.integrity = clamp01(target.integrity - 0.2);
-      if (target.integrity <= 0) target.alive = false;
+      if (target.integrity <= 0 && target.alive) {
+        finalizeNpcDeathCleanup(state, target, `Уничтожен эльфийским барьером (${code}) от ${actor.name}`);
+      }
       recordSpeciesMemory(state, target.id, 'elf', 'attack');
     }
     if (code === 'EN-04' || code === 'EN-05' || code === 'EN-06') {
@@ -1334,7 +1338,19 @@ export function stepSpeciesHostility(state: WorldState): void {
       if (livingTarget) {
         undead.aggression = clamp01(Math.max(0.84, (undead.aggression ?? 0.6) + 0.12));
         recordSpeciesMemory(state, livingTarget.id, 'undead', 'conflict');
-        livingTarget.rzx.limbic.threat = clamp01((livingTarget.rzx.limbic.threat ?? 0.3) + 0.16);
+        ingestCognitiveSignal(
+          livingTarget,
+          {
+            kind: 'ThreatCue',
+            tick: state.tick,
+            intensity: 0.52,
+            valence: -0.45,
+            sourceId: undead.id,
+            location: { ...undead.pos },
+            summary: `Неконтролируемая нежить (${undead.name}) рядом`,
+          },
+          state.ablation?.rzxLimbicEnabled !== false,
+        );
         state.speciesConflictEventsCount = (state.speciesConflictEventsCount ?? 0) + 1;
         triggerNpcCardAnimation(state, undead.id, 'un-04', 'chase_lean', 'chase', 12, 'active', livingTarget.id, livingTarget.pos);
         triggerNpcCardAnimation(state, livingTarget.id, 'hn-01', 'retreat_step', 'retreat', 10, 'active', undead.id, undead.pos);

@@ -12,9 +12,13 @@
  */
 
 import { hashString } from './rzx';
-import { distanceToRiver, terrainHeightAt } from './terrain';
+import { ingestCognitiveSignal, requestNpcDirective, updateActiveExecutionTarget } from './brainCore';
+import { distanceToRiver, riverHalfWidth, terrainHeightAt, WATER_LEVEL } from './terrain';
 import type {
+  Expedition,
+  ExpeditionMissionType,
   MaterialBundle,
+  NpcActionCardDefinition,
   RoadSegment,
   SettlementHub,
   SpeciesId,
@@ -35,6 +39,22 @@ import {
 } from './politicalEscalation';
 import { evaluateLeaderPoliticalOptions } from './predictiveCognition';
 import { computeSettlementAuthoritySnapshot, revokeAuthority } from './governance';
+import { dropCargoToWorld } from './physicalCargoAndOwnership';
+import { resolveSettlementCaptureOrDestroy } from './factionEcology';
+
+export type PoliticsExpeditionLauncher = (
+  state: WorldState,
+  originHubId: string,
+  targetPos: Vec2,
+  name: string,
+  missionType: ExpeditionMissionType,
+  options?: {
+    preferredMemberIds?: string[];
+    targetHubId?: string;
+    reason?: string;
+    outFailure?: { reason: string };
+  },
+) => Expedition | null;
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 const dist2 = (a: Vec2, b: Vec2): number => Math.hypot(a.x - b.x, a.z - b.z);
@@ -138,6 +158,8 @@ export interface SettlementPoliticalState {
   lastDiplomacyTick: number;
   lastTradeTick: number;
   lastRoadTick: number;
+  lastReconTick?: number;
+  lastExpansionTick?: number;
   secessionIntent: number; // 0..1
   warExhaustion: number; // 0..1
 }
@@ -1093,7 +1115,18 @@ export function stepMilitaryInterventions(state: WorldState, pa: PoliticsAndArmi
         rel.trust = clamp01(rel.trust - 0.24);
         rel.legitimacyBelief = clamp01((rel.legitimacyBelief ?? 0.55) - 0.22);
         rel.resentment = clamp01((rel.resentment ?? 0.1) + 0.28);
-        r.rzx.limbic.threat = clamp01(r.rzx.limbic.threat + 0.18);
+        ingestCognitiveSignal(
+          r,
+          {
+            kind: 'AuthorityPressure',
+            tick: state.tick,
+            intensity: 0.65,
+            valence: -0.45,
+            sourceId: suzLeaderId,
+            summary: 'карательное вмешательство сюзерена',
+          },
+          state.ablation?.rzxLimbicEnabled !== false,
+        );
       }
     } else if (attackerForce > defenderForce * 0.85) {
       iv.status = 'negotiated';
@@ -1151,9 +1184,16 @@ export function sendDiplomaticProposal(
   if (from.treasuryCoin < coinOffered) {
     return { ok: false, reason: 'недостаточно монет в казне' };
   }
+  const fromHubObj = state.hubs.find((h) => h.id === fromHubId);
+  const isAvailableMessenger = (s: Subject) =>
+    s.alive &&
+    s.homeHubId === fromHubId &&
+    !s.expeditionId &&
+    !s.pilotingTransportId &&
+    (!fromHubObj || dist2(s.pos, fromHubObj.pos) <= 120);
   const messenger =
-    state.subjects.find((s) => s.alive && s.homeHubId === fromHubId && (s.silhouette === 'courier' || s.silhouette === 'traveler')) ??
-    state.subjects.find((s) => s.alive && s.homeHubId === fromHubId);
+    state.subjects.find((s) => isAvailableMessenger(s) && (s.silhouette === 'courier' || s.silhouette === 'traveler')) ??
+    state.subjects.find((s) => isAvailableMessenger(s));
   if (!messenger) return { ok: false, reason: 'нет свободного гонца' };
 
   // Escrow coin physically onto courier!
@@ -1174,7 +1214,19 @@ export function sendDiplomaticProposal(
     targetPos: { ...toHub.pos },
     progress: 0,
   };
-  messenger.targetPos = { ...toHub.pos };
+  requestNpcDirective(state, messenger, {
+    proposerModule: 'politicsAndArmies:diplomaticProposal',
+    actionKind: 'deliver',
+    intentCategory: 'diplomatic',
+    targetId: toHub.id,
+    targetPos: { ...toHub.pos },
+    priority: 0.85,
+    expectedOutcome: 0.78,
+    risk: 0.16,
+    reasonRu: `дипломатическое послание (${kind}) в «${toHub.name}»`,
+    interruptible: false,
+    forceOnCrisisReflex: true,
+  });
   pa.proposals.push(prop);
   pa.telemetry.proposalsSent += 1;
 
@@ -1247,8 +1299,8 @@ export function evaluateProposalByRzx(
       culturalPenalty;
   } else if (prop.kind === 'trade_agreement' || prop.kind === 'joint_road' || prop.kind === 'shared_route') {
     score += 0.22;
-  } else if (prop.kind === 'mutual_defense' || prop.kind === 'alliance' || prop.kind === 'military_coop') {
-    score += lRel.mutualObligations * 0.18 + lRel.legitimacyRecognition * 0.12 - lRel.influenceRivalry * 0.15;
+  } else if (prop.kind === 'mutual_defense' || prop.kind === 'alliance' || prop.kind === 'military_coop' || prop.kind === 'confederation') {
+    score += lRel.mutualObligations * 0.18 + lRel.legitimacyRecognition * 0.12 - lRel.influenceRivalry * 0.15 + (prop.kind === 'confederation' ? 0.08 : 0);
   } else if (prop.kind === 'offer_peace' || prop.kind === 'offer_truce') {
     score += to.warExhaustion * 0.55 + fear * 0.25 + lRel.fairnessView * 0.12;
   } else if (prop.kind === 'declare_secession') {
@@ -1698,6 +1750,31 @@ function stepTradeDeals(state: WorldState, pa: PoliticsAndArmiesState): void {
       continue;
     }
 
+    // COH-17: If a specific courier NPC is assigned, verify survival (dead courier drops cargo / cancels ghost delivery!)
+    const courier = deal.courierNpcId
+      ? state.subjects.find((s) => s.id === deal.courierNpcId)
+      : undefined;
+    if (deal.courierNpcId && (!courier || !courier.alive)) {
+      if (deal.status === 'shipment_in_transit' && deal.reservedAmount > 0 && deal.commodity !== 'tools') {
+        const dropPos = courier ? { ...courier.pos } : { ...deal.currentPos };
+        dropCargoToWorld(state, {
+          material: deal.commodity,
+          amount: deal.reservedAmount,
+          pos: dropPos,
+          ownerHubId: sellerHub.id,
+          ownerFactionId: sellerHub.factionId,
+          reason: `гибель курьера торговой сделки ${deal.id}`,
+        });
+        deal.reservedAmount = 0;
+      }
+      deal.coinInTransit = 0;
+      deal.status = 'robbed';
+      deal.updatedTick = state.tick;
+      deal.history.push({ tick: state.tick, status: 'robbed', note: 'курьер погиб в пути — поставка сорвана' });
+      pa.processedDealIds.push(deal.id);
+      continue;
+    }
+
     const dist = Math.max(25, dist2(buyerHub.pos, sellerHub.pos));
     const hasRoad = state.roads.some(
       (r) => !r.blocked && ((r.fromHubId === buyerHub.id && r.toHubId === sellerHub.id) || (r.fromHubId === sellerHub.id && r.toHubId === buyerHub.id)),
@@ -1712,6 +1789,22 @@ function stepTradeDeals(state: WorldState, pa: PoliticsAndArmiesState): void {
       x: Number((fromP.x + (toP.x - fromP.x) * deal.routeProgress).toFixed(1)),
       z: Number((fromP.z + (toP.z - fromP.z) * deal.routeProgress).toFixed(1)),
     };
+    // Couple living courier movement smoothly toward current route point
+    if (courier && courier.alive) {
+      const dxC = deal.currentPos.x - courier.pos.x;
+      const dzC = deal.currentPos.z - courier.pos.z;
+      const dC = Math.hypot(dxC, dzC);
+      if (dC > 1.5 && dC <= 45) {
+        const stepC = Math.min(dC, 12 * speedMult);
+        courier.pos.x += (dxC / dC) * stepC;
+        courier.pos.z += (dzC / dC) * stepC;
+        courier.heading = Math.atan2(dxC, dzC);
+        courier.vel = { x: (dxC / dC) * 1.4, z: (dzC / dC) * 1.4 };
+        courier.gaitPhase = ((courier.gaitPhase ?? 0) + 0.35) % (Math.PI * 2);
+      } else if (dC > 45) {
+        updateActiveExecutionTarget(courier, { ...deal.currentPos }, deal.id);
+      }
+    }
 
     if (deal.routeProgress >= 1) {
       if (deal.status === 'payment_in_transit') {
@@ -1812,8 +1905,11 @@ function stepRoadProjects(state: WorldState, pa: PoliticsAndArmiesState): void {
   for (const rp of pa.roadProjects) {
     if (rp.status !== 'building') continue;
     const hub = state.hubs.find((h) => h.id === rp.initiatorHubId);
-    const workers = state.subjects.filter((s) => s.alive && s.homeHubId === rp.initiatorHubId).length;
-    if (!hub || workers === 0) continue;
+    if (!hub) continue;
+    const workers = state.subjects.filter(
+      (s) => s.alive && s.homeHubId === rp.initiatorHubId && dist2(s.pos, hub.pos) <= hub.radius + 45 && !s.expeditionId,
+    ).length;
+    if (workers === 0) continue;
 
     // Physically consume real hub materials into the project (never free roads!)
     if (rp.timberDelivered < rp.timberRequired && hub.stores.timber >= 1) {
@@ -2180,7 +2276,23 @@ function stepArmiesAndOrders(state: WorldState, pa: PoliticsAndArmiesState): voi
         // Guide every living individual member (preserving individual NPC identity!)
         for (const mid of army.memberIds) {
           const npc = state.subjects.find((s) => s.id === mid && s.alive);
-          if (npc) npc.targetPos = { ...ord.targetPos };
+          if (npc) {
+            requestNpcDirective(state, npc, {
+              proposerModule: 'politicsAndArmies:armyOrder',
+              actionKind: 'patrol',
+              intentCategory:
+                ord.task === 'assault' || ord.task === 'siege' || ord.task === 'intercept' || ord.task === 'pursue'
+                  ? 'combat'
+                  : 'defend',
+              targetId: army.id,
+              targetPos: { ...ord.targetPos },
+              priority: 0.84,
+              expectedOutcome: 0.7,
+              risk: 0.35,
+              reasonRu: `приказ армии (${ord.task})`,
+              forceOnCrisisReflex: true,
+            });
+          }
         }
       }
     }
@@ -2251,7 +2363,20 @@ function stepArmiesAndOrders(state: WorldState, pa: PoliticsAndArmiesState): voi
       if (dNpc) {
         dNpc.cognitionLod = 'full';
         const home = state.hubs.find((h) => h.id === dNpc.homeHubId);
-        if (home) dNpc.targetPos = { ...home.pos };
+        if (home) {
+          requestNpcDirective(state, dNpc, {
+            proposerModule: 'politicsAndArmies:desertion',
+            actionKind: 'withdraw',
+            intentCategory: 'retreat',
+            targetId: home.id,
+            targetPos: { ...home.pos },
+            priority: 0.86,
+            expectedOutcome: 0.72,
+            risk: 0.2,
+            reasonRu: 'дезертирство из-за истощения снабжения',
+            forceOnCrisisReflex: true,
+          });
+        }
       }
     }
 
@@ -2274,14 +2399,64 @@ function stepArmiesAndOrders(state: WorldState, pa: PoliticsAndArmiesState): voi
         army.pos = { x: Number((sx / nAlive).toFixed(1)), z: Number((sz / nAlive).toFixed(1)) };
       }
     }
+
+    // Resolve physical arrival of an assault/siege army at an enemy settlement (zero teleportation!)
+    if ((army.task === 'assault' || army.task === 'siege') && army.targetPos && army.memberIds.length >= 2) {
+      const ownerHub = state.hubs.find((h) => h.id === army.ownerHubId);
+      const enemyHub = state.hubs.find(
+        (h) =>
+          h.id !== army.ownerHubId &&
+          h.factionId !== ownerHub?.factionId &&
+          dist2(h.pos, army.targetPos!) <= 42 &&
+          dist2(army.pos, h.pos) <= 38,
+      );
+      if (enemyHub && ownerHub) {
+        const edge = getOrCreateRelationEdge(state, pa, ownerHub.id, enemyHub.id, ownerHub.id);
+        if (edge.tags.includes('war')) {
+          const nearbySoldiers = army.memberIds.filter((mid) => {
+            const npc = state.subjects.find((s) => s.id === mid && s.alive);
+            return Boolean(npc && dist2(npc.pos, enemyHub.pos) <= 44);
+          });
+          const defenders = state.subjects.filter(
+            (s) => s.alive && s.homeHubId === enemyHub.id && dist2(s.pos, enemyHub.pos) <= 44,
+          );
+          if (nearbySoldiers.length >= Math.max(2, Math.ceil(defenders.length * 0.65))) {
+            resolveSettlementCaptureOrDestroy(
+              state,
+              enemyHub,
+              ownerHub.factionId ?? 'faction-player',
+              army.speciesPrimary,
+              army.generalId,
+            );
+            army.task = 'guard_settlement';
+            army.history.push({
+              tick: state.tick,
+              note: `Завершён штурм «${enemyHub.name}» силами ${nearbySoldiers.length} бойцов`,
+            });
+          }
+        }
+      }
+    }
   }
 
-  // 3. Advance military fortifications built by real army labor
+  // 3. Advance military fortifications built by real army labor (COH-17: army must be physically at site!)
   for (const fp of pa.fortifications) {
     if (fp.status !== 'building') continue;
     const army = pa.armies.find((a) => a.id === fp.armyId);
     if (!army || army.memberIds.length === 0) continue;
-    fp.laborDone += Math.min(4, army.memberIds.length) * 0.8;
+    const nearbySoldiers = army.memberIds.filter((mid) => {
+      const s = state.subjects.find((sub) => sub.id === mid && sub.alive);
+      return Boolean(s && dist2(s.pos, fp.pos) <= 55);
+    });
+    if (nearbySoldiers.length === 0) {
+      // Guide soldiers physically toward fortification site instead of remote building
+      for (const mid of army.memberIds.slice(0, 6)) {
+        const s = state.subjects.find((sub) => sub.id === mid && sub.alive);
+        if (s && !s.targetPos) updateActiveExecutionTarget(s, { ...fp.pos }, fp.id);
+      }
+      continue;
+    }
+    fp.laborDone += Math.min(4, nearbySoldiers.length) * 0.8;
     if (fp.laborDone >= fp.laborRequired) {
       fp.status = 'operational';
       pa.telemetry.fortificationsBuilt += 1;
@@ -2315,7 +2490,7 @@ function stepDiplomaticProposals(state: WorldState, pa: PoliticsAndArmiesState):
       pa.processedMessageIds.push(prop.id);
       continue;
     }
-    messenger.targetPos = { ...toHub.pos };
+    updateActiveExecutionTarget(messenger, { ...toHub.pos }, toHub.id);
     const dist = Math.max(20, dist2(state.hubs.find((h) => h.id === prop.fromHubId)?.pos ?? messenger.pos, toHub.pos));
     prop.progress = Math.min(1, prop.progress + 20 / dist);
     if (dist2(messenger.pos, toHub.pos) <= toHub.radius + 14 || prop.progress >= 1) {
@@ -2365,6 +2540,29 @@ function stepDiplomaticProposals(state: WorldState, pa: PoliticsAndArmiesState):
             distortionB: 0.35,
           });
         }
+        // If an ultimatum or submission demand is rejected by a weaker rival, an aggressive/ambitious ruler may escalate to real war
+        if (
+          (prop.kind === 'ultimatum' || prop.kind === 'demand_submission') &&
+          evalRes.response === 'reject'
+        ) {
+          const senderPs = pa.settlements[prop.fromHubId];
+          const targetPs = pa.settlements[prop.toHubId];
+          const edge = getOrCreateRelationEdge(state, pa, prop.fromHubId, prop.toHubId, prop.fromHubId);
+          if (senderPs && targetPs && !edge.tags.includes('war')) {
+            const senderLeader = senderPs.leaderId
+              ? state.subjects.find((s) => s.id === senderPs.leaderId && s.alive)
+              : undefined;
+            const ratio = senderPs.militaryPower / Math.max(1, targetPs.militaryPower);
+            const senderAggro =
+              (senderLeader?.rzx?.limbic?.threat ?? 0.3) * 0.35 +
+              Math.max(0, -(senderLeader?.rzx?.limbic?.valence ?? 0)) * 0.25 +
+              (senderPs.biologySpecies === 'orc' || senderPs.biologySpecies === 'undead' ? 0.25 : 0) +
+              ((senderLeader?.aggression ?? 0.3) >= 0.45 ? 0.15 : 0);
+            if (ratio >= 1.3 && senderAggro >= 0.36) {
+              declareWar(state, prop.fromHubId, prop.toHubId, 'refused_suzerainty');
+            }
+          }
+        }
       }
     }
   }
@@ -2373,14 +2571,216 @@ function stepDiplomaticProposals(state: WorldState, pa: PoliticsAndArmiesState):
   }
 }
 
-function stepAutonomousInterSettlementDecisions(state: WorldState, pa: PoliticsAndArmiesState): void {
-  const hubCycle = Math.floor(state.tick / 24);
+/**
+ * Registers physical discovery of a settlement (e.g. via recon expedition or founding)
+ * into a settlement's local political memory (`knownHubIds`), enabling diplomacy & trade
+ * without any global omniscience.
+ */
+export function registerDiscoveredHubForSettlement(
+  state: WorldState,
+  observerHubId: string,
+  discoveredHubId: string,
+  mutual = false,
+): boolean {
+  if (observerHubId === discoveredHubId) return false;
+  const pa = ensurePoliticsAndArmiesState(state);
+  const obs = pa.settlements[observerHubId];
+  const disc = pa.settlements[discoveredHubId];
+  if (!obs || !disc) return false;
+  let changed = false;
+  if (!obs.knownHubIds.includes(discoveredHubId)) {
+    obs.knownHubIds.push(discoveredHubId);
+    obs.perceivedRivalPower[discoveredHubId] = Number(
+      (disc.militaryPower * (0.85 + detRand(hashString(observerHubId + discoveredHubId) + state.tick) * 0.3)).toFixed(1),
+    );
+    changed = true;
+  }
+  if (mutual && !disc.knownHubIds.includes(observerHubId)) {
+    disc.knownHubIds.push(observerHubId);
+    disc.perceivedRivalPower[observerHubId] = Number(
+      (obs.militaryPower * (0.85 + detRand(hashString(discoveredHubId + observerHubId) + state.tick) * 0.3)).toFixed(1),
+    );
+    changed = true;
+  }
+  return changed;
+}
+
+function findLeaderFrontierTarget(
+  state: WorldState,
+  originHub: SettlementHub,
+  minRad: number,
+  maxRad: number,
+  minHubSpacing: number,
+  seedOffset: number,
+): Vec2 | null {
+  const startPhase = hashString(`${originHub.id}:${state.seed}:${seedOffset}`) * 0.023;
+  for (let i = 0; i < 36; i++) {
+    const angle = startPhase + i * 2.3999632;
+    const frac = ((i * 11 + seedOffset) % 36) / 36;
+    const r = minRad + frac * (maxRad - minRad);
+    const x = originHub.pos.x + Math.cos(angle) * r;
+    const z = originHub.pos.z + Math.sin(angle) * r;
+    if (Math.hypot(x, z) > 4800) continue;
+    const h = terrainHeightAt(x, z);
+    if (h < WATER_LEVEL + 1.1 || h > 18) continue;
+    if (distanceToRiver(x, z) - riverHalfWidth(x) < 5) continue;
+    if (minHubSpacing > 0 && state.hubs.some((hub) => dist2(hub.pos, { x, z }) < minHubSpacing)) continue;
+    if (
+      state.expeditions.some(
+        (e) => (e.status === 'traveling' || e.status === 'building') && dist2(e.targetPos, { x, z }) < 35,
+      )
+    ) {
+      continue;
+    }
+    return { x: Math.round(x), z: Math.round(z) };
+  }
+  return null;
+}
+
+function stepAutonomousInterSettlementDecisions(
+  state: WorldState,
+  pa: PoliticsAndArmiesState,
+  launchExpCb?: PoliticsExpeditionLauncher,
+): void {
+  const hubCycle = Math.floor(state.tick / 12);
+  let leaderExpLaunchedThisCycle = 0;
+
   for (const ps of Object.values(pa.settlements)) {
     const hub = state.hubs.find((h) => h.id === ps.hubId);
-    if (!hub || ps.knownHubIds.length < 2) continue;
+    if (!hub) continue;
+    const residents = state.subjects.filter(
+      (s) => s.alive && s.homeHubId === hub.id && !s.expeditionId && !pa.npcToArmyId[s.id],
+    );
+    const leaderNpc = ps.leaderId
+      ? state.subjects.find((s) => s.id === ps.leaderId && s.alive)
+      : residents[0];
+    const isUndead = ps.biologySpecies === 'undead';
+
+    // 0. Proactive Leader Exploration (Recon) & Territorial Colonization — runs EVEN if knownHubIds < 2!
+    if (launchExpCb && leaderNpc && leaderExpLaunchedThisCycle < 2 && residents.length >= 4) {
+      const limbic = leaderNpc.rzx?.limbic;
+      const pfc = leaderNpc.rzx?.prefrontal;
+      const curiosityDrive =
+        (limbic?.opportunity ?? 0.45) * 0.42 +
+        (pfc?.horizon ?? 0.45) * 0.35 +
+        (limbic?.arousal ?? 0.4) * 0.15 +
+        (ps.knownHubIds.length < Math.min(state.hubs.length, 4) ? 0.28 : 0);
+      const needsRecon =
+        ps.knownHubIds.length < Math.min(state.hubs.length, 5) ||
+        state.tick - (ps.lastReconTick ?? -999) >= 54;
+
+      if (
+        needsRecon &&
+        state.tick - (ps.lastReconTick ?? -999) >= 24 &&
+        curiosityDrive >= 0.48 &&
+        residents.length >= 5 &&
+        (isUndead || hub.stores.grain >= 10)
+      ) {
+        // Aim recon toward unknown map quadrants (bias toward undiscovered hubs direction ONLY if hinted by rumors, otherwise pure radial sweep!)
+        const minRecon = ps.biologySpecies === 'elf' ? 140 : 170;
+        const maxRecon = ps.biologySpecies === 'elf' ? 320 : ps.biologySpecies === 'undead' ? 520 : 420;
+        const reconPos = findLeaderFrontierTarget(state, hub, minRecon, maxRecon, 0, state.tick + hashString(hub.id));
+        if (reconPos) {
+          const scouts = residents
+            .filter((s) => s.id !== leaderNpc.id && s.energy > 0.32 && s.fatigue < 0.72)
+            .sort((a, b) => (b.rzx?.limbic?.opportunity ?? 0.4) - (a.rzx?.limbic?.opportunity ?? 0.4))
+            .slice(0, 2);
+          if (scouts.length >= 1) {
+            const launched = launchExpCb(
+              state,
+              hub.id,
+              reconPos,
+              `Разведка «${hub.name}»`,
+              'recon',
+              {
+                preferredMemberIds: scouts.map((s) => s.id),
+                reason: `Инициатива лидера ${leaderNpc.name}: разведка окрестностей (известно ${ps.knownHubIds.length} посел.)`,
+              },
+            );
+            if (launched) {
+              ps.lastReconTick = state.tick;
+              leaderExpLaunchedThisCycle += 1;
+              recordTrace(
+                pa,
+                state,
+                leaderNpc.id,
+                hub.id,
+                'diplomacy',
+                'leader_dispatch_recon',
+                [`известно_хабов=${ps.knownHubIds.length}`, `драйв=${curiosityDrive.toFixed(2)}`],
+                ['recon', 'wait'],
+                `Лидер «${hub.name}» направил разведку на (${reconPos.x}, ${reconPos.z})`,
+              );
+            }
+          }
+        }
+      }
+
+      // Leader-led territorial colonization when overcrowded OR high visionary/expansionist RZX drive
+      const crowded = residents.length >= 8;
+      const expansionDrive =
+        (limbic?.opportunity ?? 0.45) * 0.45 +
+        (pfc?.horizon ?? 0.45) * 0.4 +
+        (crowded ? 0.28 : 0) +
+        (ps.biologySpecies === 'orc' || ps.biologySpecies === 'human' ? 0.08 : 0);
+      if (
+        leaderExpLaunchedThisCycle < 2 &&
+        state.tick - (ps.lastExpansionTick ?? -999) >= 36 &&
+        residents.length >= 6 &&
+        expansionDrive >= 0.62 &&
+        (isUndead || (hub.stores.timber >= 12 && hub.stores.grain >= 14))
+      ) {
+        const minSpacing = ps.biologySpecies === 'elf' ? 120 : 84;
+        const maxColonyRad = ps.biologySpecies === 'elf' ? 280 : 380;
+        const sitePos = findLeaderFrontierTarget(state, hub, minSpacing + 28, maxColonyRad, minSpacing, state.tick * 3 + hashString(hub.id));
+        if (sitePos) {
+          // Pick willing volunteers excluding the leader & keeping sedentary core >= 4
+          const volunteers = residents
+            .filter((s) => s.id !== leaderNpc.id && s.energy > 0.35 && s.fatigue < 0.72)
+            .sort(
+              (a, b) =>
+                (b.rzx?.limbic?.opportunity ?? 0.4) - (b.rzx?.limbic?.threat ?? 0.3) -
+                ((a.rzx?.limbic?.opportunity ?? 0.4) - (a.rzx?.limbic?.threat ?? 0.3)),
+            )
+            .slice(0, Math.min(3, Math.max(2, residents.length - 4)));
+          if (volunteers.length >= 2) {
+            const launched = launchExpCb(
+              state,
+              hub.id,
+              sitePos,
+              `Выселок «${hub.name}» #${state.hubs.length + 1}`,
+              'colonization',
+              {
+                preferredMemberIds: volunteers.map((s) => s.id),
+                reason: crowded
+                  ? `Лидер ${leaderNpc.name} расширяет территорию из-за тесноты (${residents.length} жит.)`
+                  : `Лидер ${leaderNpc.name} инициирует экспансию по RZX-горизонту (${expansionDrive.toFixed(2)})`,
+              },
+            );
+            if (launched) {
+              ps.lastExpansionTick = state.tick;
+              leaderExpLaunchedThisCycle += 1;
+              recordTrace(
+                pa,
+                state,
+                leaderNpc.id,
+                hub.id,
+                'diplomacy',
+                'leader_dispatch_colonization',
+                [`жителей=${residents.length}`, `экспансия=${expansionDrive.toFixed(2)}`, `лес=${Math.round(hub.stores.timber)}`],
+                ['colonization', 'hold'],
+                `Лидер «${hub.name}» направил поселенческую экспедицию на (${sitePos.x}, ${sitePos.z})`,
+              );
+            }
+          }
+        }
+      }
+    }
+
+    if (ps.knownHubIds.length < 2) continue;
 
     // 1. Autonomous Trade when facing deficit and another known hub has surplus!
-    if (state.tick - ps.lastTradeTick >= 72 && ps.treasuryCoin >= 8 && pa.deals.length < 24) {
+    if (state.tick - ps.lastTradeTick >= 36 && ps.treasuryCoin >= 8 && pa.deals.length < 24) {
       const mkt = pa.markets[hub.id];
       if (mkt) {
         const needed = (['grain', 'timber', 'stone'] as TradeCommodity[]).find((c) => mkt.deficit[c] >= 4);
@@ -2394,19 +2794,52 @@ function stepAutonomousInterSettlementDecisions(state: WorldState, pa: PoliticsA
       }
     }
 
-    // 2. Autonomous Multi-Target Diplomacy (rotate across ALL known hubs, including distant ones!)
-    if (state.tick - ps.lastDiplomacyTick >= 72 && pa.proposals.filter((p) => p.status === 'in_transit').length < 14) {
-      const candidates = ps.knownHubIds.filter((oid) => oid !== hub.id);
+    // 2. Autonomous Multi-Strategy Leader Diplomacy & Expansion (staggered 20-tick cooldown, driven by RZX + relations + power!)
+    const staggerPhase = hashString(hub.id) % 10;
+    const dipCooldown = ps.lastDiplomacyTick === 0 ? staggerPhase : 20;
+    if (state.tick - ps.lastDiplomacyTick >= dipCooldown && pa.proposals.filter((p) => p.status === 'in_transit').length < 18) {
+      const candidates = ps.knownHubIds.filter((oid) => oid !== hub.id && state.hubs.some((h) => h.id === oid));
       if (candidates.length === 0) continue;
-      const targetId = candidates[(hubCycle + hashString(hub.id)) % candidates.length];
+      // Alternate between deepening existing diplomatic contacts (so ties actually progress to alliances/ultimatums/wars!) and contacting new neighbors
+      const contacted = candidates.filter((oid) => {
+        const e = pa.relations[pairKey(hub.id, oid)];
+        return Boolean(e && (e.tags.includes('diplomatic_contact') || e.tags.includes('war')));
+      });
+      const uncontacted = candidates.filter((oid) => !contacted.includes(oid));
+      const pool =
+        contacted.length > 0 && ((hubCycle + hashString(hub.id)) % 3 !== 0 || uncontacted.length === 0)
+          ? contacted
+          : uncontacted.length > 0
+            ? uncontacted
+            : candidates;
+      const targetId = pool[(hubCycle + hashString(hub.id)) % pool.length];
       const targetPs = pa.settlements[targetId];
-      if (!targetPs) continue;
+      const targetHub = state.hubs.find((h) => h.id === targetId);
+      if (!targetPs || !targetHub) continue;
       ps.lastDiplomacyTick = state.tick;
 
       const edge = getOrCreateRelationEdge(state, pa, hub.id, targetId, hub.id);
       const lRel = getOrCreateLeaderRelation(state, hub.id, targetId);
       const powerRatio = ps.militaryPower / Math.max(1, targetPs.militaryPower);
       const atWar = edge.tags.includes('war');
+
+      // Leader RZX disposition axes (distinct personalities — NEVER uniform aggression!)
+      const lLimbic = leaderNpc?.rzx?.limbic;
+      const lPfc = leaderNpc?.rzx?.prefrontal;
+      const lTokens = leaderNpc?.rzx?.tokens;
+      const leaderEmpathy =
+        (lTokens?.['προλεκτικη-κοινοτητα-υφης']?.activation ?? 0.4) * 0.45 +
+        Math.max(0, (lLimbic?.valence ?? 0.1) + 0.3) * 0.35 +
+        (ps.biologySpecies === 'elf' || ps.biologySpecies === 'human' ? 0.12 : 0);
+      const leaderAggression =
+        (lLimbic?.threat ?? 0.3) * 0.32 +
+        Math.max(0, -(lLimbic?.valence ?? 0)) * 0.25 +
+        (1 - lRel.culturalAffinity) * 0.22 +
+        (ps.biologySpecies === 'orc' ? 0.24 : ps.biologySpecies === 'undead' ? 0.2 : 0);
+      const leaderAmbition =
+        (lLimbic?.opportunity ?? 0.45) * 0.45 +
+        (lPfc?.horizon ?? 0.45) * 0.4 +
+        (powerRatio >= 1.2 ? 0.15 : 0);
 
       // Check genuine leader political crisis first (emergent, zero forced timers!)
       if (!atWar && (lRel.historicalGrudge >= 0.42 || lRel.suspicion >= 0.52 || (1 - lRel.culturalAffinity) >= 0.32)) {
@@ -2429,7 +2862,7 @@ function stepAutonomousInterSettlementDecisions(state: WorldState, pa: PoliticsA
             summary: `Дипломатический запрос разъяснения от «${hub.name}»`,
           });
           recordConflictOrigin(state, {
-            categories: ['political', 'info_desync', dist2(hub.pos, state.hubs.find((h) => h.id === targetId)?.pos ?? hub.pos) < 85 ? 'neighbor_settlement' : 'distant_settlement'],
+            categories: ['political', 'info_desync', dist2(hub.pos, targetHub.pos) < 85 ? 'neighbor_settlement' : 'distant_settlement'],
             hubA: hub.id,
             hubB: targetId,
             actorIds: [ps.leaderId, targetPs.leaderId].filter(Boolean) as string[],
@@ -2442,7 +2875,6 @@ function stepAutonomousInterSettlementDecisions(state: WorldState, pa: PoliticsA
       }
 
       if (ps.immediateSuzerainId && ps.autonomyScore < 0.45 && ps.warExhaustion < 0.35) {
-        const leaderNpc = ps.leaderId ? state.subjects.find((s) => s.id === ps.leaderId && s.alive) : undefined;
         const auth = computeSettlementAuthoritySnapshot(state, hub.id);
         const perceivedRatio = (ps.perceivedRivalPower[ps.immediateSuzerainId] ?? (pa.settlements[ps.immediateSuzerainId]?.militaryPower ?? 6)) / Math.max(1, ps.militaryPower);
         if (leaderNpc) {
@@ -2481,37 +2913,99 @@ function stepAutonomousInterSettlementDecisions(state: WorldState, pa: PoliticsA
       }
 
       if (atWar) {
-        if (ps.warExhaustion >= 0.4 || lRel.trust >= 0.45) {
+        if (ps.warExhaustion >= 0.42 || lRel.trust >= 0.48) {
           sendDiplomaticProposal(state, hub.id, targetId, ps.warExhaustion >= 0.6 ? 'offer_peace' : 'offer_truce');
+        } else {
+          // Active military operations by warring leaders: direct army assault or dispatch military expedition!
+          const ownArmy = pa.armies.find((a) => a.ownerHubId === hub.id && a.memberIds.length >= 2);
+          if (ownArmy && ownArmy.task !== 'assault' && ownArmy.task !== 'siege') {
+            sendArmyOrder(
+              state,
+              ownArmy.id,
+              'assault',
+              targetHub.pos,
+              targetId,
+              `Штурм враждебного поселения «${targetHub.name}» по приказу лидера «${hub.name}»`,
+            );
+          } else if (launchExpCb && leaderExpLaunchedThisCycle < 2 && residents.length >= 5) {
+            const fighters = residents
+              .filter((s) => s.id !== leaderNpc?.id && s.energy > 0.3)
+              .sort((a, b) => (b.silhouette === 'guard' ? 1 : 0) - (a.silhouette === 'guard' ? 1 : 0))
+              .slice(0, 3);
+            if (fighters.length >= 2) {
+              const milExp = launchExpCb(
+                state,
+                hub.id,
+                targetHub.pos,
+                `Поход на «${targetHub.name}»`,
+                'military',
+                {
+                  preferredMemberIds: fighters.map((s) => s.id),
+                  targetHubId: targetId,
+                  reason: `Военная кампания «${hub.name}» против «${targetHub.name}»`,
+                },
+              );
+              if (milExp) leaderExpLaunchedThisCycle += 1;
+            }
+          }
         }
       } else if (!edge.tags.includes('diplomatic_contact')) {
         sendDiplomaticProposal(state, hub.id, targetId, 'contact');
-      } else if (!edge.tags.includes('trade_agreement') && lRel.suspicion < 0.55) {
+      } else if (
+        // Strong ambitious or aggressive leader exerts political pressure (ultimatum / submission demand) on weaker non-allied hub
+        !edge.tags.includes('military_alliance') &&
+        !edge.tags.includes('confederation') &&
+        !edge.tags.includes('vassalage') &&
+        !edge.tags.includes('suzerainty') &&
+        targetPs.immediateSuzerainId !== hub.id &&
+        powerRatio >= 1.2 &&
+        (lRel.trust < 0.6 || ps.biologySpecies === 'orc' || ps.biologySpecies === 'undead') &&
+        (leaderAggression >= 0.34 || (leaderAmbition >= 0.56 && (lRel.influenceRivalry >= 0.28 || targetPs.factionId !== ps.factionId)))
+      ) {
+        const pressureKind: DiplomaticProposalKind =
+          powerRatio >= 1.4 || lRel.historicalGrudge >= 0.25 ? 'demand_submission' : 'ultimatum';
+        sendDiplomaticProposal(state, hub.id, targetId, pressureKind);
+      } else if (
+        // Vulnerable / threatened weaker hub may voluntarily seek protection or vassalage from a stronger trusted neighbor
+        !ps.immediateSuzerainId &&
+        powerRatio <= 0.72 &&
+        lRel.trust >= 0.48 &&
+        (leaderAggression < 0.42 && ((lLimbic?.threat ?? 0.3) >= 0.42 || ps.securityScore < 0.48))
+      ) {
+        sendDiplomaticProposal(state, hub.id, targetId, 'request_protection');
+      } else if (!edge.tags.includes('trade_agreement') && lRel.suspicion < 0.58 && ps.biologySpecies !== 'undead') {
         sendDiplomaticProposal(state, hub.id, targetId, 'trade_agreement');
       } else if (
         edge.tags.includes('trade_agreement') &&
         !edge.tags.includes('mutual_defense') &&
         !edge.tags.includes('military_alliance') &&
-        lRel.trust >= 0.52 &&
-        lRel.respect >= 0.48
+        lRel.trust >= 0.46 &&
+        (lRel.respect >= 0.44 || leaderEmpathy >= 0.46)
       ) {
         sendDiplomaticProposal(state, hub.id, targetId, 'mutual_defense');
       } else if (
         edge.tags.includes('mutual_defense') &&
         !edge.tags.includes('military_alliance') &&
-        lRel.trust >= 0.58
+        lRel.trust >= 0.52
       ) {
         sendDiplomaticProposal(state, hub.id, targetId, 'alliance');
       } else if (
-        lRel.influenceRivalry >= 0.48 &&
-        lRel.legitimacyRecognition < 0.45 &&
+        edge.tags.includes('military_alliance') &&
+        !edge.tags.includes('confederation') &&
+        lRel.trust >= 0.62 &&
+        leaderEmpathy >= 0.48
+      ) {
+        sendDiplomaticProposal(state, hub.id, targetId, 'confederation');
+      } else if (
+        lRel.influenceRivalry >= 0.42 &&
+        lRel.legitimacyRecognition < 0.48 &&
         powerRatio >= 1.15
       ) {
         sendDiplomaticProposal(state, hub.id, targetId, 'ultimatum');
       } else if (
-        lRel.historicalGrudge >= 0.35 &&
-        lRel.trust < 0.38 &&
-        powerRatio >= 1.25
+        lRel.historicalGrudge >= 0.3 &&
+        lRel.trust < 0.42 &&
+        powerRatio >= 1.2
       ) {
         sendDiplomaticProposal(state, hub.id, targetId, 'demand_submission');
       }
@@ -2557,11 +3051,11 @@ export function maybeAutonomousMilitaryMobilization(
       leader.rzx.limbic.threat * 0.55 +
       (hasWarEdge || facAtWar ? 0.45 : 0.2) +
       (pfcEnabled ? leader.rzx.prefrontal.horizon * 0.2 : 0);
-    if (mobilizationDrive < 0.52) continue;
+    if (mobilizationDrive < 0.44) continue;
 
     // 3. Check loyal living population & minimum stores (undead exempt from grain)
     const isUndead = (hub.foundingSpecies ?? 'human') === 'undead';
-    if (!isUndead && hub.stores.grain < 18) continue;
+    if (!isUndead && hub.stores.grain < 14) continue;
     const avail = state.subjects.filter(
       (s) => s.alive && s.homeHubId === hub.id && !pa.npcToArmyId[s.id] && (s.loyalty ?? 0.65) >= 0.35,
     );
@@ -2579,7 +3073,11 @@ export function maybeAutonomousMilitaryMobilization(
   return null;
 }
 
-export function stepPoliticsAndArmies(state: WorldState, _dt: number): void {
+export function stepPoliticsAndArmies(
+  state: WorldState,
+  _dt: number,
+  launchExpCb?: PoliticsExpeditionLauncher,
+): void {
   if (state.ablation?.politicsAndArmiesEnabled === false) return;
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const pa = ensurePoliticsAndArmiesState(state);
@@ -2592,9 +3090,224 @@ export function stepPoliticsAndArmies(state: WorldState, _dt: number): void {
   stepRoadProjects(state, pa);
   stepArmiesAndOrders(state, pa);
   stepMilitaryInterventions(state, pa);
-  if (state.tick % 24 === 0) {
-    stepAutonomousInterSettlementDecisions(state, pa);
+  if (state.tick % 12 === 0) {
+    stepAutonomousInterSettlementDecisions(state, pa, launchExpCb);
     maybeAutonomousMilitaryMobilization(state, pa);
   }
   pa.telemetry.lastStepMs = Number(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0).toFixed(3));
 }
+
+const POLITICS_PROPOSAL_MAP: Record<string, DiplomaticProposalKind> = {
+  dip_contact: 'contact',
+  dip_friendship: 'friendship',
+  dip_neutrality: 'neutrality',
+  dip_non_aggression: 'non_aggression',
+  dip_trade_pact: 'trade_agreement',
+  dip_mil_coop: 'military_coop',
+  dip_mutual_defense: 'mutual_defense',
+  dip_alliance: 'alliance',
+  dip_confederation: 'confederation',
+  vas_offer_submit: 'offer_vassalage',
+  vas_request_protect: 'request_protection',
+  vas_demand_submit: 'demand_submission',
+  vas_demand_suzerain: 'demand_submission',
+  vas_swear_loyalty: 'swear_loyalty',
+  vas_confirm_loyalty: 'swear_loyalty',
+  vas_renounce_loyalty: 'renounce_loyalty',
+  vas_demand_tribute: 'demand_tribute',
+  vas_demand_aid: 'demand_military_aid',
+  vas_request_release: 'request_release',
+  vas_declare_secession: 'declare_secession',
+  vas_recognize_indep: 'recognize_independence',
+  cnf_break_alliance: 'break_alliance',
+  cnf_break_trade: 'break_trade',
+  cnf_ultimatum: 'ultimatum',
+  cnf_demand_comp: 'demand_compensation',
+  cnf_claim_territory: 'claim_territory',
+  cnf_declare_war: 'declare_war',
+  cnf_offer_truce: 'offer_truce',
+  cnf_offer_peace: 'offer_peace',
+  cnf_exchange_prisoners: 'exchange_prisoners',
+  cnf_demand_surrender: 'ultimatum',
+};
+
+/**
+ * Execute ANY of the 69 Politics, Diplomacy, Vassalage, Trade, Tariff,
+ * Infrastructure & Army NPC Action Cards through REAL politicsAndArmies mechanics!
+ */
+export function executePoliticsAndArmiesCard(
+  state: WorldState,
+  card: NpcActionCardDefinition,
+  actor: Subject,
+  hub: SettlementHub,
+  partner?: Subject,
+): { outcome: 'completed' | 'partial' | 'blocked'; summary: string; targetId?: string } {
+  const pa = ensurePoliticsAndArmiesState(state);
+  const id = card.id;
+  const ps = pa.settlements[hub.id];
+  if (!ps) return { outcome: 'blocked', summary: `Узел «${hub.name}» не имеет политического статуса` };
+
+  const knownOthers = ps.knownHubIds.filter((oid) => oid !== hub.id && Boolean(pa.settlements[oid]));
+  const otherHub =
+    (knownOthers.length > 0
+      ? state.hubs.find((h) => h.id === knownOthers[hashString(`${actor.id}:${id}:${state.tick}`) % knownOthers.length])
+      : state.hubs.find((h) => h.id !== hub.id && h.lifecycleStatus !== 'ruins')) ?? undefined;
+
+  // 1. Direct diplomatic / vassal / conflict proposals
+  const propKind = POLITICS_PROPOSAL_MAP[id];
+  if (propKind) {
+    const targetHubId =
+      (id === 'vas_declare_secession' || id === 'vas_request_release' || id === 'vas_swear_loyalty' || id === 'vas_confirm_loyalty' || id === 'vas_renounce_loyalty')
+        ? ps.immediateSuzerainId ?? otherHub?.id
+        : otherHub?.id;
+    if (!targetHubId) return { outcome: 'blocked', summary: `Нет известного целевого поселения для «${card.name}»` };
+    if (id === 'vas_declare_secession' && ps.immediateSuzerainId) {
+      const sRes = secedeFromSuzerainWithComms(state, hub.id, `Карточка «${card.name}» (${actor.name})`);
+      return {
+        outcome: sRes.ok ? 'completed' : 'blocked',
+        summary: sRes.ok ? `Объявлен выход из-под сюзерена ${sRes.previousSuzerainId ?? targetHubId}` : 'Не удалось объявить отделение',
+        targetId: targetHubId,
+      };
+    }
+    const res = sendDiplomaticProposal(state, hub.id, targetHubId, propKind, {
+      coinOffered: id === 'vas_demand_tribute' ? 12 : undefined,
+      durationTicks: 180,
+    });
+    return {
+      outcome: res.ok ? 'completed' : 'blocked',
+      summary: res.ok ? `Отправлен дипломатический гонец: «${card.name}» → ${targetHubId}` : res.reason,
+      targetId: targetHubId,
+    };
+  }
+
+  // 2. Oath accept/reject/reject_indep
+  if (id === 'vas_accept_oath' || id === 'vas_reject_oath' || id === 'vas_reject_indep') {
+    const pending = pa.proposals.find((p) => p.toHubId === hub.id && p.status === 'delivered');
+    if (pending) {
+      pending.status = 'answered';
+      return { outcome: 'completed', summary: `Решение по дипломатическому предложению: «${card.name}»`, targetId: pending.fromHubId };
+    }
+    if (id === 'vas_reject_indep' && ps.vassalHubIds.length > 0) {
+      const vId = ps.vassalHubIds[0];
+      const res = sendDiplomaticProposal(state, hub.id, vId, 'ultimatum', { durationTicks: 120 });
+      return { outcome: res.ok ? 'completed' : 'partial', summary: res.reason, targetId: vId };
+    }
+    return { outcome: 'blocked', summary: 'Нет активного обращения для ответа на клятву' };
+  }
+
+  // 3. Inter-settlement coordination (crd_*)
+  if (id.startsWith('crd_')) {
+    if (!otherHub) return { outcome: 'blocked', summary: 'Нет союзного/соседнего поселения для координации' };
+    if (id === 'crd_joint_road' || id === 'crd_shared_route') {
+      const r = proposeInterSettlementRoad(state, hub.id, otherHub.id, 'trade_road');
+      return { outcome: r.ok ? 'completed' : 'partial', summary: r.reason, targetId: otherHub.id };
+    }
+    if (id === 'crd_request_food' || id === 'crd_offer_resources') {
+      const buyer = id === 'crd_request_food' ? hub.id : otherHub.id;
+      const seller = id === 'crd_request_food' ? otherHub.id : hub.id;
+      const d = createTradeDeal(state, buyer, seller, 'grain', 4, 0);
+      return { outcome: d.ok ? 'completed' : 'blocked', summary: d.reason, targetId: otherHub.id };
+    }
+    const prop = sendDiplomaticProposal(
+      state,
+      hub.id,
+      otherHub.id,
+      id === 'crd_army_passage' || id === 'crd_joint_fort' ? 'military_coop' : 'trade_agreement',
+      { durationTicks: 180 },
+    );
+    return { outcome: prop.ok ? 'completed' : 'partial', summary: prop.reason, targetId: otherHub.id };
+  }
+
+  // 4. Trade deals & caravans (trd_*)
+  if (id.startsWith('trd_')) {
+    if (!otherHub) return { outcome: 'blocked', summary: 'Нет торгового партнёра среди известных поселений' };
+    const commodity: TradeCommodity =
+      hub.stores.grain < 24 ? 'grain' : hub.stores.timber < 18 ? 'timber' : hub.stores.stone < 14 ? 'stone' : 'tools';
+    const escort = id === 'trd_hire_escort' ? 2 : 0;
+    const d = createTradeDeal(state, hub.id, otherHub.id, commodity, id === 'trd_long_contract' ? 6 : 3, escort);
+    if (d.ok) return { outcome: 'completed', summary: `Торговая сделка «${card.name}» (${commodity}) с «${otherHub.name}»`, targetId: otherHub.id };
+    // Fallback: offer surplus if we couldn't buy
+    const sell = createTradeDeal(state, otherHub.id, hub.id, 'grain', 3, escort);
+    return { outcome: sell.ok ? 'completed' : 'blocked', summary: sell.ok ? `Отправлен экспортный караван в «${otherHub.name}»` : d.reason, targetId: otherHub.id };
+  }
+
+  // 5. Tariffs & market policy (tar_*)
+  if (id.startsWith('tar_')) {
+    const pol = ps.tariffs;
+    if (id === 'tar_lower_internal') pol.internalRate = Math.max(0, Number((pol.internalRate - 0.04).toFixed(2)));
+    else if (id === 'tar_abolish_internal') pol.internalRate = 0;
+    else if (id === 'tar_raise_internal') pol.internalRate = Math.min(0.4, Number((pol.internalRate + 0.05).toFixed(2)));
+    else if (id === 'tar_lower_foreign') pol.foreignRate = Math.max(0, Number((pol.foreignRate - 0.05).toFixed(2)));
+    else if (id === 'tar_raise_foreign') pol.foreignRate = Math.min(0.6, Number((pol.foreignRate + 0.06).toFixed(2)));
+    else if (id === 'tar_blockade' && otherHub) {
+      if (!pol.blockadedHubIds.includes(otherHub.id)) pol.blockadedHubIds.push(otherHub.id);
+    } else if (id === 'tar_free_transit' && otherHub) {
+      pol.blockadedHubIds = pol.blockadedHubIds.filter((eid: string) => eid !== otherHub.id);
+      pol.transitFree = true;
+    } else if (id === 'tar_toggle_market') {
+      pol.marketOpen = !pol.marketOpen;
+    }
+    updateAllLocalMarkets(state, pa);
+    return { outcome: 'completed', summary: `Обновлена торговая политика «${hub.name}»: ${card.name}`, targetId: hub.id };
+  }
+
+  // 6. Road & border infrastructure (inf_*)
+  if (id.startsWith('inf_')) {
+    if (id === 'inf_repair_road' || id === 'inf_fort_road' || id === 'inf_block_road') {
+      const road = state.roads.find((r) => r.fromHubId === hub.id || r.toHubId === hub.id);
+      if (!road) return { outcome: 'blocked', summary: 'У поселения нет подключённых дорог' };
+      if (id === 'inf_block_road') {
+        road.blocked = true;
+        return { outcome: 'completed', summary: `Дорога ${road.id} перекрыта по распоряжению ${actor.name}`, targetId: road.id };
+      }
+      if (hub.stores.timber < 2) return { outcome: 'blocked', summary: 'Недостаточно дерева для ремонта/укрепления дороги' };
+      hub.stores.timber -= 2;
+      road.wear = Math.max(0, road.wear - 0.25);
+      road.blocked = false;
+      return { outcome: 'completed', summary: `Дорога ${road.id} обслужена (${card.name})`, targetId: road.id };
+    }
+    if (!otherHub) return { outcome: 'blocked', summary: 'Нет целевого узла для прокладки дороги' };
+    const r = proposeInterSettlementRoad(state, hub.id, otherHub.id, id === 'inf_build_outpost' ? 'military_road' : 'trade_road');
+    return { outcome: r.ok ? 'completed' : 'blocked', summary: r.reason, targetId: otherHub.id };
+  }
+
+  // 7. Fractional armies (arm_*)
+  if (id.startsWith('arm_')) {
+    const ownArmy = pa.armies.find((a) => a.ownerHubId === hub.id && a.memberIds.length > 0);
+    if (id === 'arm_form') {
+      const f = formFractionalArmy(state, hub.id, `Отряд «${hub.name}»`, [hub.id], 0.35);
+      return { outcome: f.ok ? 'completed' : 'blocked', summary: f.reason, targetId: f.army?.id };
+    }
+    if (!ownArmy) return { outcome: 'blocked', summary: 'Нет сформированной армии для отдачи приказа' };
+    if (id === 'arm_split') {
+      const sp = splitArmyUnit(state, ownArmy.id, `Авангард ${actor.name}`);
+      return { outcome: sp.ok ? 'completed' : 'blocked', summary: sp.ok ? 'Армия разделена на подразделения' : 'Слишком мало бойцов для разделения', targetId: ownArmy.id };
+    }
+    if (id === 'arm_build_fort') {
+      const ft = startArmyFortification(state, ownArmy.id, 'outpost', { x: ownArmy.pos.x + 12, z: ownArmy.pos.z - 10 });
+      return { outcome: ft.ok ? 'completed' : 'blocked', summary: ft.reason, targetId: ownArmy.id };
+    }
+    if (id === 'arm_merge') {
+      const second = pa.armies.find((a) => a.ownerHubId === hub.id && a.id !== ownArmy.id && a.memberIds.length > 0);
+      if (!second) return { outcome: 'blocked', summary: 'Нет второго отряда для объединения' };
+      ownArmy.memberIds = Array.from(new Set([...ownArmy.memberIds, ...second.memberIds]));
+      second.memberIds = [];
+      return { outcome: 'completed', summary: `Отряды объединены под командованием «${ownArmy.name}»`, targetId: ownArmy.id };
+    }
+    const task: ArmyTaskKind =
+      id === 'arm_escort'
+        ? 'escort_caravan'
+        : id === 'arm_intercept'
+          ? 'intercept'
+          : id === 'arm_march'
+            ? 'march'
+            : 'patrol_border';
+    const targetPos = otherHub ? { x: (hub.pos.x + otherHub.pos.x) * 0.5, z: (hub.pos.z + otherHub.pos.z) * 0.5 } : { x: hub.pos.x + 42, z: hub.pos.z - 30 };
+    const ord = sendArmyOrder(state, ownArmy.id, task, targetPos, otherHub?.id, `${actor.name}: ${card.name}`);
+    return { outcome: ord.ok ? 'completed' : 'blocked', summary: ord.ok ? `Отдан приказ армии (${task})` : 'Не удалось передать приказ', targetId: ownArmy.id };
+  }
+
+  void partner;
+  return { outcome: 'blocked', summary: `Неизвестная политическая карточка: ${id}` };
+}
+

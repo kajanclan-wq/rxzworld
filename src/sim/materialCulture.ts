@@ -10,6 +10,7 @@
  *  - rzx.ts / types.ts (native Greek ResonantTokens, AsymmetricRelation)
  */
 
+import { requestNpcDirective } from './brainCore';
 import {
   ITEM_CATALOG,
   RECIPE_CATALOG,
@@ -642,7 +643,18 @@ export function stepTradeDeliveries(state: WorldState): void {
     if (piCfg.physicalLogisticsAndRuinRepair) {
       // Route seller (or assigned courier) physically toward buyer — ZERO magic teleport on ETA!
       if (!seller.expeditionId && seller.rzx.limbic.threat < 0.55) {
-        seller.targetPos = { ...buyer.pos };
+        requestNpcDirective(state, seller, {
+          proposerModule: 'materialCulture:tradeDelivery',
+          actionKind: 'deliver',
+          intentCategory: 'trade',
+          targetId: buyer.id,
+          targetPos: { ...buyer.pos },
+          priority: 0.74,
+          expectedOutcome: 0.8,
+          risk: 0.12,
+          reasonRu: `доставка товара покупателю ${buyer.name}`,
+          forceOnCrisisReflex: true,
+        });
         piState.telemetry.tradeCarriersAssigned += 1;
       }
       offer.reasonRu = `перевозчик идёт к покупателю (${Math.round(dist2(seller.pos, buyer.pos))} м)`;
@@ -807,9 +819,26 @@ export type ActiveTaskAnimKind =
   | 'farm'
   | 'carry'
   | 'sleep'
+  | 'rest'
+  | 'eat'
+  | 'drink'
+  | 'craft'
+  | 'flee'
+  | 'patrol'
   | 'social'
   | 'combat'
   | 'idle';
+
+export interface NpcLiveAnimState {
+  activeTaskAnim: ActiveTaskAnimKind;
+  carriedMaterial: 'grain' | 'flour' | 'cooked_meal' | 'timber' | 'stone' | 'water' | null;
+  carriedAmount: number;
+  fearLevel: number;
+  aggressionLevel: number;
+  isWounded: boolean;
+  fatigueRatio: number;
+  isDetained: boolean;
+}
 
 export type ItemAttachmentPoint = 'hand_r' | 'belt' | 'back' | 'none';
 export type ItemConditionVisual = 'new' | 'worn' | 'damaged' | 'broken' | 'none';
@@ -887,14 +916,63 @@ function isTwoHandedSubtype(st: WeaponVisualSubtype): boolean {
 }
 
 function resolveActiveTaskAnim(state: WorldState, npc: Subject): ActiveTaskAnimKind {
+  if (!npc.alive) return 'idle';
+  const threat = npc.rzx?.limbic?.threat ?? 0;
+  const intent = npc.rzx?.sharedIntent?.actionKind;
+  const agg = npc.aggression ?? 0;
+
+  // Immediate high-priority physical survival & combat states first
+  if (intent === 'withdraw') return 'flee';
+  if (threat > 0.72 || (agg > 0.72 && threat > 0.55)) return 'combat';
+
+  // Recent physiological consumption/rest from survivalState (COH-10)
+  const surv = state.survivalState as
+    | { profiles?: Record<string, { lastAteTick: number; lastDrankTick: number; restMode?: string }> }
+    | undefined;
+  const survProf = surv?.profiles?.[npc.id];
+  if (survProf) {
+    if (survProf.lastAteTick > 0 && state.tick - survProf.lastAteTick <= 3) return 'eat';
+    if (survProf.lastDrankTick > 0 && state.tick - survProf.lastDrankTick <= 3) return 'drink';
+    if (survProf.restMode === 'sleeping') return 'sleep';
+    if (survProf.restMode === 'resting') return 'rest';
+  }
+
+  // Physical economy tasks ONLY play working animations when physically near the work target! (COH-09)
   const pe = state.physicalEconomy;
   if (pe) {
-    if (pe.treeTasks.some((t) => t.assignedNpcId === npc.id && t.status !== 'completed')) return 'chop';
-    if (pe.stoneTasks.some((t) => t.assignedNpcId === npc.id && t.status !== 'completed')) return 'mine';
-    if (pe.farmTasks.some((t) => t.assignedNpcId === npc.id && t.status !== 'completed')) return 'farm';
-    if (pe.harvestTasks.some((t) => t.assignedNpcId === npc.id && t.status !== 'completed')) return 'farm';
-    if (pe.transfers.some((t) => t.carrierNpcId === npc.id && t.status === 'in_transit')) return 'carry';
+    const activeTr = pe.transfers.find((t) => t.carrierNpcId === npc.id && t.status === 'in_transit');
+    if (activeTr) return 'carry';
+
+    const treeTask = pe.treeTasks.find((t) => t.assignedNpcId === npc.id && t.status === 'in_progress');
+    if (treeTask) {
+      const tree = pe.trees.find((tr) => tr.id === treeTask.treeId);
+      if (tree && Math.hypot(tree.pos.x - npc.pos.x, tree.pos.z - npc.pos.z) <= 26) return 'chop';
+    }
+    const stoneTask = pe.stoneTasks.find((t) => t.assignedNpcId === npc.id && t.status === 'in_progress');
+    if (stoneTask) {
+      const rock = pe.rocks.find((rk) => rk.id === stoneTask.rockId);
+      if (rock && Math.hypot(rock.pos.x - npc.pos.x, rock.pos.z - npc.pos.z) <= 26) return 'mine';
+    }
+    const findPlotPos = (plotId: string) => {
+      for (const f of pe.fields) {
+        const pl = f.plots.find((p) => p.id === plotId);
+        if (pl) return pl.pos;
+      }
+      return undefined;
+    };
+    const farmTask = pe.farmTasks.find((t) => t.assignedNpcId === npc.id && (t.status === 'in_progress' || t.status === 'pending'));
+    if (farmTask?.plotId) {
+      const pPos = findPlotPos(farmTask.plotId);
+      if (pPos && Math.hypot(pPos.x - npc.pos.x, pPos.z - npc.pos.z) <= 26) return 'farm';
+    }
+    const harvTask = pe.harvestTasks.find((t) => t.assignedNpcId === npc.id && t.status === 'in_progress');
+    if (harvTask?.plotId) {
+      const pPos = findPlotPos(harvTask.plotId);
+      if (pPos && Math.hypot(pPos.x - npc.pos.x, pPos.z - npc.pos.z) <= 26) return 'farm';
+    }
   }
+
+  // Settlement construction (already proximity-gated <= 24m)
   const se = ensureSettlementEconomy(state);
   if (
     se.projects.some(
@@ -906,6 +984,19 @@ function resolveActiveTaskAnim(state: WorldState, npc: Subject): ActiveTaskAnimK
   ) {
     return 'build';
   }
+
+  // Crafting / forging / workshop intent when physically near home hub
+  if (intent === 'craft-tools' || intent === 'build') {
+    const hub = state.hubs.find((h) => h.id === npc.homeHubId);
+    if (hub && Math.hypot(hub.pos.x - npc.pos.x, hub.pos.z - npc.pos.z) <= hub.radius + 22) {
+      return intent === 'build' ? 'build' : 'craft';
+    }
+  }
+
+  // Carrying physical pack/inventory cargo visibly
+  const packSum = (npc.pack?.grain ?? 0) + (npc.pack?.timber ?? 0) + (npc.pack?.stone ?? 0) + (npc.pack?.water ?? 0);
+  if (packSum >= 1.5) return 'carry';
+
   const cs = (state as unknown as { __constructionSkills?: { occupancy?: Record<string, { occupants: string[]; sleepingCount: number }> } }).__constructionSkills;
   if (
     (state.hourOfDay < 6 || state.hourOfDay >= 21) &&
@@ -915,9 +1006,55 @@ function resolveActiveTaskAnim(state: WorldState, npc: Subject): ActiveTaskAnimK
   ) {
     return 'sleep';
   }
-  if ((npc.rzx?.limbic?.threat ?? 0) > 0.72 || ((npc.aggression ?? 0) > 0.72 && (npc.rzx?.limbic?.threat ?? 0) > 0.55)) return 'combat';
+  if (intent === 'rest') return 'rest';
+  if (intent === 'patrol' || npc.silhouette === 'guard' || npc.silhouette === 'scout') {
+    const speed = Math.hypot(npc.vel?.x ?? 0, npc.vel?.z ?? 0);
+    if (speed > 0.25) return 'patrol';
+  }
   if (npc.talkPulse > 0.2) return 'social';
   return 'idle';
+}
+
+/**
+ * Lightweight every-frame visual/animation state resolver (COH-09 / COH-10):
+ * avoids the 12-tick equipment summary cache lag and returns exact carried cargo
+ * plus RZX emotional posture modulation directly from authoritative WorldState.
+ */
+export function resolveNpcLiveAnimState(state: WorldState, npc: Subject): NpcLiveAnimState {
+  const activeTaskAnim = resolveActiveTaskAnim(state, npc);
+  let carriedMaterial: NpcLiveAnimState['carriedMaterial'] = null;
+  let carriedAmount = 0;
+
+  const activeTr = state.physicalEconomy?.transfers.find(
+    (t) => t.carrierNpcId === npc.id && t.status === 'in_transit',
+  );
+  if (activeTr) {
+    carriedMaterial = activeTr.material as NpcLiveAnimState['carriedMaterial'];
+    carriedAmount = activeTr.amount;
+  } else if (npc.pack) {
+    const entries: Array<['grain' | 'timber' | 'stone' | 'water', number]> = [
+      ['timber', npc.pack.timber ?? 0],
+      ['stone', npc.pack.stone ?? 0],
+      ['grain', npc.pack.grain ?? 0],
+      ['water', npc.pack.water ?? 0],
+    ];
+    entries.sort((a, b) => b[1] - a[1]);
+    if (entries[0][1] >= 1.0) {
+      carriedMaterial = entries[0][0];
+      carriedAmount = entries[0][1];
+    }
+  }
+
+  return {
+    activeTaskAnim,
+    carriedMaterial,
+    carriedAmount,
+    fearLevel: clamp01(npc.rzx?.limbic?.threat ?? 0),
+    aggressionLevel: clamp01(npc.aggression ?? 0),
+    isWounded: (npc.integrity ?? 1) < 0.65,
+    fatigueRatio: clamp01(npc.fatigue ?? 0),
+    isDetained: Boolean(npc.detainedUntilTick && npc.detainedUntilTick > state.tick),
+  };
 }
 
 export function getNpcVisualEquipmentSummary(state: WorldState, npc: Subject): VisualEquipmentSummary {
@@ -1086,9 +1223,10 @@ export function stepMaterialCulture(state: WorldState, _dt: number): void {
       }
     }
 
-    // 2b. Repair damaged tool/clothing instead of replacing!
+    // 2b. Repair damaged tool/clothing instead of replacing — ONLY when physically at hub! (COH-13)
+    const atHubForCraft = dist2(npc.pos, hub.pos) <= hub.radius + 24 && !npc.expeditionId;
     const damaged = inv.items.find((it) => it.durability < it.maxDurability * 0.45 && it.durability >= 0);
-    if (damaged && !abl.withoutRzxMotivation && !abl.withoutPhysicalCrafting) {
+    if (atHubForCraft && damaged && !abl.withoutRzxMotivation && !abl.withoutPhysicalCrafting) {
       const rep = repairItem(state, hub, damaged);
       if (rep.ok) {
         damaged.lifecycleState = 'under_repair';
@@ -1108,8 +1246,9 @@ export function stepMaterialCulture(state: WorldState, _dt: number): void {
       }
     }
 
-    // 2c. RZX-motivated primitive bag/container crafting when lacking back container & grain available
+    // 2c. RZX-motivated primitive bag/container crafting when lacking back container & physically at hub (COH-13)
     if (
+      atHubForCraft &&
       !abl.withoutRzxMotivation &&
       !abl.withoutPhysicalCrafting &&
       sp !== 'undead' &&

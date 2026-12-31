@@ -181,6 +181,245 @@ export interface MirrorEstimate {
   lastUpdatedTick: number;
 }
 
+export type IntentCategory =
+  | 'work'
+  | 'move'
+  | 'rest'
+  | 'communicate'
+  | 'trade'
+  | 'build'
+  | 'explore'
+  | 'social'
+  | 'defend'
+  | 'combat'
+  | 'retreat'
+  | 'arrest'
+  | 'rescue'
+  | 'deliver'
+  | 'migrate'
+  | 'political'
+  | 'reflex'
+  | 'logistics'
+  | 'shelter'
+  | 'diplomatic'
+  | 'economic';
+
+export type CognitiveSignalKind =
+  | 'ThreatPerceived'
+  | 'SocialWarningReceived'
+  | 'ResourceShortageObserved'
+  | 'PositiveInteractionExperienced'
+  | 'PhysicalInjuryReceived'
+  | 'DecreeReceived'
+  | 'ConflictObserved'
+  | 'PredictionFailed'
+  | 'DutyTriggered'
+  | 'EnvironmentalShock'
+  | 'BeaconAlert'
+  | 'ThreatCue'
+  | 'OpportunityCue'
+  | 'SocialReassurance'
+  | 'AuthorityPressure'
+  | 'ResourceDeficit';
+
+export interface CognitiveSignal {
+  id: string;
+  kind: CognitiveSignalKind;
+  sourceId: string;
+  sourceModule: string;
+  intensity: number; // 0..1
+  confidence: number; // 0..1
+  valenceHint?: number; // -1..1
+  threatHint?: number; // 0..1
+  opportunityHint?: number; // 0..1
+  arousalHint?: number; // 0..1
+  contextTag: string;
+  tick: number;
+}
+
+export type ExecutionOutcomeKind =
+  | 'success'
+  | 'partial_success'
+  | 'failure'
+  | 'blocked'
+  | 'refused'
+  | 'intervened'
+  | 'interrupted'
+  | 'retreated'
+  | 'unexpected'
+  | 'neutral'
+  | 'unobserved';
+
+export interface FeedbackAttribution {
+  outcomeKind: ExecutionOutcomeKind;
+  selfCaused: boolean; // true if action/plan itself failed; false if external surprise/ambush/weather
+  externalFactor?: string;
+  actionKind?: SharedIntent['actionKind'];
+  intentCategory?: IntentCategory;
+  cardId?: string;
+  socialCardId?: string;
+  jointPlanId?: string;
+  targetId?: string;
+  assumptionsBroken?: string[];
+}
+
+export interface IntentProposal {
+  id: string;
+  proposerModule: string;
+  actionKind: SharedIntent['actionKind'];
+  intentCategory: IntentCategory;
+  goal: string;
+  targetId?: string;
+  targetPos?: Vec2;
+  targetHubId?: string;
+  cardId?: string;
+  socialCardId?: string;
+  jointPlanId?: string;
+  mandateId?: string;
+  urgency: number; // 0..1
+  priority: number; // 0..1
+  risk: number; // 0..1
+  confidence: number; // 0..1
+  expectedOutcome: number; // 0..1
+  expectedDurationTicks?: number;
+  resourceRequirements?: Partial<MaterialBundle>;
+  socialImpact?: number; // -1..1
+  interruptible: boolean;
+  isReflex?: boolean;
+  motivationBasis: string;
+  reasonRu?: string;
+  origin: SharedIntent['origin'];
+  createdTick: number;
+  expiresTick: number;
+}
+
+export interface ExecutionPlan {
+  intentId: string;
+  proposalId?: string;
+  proposerModule: string;
+  actionKind: SharedIntent['actionKind'];
+  intentCategory: IntentCategory;
+  targetPos?: Vec2;
+  targetId?: string;
+  targetHubId?: string;
+  cardId?: string;
+  socialCardId?: string;
+  jointPlanId?: string;
+  startedTick: number;
+  expectedDurationTicks: number;
+  expectedOutcome: number;
+  interruptible: boolean;
+  isReflex: boolean;
+  status: 'active' | 'completed' | 'interrupted' | 'blocked' | 'refused' | 'failed';
+  lastUpdatedTick: number;
+  note?: string;
+}
+
+export interface LeftChannelPacket {
+  tick: number;
+  enabled: boolean;
+  semanticCoherence: number;
+  activeConcepts: string[];
+  workingMemory: string[];
+  hypotheses: Array<{ label: string; confidence: number; valence: number; source: string }>;
+  normPressure: number; // 0..1 from decrees / authority / social rules
+  socialValence: number; // -1..1 from trust/resentment/relations
+  contradictionSignal: number; // 0..1 from conflicting beliefs/rumors/memories
+  memeGuidance: string[];
+  preferredActionBias: Partial<Record<SharedIntent['actionKind'], number>>;
+}
+
+export type SpatialPerceptKind =
+  | 'threat_npc'
+  | 'social_npc'
+  | 'retreating_ally'
+  | 'skirmish'
+  | 'fair'
+  | 'beacon'
+  | 'resource_site'
+  | 'hub';
+
+export interface NpcSensoryProfile {
+  /** Characteristic vision distance (m) where visual decay = 0.5, individualized per NPC. */
+  visionRadius: number;
+  /** Characteristic hearing distance (m) where acoustic decay = 0.5, individualized per NPC. */
+  hearingRadius: number;
+  /** Smooth rational vision decay exponent (typically 1.9..2.35). */
+  visionExponent: number;
+  /** Smooth rational hearing decay exponent (typically 1.45..1.8). */
+  hearingExponent: number;
+  /** Environmental visual clarity multiplier (lighting, weather, mist). */
+  lightingFactor: number;
+  /** Ambient acoustic masking (0..1). */
+  ambientNoise: number;
+  /** Personal physical acuity factor (species, role, experience, age, fatigue, wounds). */
+  acuityFactor: number;
+}
+
+export interface SpatialPercept {
+  id: string;
+  kind: SpatialPerceptKind;
+  label: string;
+  pos: Vec2;
+  distance: number;
+  /** Sensory channel breakdown */
+  visualStrength: number; // 0..1 (affected by distance, gaze angle, lighting, terrain/building occlusion)
+  audioStrength: number; // 0..1 (omnidirectional, louder sources carry further, partially passes obstacles)
+  dominantChannel: 'vision' | 'hearing' | 'multimodal';
+  visionOcclusion: number; // 0..1 (0 = clear LOS, 1 = fully blocked visually)
+  audioTransmission: number; // 0..1 (fraction of sound passing obstacles)
+  /** 4 distinct interacting components of spatial perception */
+  perceptualStrength: number; // A: 0..1 presence in current perception
+  perceptualConfidence: number; // B: 0..1 identification & interpretation accuracy
+  motivationalRelevance: number; // C: 0..1 impact on motivation, fear, interest, opportunity & RZX
+  actionAccessibility: number; // D: 0..1 physical feasibility of reaching/acting on target
+  /** Intrinsic non-spatial salience (0..1) before spatial competition */
+  intrinsicSalience: number;
+  /** Valence polarity (-1 = threat/danger, +1 = opportunity/ally, 0 = ambiguous/neutral) */
+  valencePolarity: number;
+  /** Composite spatial competition pull for ranking competing percepts */
+  effectivePull: number;
+  /** Optional observable kinematic/social hints (strictly non-telepathic!) */
+  approaching?: boolean;
+  retreating?: boolean;
+  armed?: boolean;
+  speaking?: boolean;
+  suggestedAction?: SharedIntent['actionKind'];
+}
+
+export interface RightChannelPacket {
+  tick: number;
+  enabled: boolean;
+  spatialClarity: number; // 0..1 consumed downstream in uncertainty, risk, pathing & synthesis
+  affordanceScore: number; // 0..1
+  motorReadiness: number; // 0..1
+  bodyUrgency: number; // 0..1 physiological + integrity urgency
+  contactFeasibility: number; // 0..1 physical feasibility of approaching/acting on target
+  retreatFeasibility: number; // 0..1 physical feasibility of withdrawal/shelter
+  spatialThreatCue: number; // 0..1 strictly kinematic/observable physical cue (never omniscient enemy label!)
+  nonverbalCue: 'calm' | 'tense' | 'approaching' | 'speaking' | 'distant' | 'obscured';
+  preferredActionBias: Partial<Record<SharedIntent['actionKind'], number>>;
+  /** Optional 4-component spatial perception summary for downstream RZX & inspection */
+  dominantPerceptId?: string;
+  dominantPerceptStrength?: number;
+  dominantPerceptConfidence?: number;
+  dominantPerceptRelevance?: number;
+  dominantPerceptAccessibility?: number;
+  competingPerceptCount?: number;
+  perceptualAmbiguity?: number;
+}
+
+export interface HemisphericSynthesis {
+  tick: number;
+  leftWeight: number; // 0..1
+  rightWeight: number; // 0..1
+  interhemisphericTension: number; // 0..1 conflict between Left & Right channels
+  metaSyntaxCoherence: number; // 0..1 structural coherence of active MetaSyntax
+  metaSyntaxContradiction: number; // 0..1
+  dominantBiasSummary: string;
+  resolvedConflictNote: string;
+}
+
 export interface SharedIntent {
   id: string;
   goal: string;
@@ -213,6 +452,18 @@ export interface SharedIntent {
   confidence: number; // 0..1
   origin: 'autonomous' | 'mandate' | 'social' | 'crisis';
   mandateId?: string;
+  // Unified brain intent metadata (optional for save compatibility)
+  intentCategory?: IntentCategory;
+  proposalId?: string;
+  proposerModule?: string;
+  cardId?: string;
+  socialCardId?: string;
+  jointPlanId?: string;
+  isReflex?: boolean;
+  interruptible?: boolean;
+  expectedOutcome?: number;
+  priority?: number;
+  risk?: number;
 }
 
 export interface FeedbackRecord {
@@ -222,6 +473,11 @@ export interface FeedbackRecord {
   divergence: number; // actual - expected
   emotionalShift: number;
   note: string;
+  outcomeKind?: ExecutionOutcomeKind;
+  selfCaused?: boolean;
+  externalFactor?: string;
+  actionKind?: SharedIntent['actionKind'];
+  intentCategory?: IntentCategory;
 }
 
 export interface MemoryTrace {
@@ -237,6 +493,18 @@ export interface MemoryTrace {
   salience: number; // 0..1
   location?: Vec2;
   mutated: boolean;
+  // Unified memory lifecycle fields (optional for backward compatibility)
+  reinforcementCount?: number;
+  lastAccessedTick?: number;
+  consolidated?: boolean;
+  distortionCount?: number;
+  tags?: string[];
+  // HESOL emotional memory integration (optional for save compatibility)
+  emotionTags?: string[];
+  emotionIntensity?: number; // 0..1
+  relatedActorIds?: string[];
+  emotionOrigin?: string;
+  reappraisalCount?: number;
 }
 
 export interface AsymmetricRelation {
@@ -254,6 +522,226 @@ export interface AsymmetricRelation {
   resentment?: number; // 0..1 accumulated grievance against this actor/authority
   powerIdentification?: number; // 0..1 desire to belong to or serve this authority structure
   compliance?: number; // 0..1 observed willingness to execute orders (distinct from loyalty!)
+  // HESOL multi-dimensional emotional relationship axes (never collapsed into one label)
+  respect?: number; // 0..1
+  affection?: number; // 0..1 sympathy/warmth
+  attachment?: number; // 0..1 enduring emotional bond
+  love?: number; // 0..1 romantic/deep devotion
+  fear?: number; // 0..1 personal fear of this actor
+  jealousy?: number; // 0..1
+  gratitude?: number; // 0..1
+  irritation?: number; // 0..1
+  envy?: number; // 0..1
+  contempt?: number; // 0..1
+}
+
+// === HESOL Multi-Level Emotional Architecture (embedded inside RzxState — single unified brain) ===
+
+export type HesolReactionKind =
+  // Positive
+  | 'joy'
+  | 'relief'
+  | 'positive_surprise'
+  | 'delight'
+  | 'pleasure'
+  | 'inspiration'
+  | 'admiration'
+  | 'gratitude'
+  | 'excitement'
+  | 'amusement'
+  // Negative
+  | 'fear'
+  | 'fright'
+  | 'irritation'
+  | 'anger'
+  | 'rage'
+  | 'sadness'
+  | 'disappointment'
+  | 'embarrassment'
+  | 'shame'
+  | 'disgust'
+  | 'annoyance'
+  | 'anxiety'
+  | 'worry'
+  // Complex & mixed
+  | 'fascination'
+  | 'awkwardness'
+  | 'pride'
+  | 'guilt'
+  | 'relief_after_fear'
+  | 'joy_with_anxiety'
+  | 'envy_with_admiration'
+  | 'love_with_jealousy'
+  | 'respect_with_fear'
+  | 'anger_with_affection';
+
+export interface HesolReaction {
+  id: string;
+  kind: HesolReactionKind | string;
+  intensity: number; // 0..1
+  valence: number; // -1..1
+  arousal: number; // 0..1
+  targetId?: string;
+  origin: string;
+  createdTick: number;
+  decayRate: number; // per cognitive step
+  blendedWith?: string;
+}
+
+export type HesolEnduringStateKind =
+  | 'infatuation'
+  | 'attachment'
+  | 'resentment'
+  | 'jealousy'
+  | 'envy'
+  | 'pride'
+  | 'loneliness'
+  | 'depression'
+  | 'prolonged_sadness'
+  | 'inspiration'
+  | 'euphoria'
+  | 'emotional_exhaustion'
+  | 'prolonged_anxiety'
+  | 'distrust'
+  | 'gratitude'
+  | 'belonging'
+  | 'grief'
+  | 'disillusionment'
+  | 'deep_respect'
+  | 'emotional_dependence'
+  | 'sustained_safety';
+
+export interface HesolEnduringState {
+  id: string;
+  kind: HesolEnduringStateKind;
+  intensity: number; // 0..1
+  targetId?: string;
+  origin: string;
+  history: string[];
+  startedTick: number;
+  lastUpdatedTick: number;
+  durationTicks: number;
+  reinforcementTriggers: string[];
+  attenuationTriggers: string[];
+  linkedMemoryIds: string[];
+  behavioralTendencies: string[];
+}
+
+export interface HesolTendencies {
+  openness: number; // 0..1 emotional openness
+  withdrawnness: number; // 0..1
+  wariness: number; // 0..1
+  optimism: number; // 0..1
+  irritability: number; // 0..1
+  rejectionSensitivity: number; // 0..1
+  impulsivity: number; // 0..1
+  confidence: number; // 0..1
+  socialAnxiety: number; // 0..1
+  supportSeeking: number; // 0..1
+  resilience: number; // 0..1
+  riskTaking: number; // 0..1
+  conflictAvoidance: number; // 0..1
+  empathyContagion: number; // 0..1
+}
+
+export interface HesolPsychophysiology {
+  tension: number; // 0..1
+  control: number; // 0..1 perceived agency/control
+  uncertainty: number; // 0..1
+  approach: number; // 0..1 approach drive
+  avoidance: number; // 0..1 avoidance drive
+  socialSafety: number; // 0..1
+  attentionalFocus: number; // 0..1
+  socialExposure: number; // 0..1 perceived scrutiny / crowd exposure
+}
+
+export type HesolRegulationStrategy =
+  | 'express'
+  | 'suppress'
+  | 'reframe'
+  | 'delay'
+  | 'mask'
+  | 'impulsive_slip';
+
+export interface HesolRegulationState {
+  strategy: HesolRegulationStrategy;
+  feltEmotion: string;
+  displayedEmotion: string;
+  isMasked: boolean;
+  regretLoad: number; // 0..1
+  selfControlReserve: number; // 0..1
+  lastRegulatedTick: number;
+  lastNote?: string;
+}
+
+export type NonverbalFacialKind =
+  | 'neutral'
+  | 'smile'
+  | 'frown'
+  | 'blush_embarrassed'
+  | 'confident'
+  | 'startled'
+  | 'irritated'
+  | 'sad'
+  | 'proud'
+  | 'affectionate'
+  | 'masked_calm';
+
+export type NonverbalPostureKind =
+  | 'relaxed'
+  | 'approaching'
+  | 'distancing'
+  | 'defensive'
+  | 'demonstrative'
+  | 'nervous_fidget'
+  | 'conversing'
+  | 'arguing'
+  | 'embracing'
+  | 'pushing_away';
+
+export type NonverbalGestureKind =
+  | 'none'
+  | 'nod'
+  | 'shrug'
+  | 'point'
+  | 'wave'
+  | 'beckon'
+  | 'touch'
+  | 'hug'
+  | 'push_away'
+  | 'guard'
+  | 'lantern_raise'
+  | 'pause'
+  | 'applaud'
+  | 'scoff';
+
+export interface NonverbalExpressionState {
+  gazeTargetId?: string;
+  eyeContact: boolean;
+  avertingGaze: boolean;
+  facialExpression: NonverbalFacialKind;
+  posture: NonverbalPostureKind;
+  gestureIntent: NonverbalGestureKind;
+  socialDistanceIntent: 'close' | 'normal' | 'distant' | 'avoid';
+  isMasked: boolean;
+  intensity: number; // 0..1
+  lastUpdatedTick: number;
+}
+
+export interface HesolEmotionalState {
+  reactions: HesolReaction[];
+  states: HesolEnduringState[];
+  tendencies: HesolTendencies;
+  psychophys: HesolPsychophysiology;
+  regulation: HesolRegulationState;
+  nonverbal: NonverbalExpressionState;
+  dominantReaction?: string;
+  dominantEnduringState?: HesolEnduringStateKind;
+  contradictionLevel: number; // 0..1 simultaneous opposing feelings
+  lastSocialContactTick: number;
+  lastEmotionalStepTick: number;
+  totalReactionsTriggered: number;
+  totalReappraisals: number;
 }
 
 export interface RzxState {
@@ -295,6 +783,25 @@ export interface RzxState {
   dialecticField?: DialecticFieldState;
   lastDecisionTrace?: RzxDecisionTrace;
   cardOutcomeMemory?: Record<string, { attempts: number; successes: number; failures: number; lastOutcome: string; lastTick: number }>;
+  // Unified brain cognitive pipeline state (lives inside RzxState — single brain, zero parallel shadow brain)
+  pendingSignals?: CognitiveSignal[];
+  pendingProposals?: IntentProposal[];
+  activeExecutionPlan?: ExecutionPlan;
+  leftPacket?: LeftChannelPacket;
+  rightPacket?: RightChannelPacket;
+  lastSynthesis?: HemisphericSynthesis;
+  metaSyntaxLinkWeights?: Record<string, number>;
+  limbicDetail?: {
+    physicalDanger: number;
+    expectedThreat: number;
+    socialTension: number;
+    uncertaintyLoad: number;
+    memoryThreat: number;
+    lastSignalCount: number;
+  };
+  lastMemoryLifecycleTick?: number;
+  // HESOL multi-level emotional state (embedded directly inside RzxState — single brain!)
+  hesol?: HesolEmotionalState;
 }
 
 export type SilhouetteVariant = 'scout' | 'courier' | 'advisor' | 'guard' | 'traveler';
@@ -752,11 +1259,29 @@ export interface AblationConfig {
   rzxPfcEnabled?: boolean;
   rzxMemesEnabled?: boolean;
   rzxSharedIntentEnabled?: boolean;
+  rzxMetaSyntaxEnabled?: boolean;
+  rzxLeftChannelEnabled?: boolean;
+  rzxRightChannelEnabled?: boolean;
+  rzxSynthesisEnabled?: boolean;
+  rzxLimbicEnabled?: boolean;
+  rzxTokensEnabled?: boolean;
+  rzxOperatorsEnabled?: boolean;
+  rzxModesEnabled?: boolean;
   rzxDisabledOperator?: RzxOperator | null;
   // Authority, Loyalty & Enforcement ablation flags (all default true)
   authorityDelegationEnabled?: boolean;
   guardPhysicalChainEnabled?: boolean;
   punishmentSocialReactionEnabled?: boolean;
+  // HESOL & UCOL ablation flags (all default true)
+  hesolEnabled?: boolean;
+  ucolAoeEnabled?: boolean;
+  hesolCardInfluenceEnabled?: boolean;
+  hesolEmotionalMemoryEnabled?: boolean;
+  ucolAdaptiveVolumeEnabled?: boolean;
+  ucolAttentionGatingEnabled?: boolean;
+  ucolAcousticCompetitionEnabled?: boolean;
+  ucolSpeechRzxFeedbackEnabled?: boolean;
+  ucolNonverbalEnabled?: boolean;
 }
 
 export interface PlayerState {

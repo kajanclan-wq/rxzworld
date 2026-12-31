@@ -16,7 +16,13 @@ export type TtsEmotionTone =
   | 'skeptical'
   | 'secretive'
   | 'triumphant'
-  | 'weary';
+  | 'weary'
+  | 'joyful'
+  | 'mocking'
+  | 'sad'
+  | 'anxious'
+  | 'excited'
+  | 'tender';
 
 export type TtsSpeechStyle =
   | 'whisper'
@@ -35,9 +41,16 @@ export interface TtsSpeakRequest {
   pitch?: number;
   rate?: number;
   volume?: number; // 0..1 after distance attenuation
+  timbre?: number; // 0.7..1.3 deterministic speaker voice timbre
   emotion?: TtsEmotionTone;
+  hesolEmotion?: string;
   style?: TtsSpeechStyle;
   priority?: 'low' | 'normal' | 'urgent';
+  interruptCurrent?: boolean;
+  pauseHintMs?: number;
+  speakerPos?: { x: number; z: number };
+  listenerPos?: { x: number; z: number };
+  maxHearingRadius?: number;
   cacheKey?: string;
 }
 
@@ -45,6 +58,9 @@ export interface TtsSpeakResult {
   spoken: boolean;
   cached: boolean;
   providerName: string;
+  effectiveVolume?: number;
+  effectivePitch?: number;
+  effectiveRate?: number;
   reason?: string;
 }
 
@@ -55,13 +71,84 @@ export interface LocalTtsProvider {
   cancel(): void;
 }
 
+export function computeTtsProsody(req: TtsSpeakRequest): { pitch: number; rate: number; volume: number } {
+  let pitch = (req.pitch ?? 1.0) * (req.timbre ?? 1.0);
+  let rate = req.rate ?? 1.0;
+  let volume = req.volume ?? 0.9;
+
+  // Spatial distance attenuation when listener & speaker positions are supplied
+  if (req.speakerPos && req.listenerPos) {
+    const dist = Math.hypot(req.speakerPos.x - req.listenerPos.x, req.speakerPos.z - req.listenerPos.z);
+    const maxR = Math.max(4, req.maxHearingRadius ?? 28);
+    const spatialAtten = 1 / (1 + Math.pow(dist / (maxR * 0.55), 1.8));
+    volume *= spatialAtten;
+  }
+
+  // Prosody by acoustic style
+  if (req.style === 'whisper') {
+    volume *= 0.45;
+    rate *= 0.9;
+  } else if (req.style === 'quiet') {
+    volume *= 0.65;
+  } else if (req.style === 'loud' || req.style === 'public_address') {
+    volume = Math.min(1, volume * 1.1);
+    rate *= 0.96;
+  } else if (req.style === 'shout' || req.style === 'battle_cry') {
+    volume = Math.min(1, Math.max(0.25, volume * 1.2));
+    pitch *= 1.12;
+    rate *= 1.12;
+  }
+
+  // Emotional prosody modulation (both EmotionTone and HESOL emotion labels)
+  const emo = (req.hesolEmotion ?? req.emotion ?? 'neutral').toLowerCase();
+  if (emo === 'alarmed' || emo === 'fearful' || emo === 'fear' || emo === 'panic' || emo === 'anxious' || emo === 'anxiety') {
+    pitch *= 1.09;
+    rate *= 1.12;
+  } else if (emo === 'angry' || emo === 'anger' || emo === 'irritation' || emo === 'resentment') {
+    pitch *= 0.91;
+    rate *= 1.08;
+    volume = Math.min(1, volume * 1.08);
+  } else if (emo === 'weary' || emo === 'sad' || emo === 'sadness' || emo === 'grief' || emo === 'apathy' || emo === 'exhaustion') {
+    pitch *= 0.88;
+    rate *= 0.84;
+    volume *= 0.86;
+  } else if (emo === 'joyful' || emo === 'joy' || emo === 'delight' || emo === 'euphoria' || emo === 'excited' || emo === 'excitement') {
+    pitch *= 1.07;
+    rate *= 1.06;
+  } else if (emo === 'warm' || emo === 'tender' || emo === 'tenderness' || emo === 'love' || emo === 'affection') {
+    pitch *= 1.03;
+    rate *= 0.95;
+  } else if (emo === 'mocking' || emo === 'amusement' || emo === 'contempt') {
+    pitch *= 1.05;
+    rate *= 1.04;
+  } else if (emo === 'triumphant' || emo === 'pride' || emo === 'inspiration') {
+    pitch *= 1.04;
+    volume = Math.min(1, volume * 1.05);
+  }
+
+  return {
+    pitch: Math.max(0.5, Math.min(2.0, pitch)),
+    rate: Math.max(0.55, Math.min(1.8, rate)),
+    volume: Math.max(0.03, Math.min(1.0, volume)),
+  };
+}
+
 class NoopTtsProvider implements LocalTtsProvider {
   readonly name = 'noop-local';
   isAvailable(): boolean {
     return false;
   }
-  speak(_req: TtsSpeakRequest): TtsSpeakResult {
-    return { spoken: false, cached: false, providerName: this.name, reason: 'unavailable' };
+  speak(req: TtsSpeakRequest): TtsSpeakResult {
+    const p = computeTtsProsody(req);
+    return {
+      spoken: false,
+      cached: false,
+      providerName: this.name,
+      effectiveVolume: p.volume,
+      effectivePitch: p.pitch,
+      effectiveRate: p.rate,
+      reason: 'unavailable',
+    };
   }
   cancel(): void {
     // no-op
@@ -92,14 +179,31 @@ class WebSpeechTtsProvider implements LocalTtsProvider {
   }
 
   speak(req: TtsSpeakRequest): TtsSpeakResult {
+    const prosody = computeTtsProsody(req);
     if (!this.isAvailable()) {
-      return { spoken: false, cached: false, providerName: this.name, reason: 'no_browser_tts' };
+      return {
+        spoken: false,
+        cached: false,
+        providerName: this.name,
+        effectiveVolume: prosody.volume,
+        effectivePitch: prosody.pitch,
+        effectiveRate: prosody.rate,
+        reason: 'no_browser_tts',
+      };
     }
-    if (this.activeCount >= this.maxConcurrent && req.priority !== 'urgent') {
-      return { spoken: false, cached: false, providerName: this.name, reason: 'concurrency_capped' };
+    if (this.activeCount >= this.maxConcurrent && req.priority !== 'urgent' && !req.interruptCurrent) {
+      return {
+        spoken: false,
+        cached: false,
+        providerName: this.name,
+        effectiveVolume: prosody.volume,
+        effectivePitch: prosody.pitch,
+        effectiveRate: prosody.rate,
+        reason: 'concurrency_capped',
+      };
     }
     try {
-      if (req.priority === 'urgent') {
+      if (req.priority === 'urgent' || req.interruptCurrent) {
         window.speechSynthesis.cancel();
         this.activeCount = 0;
       }
@@ -110,42 +214,9 @@ class WebSpeechTtsProvider implements LocalTtsProvider {
       const voice = this.resolveVoice(lang, req.speakerId);
       if (voice) utt.voice = voice;
 
-      let pitch = req.pitch ?? 1.0;
-      let rate = req.rate ?? 1.0;
-      let volume = req.volume ?? 0.9;
-
-      // Prosody by acoustic style
-      if (req.style === 'whisper') {
-        volume *= 0.45;
-        rate *= 0.9;
-      } else if (req.style === 'quiet') {
-        volume *= 0.65;
-      } else if (req.style === 'loud' || req.style === 'public_address') {
-        volume = Math.min(1, volume * 1.1);
-        rate *= 0.96;
-      } else if (req.style === 'shout' || req.style === 'battle_cry') {
-        volume = 1;
-        pitch *= 1.12;
-        rate *= 1.12;
-      }
-
-      // Emotional prosody modulation
-      if (req.emotion === 'alarmed' || req.emotion === 'fearful') {
-        pitch *= 1.08;
-        rate *= 1.1;
-      } else if (req.emotion === 'angry') {
-        pitch *= 0.92;
-        rate *= 1.08;
-      } else if (req.emotion === 'weary') {
-        pitch *= 0.9;
-        rate *= 0.85;
-      } else if (req.emotion === 'warm' || req.emotion === 'triumphant') {
-        pitch *= 1.04;
-      }
-
-      utt.pitch = Math.max(0.5, Math.min(2.0, pitch));
-      utt.rate = Math.max(0.55, Math.min(1.8, rate));
-      utt.volume = Math.max(0.05, Math.min(1.0, volume));
+      utt.pitch = prosody.pitch;
+      utt.rate = prosody.rate;
+      utt.volume = prosody.volume;
 
       this.activeCount += 1;
       utt.onend = () => {
@@ -156,7 +227,14 @@ class WebSpeechTtsProvider implements LocalTtsProvider {
       };
 
       window.speechSynthesis.speak(utt);
-      return { spoken: true, cached: false, providerName: this.name };
+      return {
+        spoken: true,
+        cached: false,
+        providerName: this.name,
+        effectiveVolume: prosody.volume,
+        effectivePitch: prosody.pitch,
+        effectiveRate: prosody.rate,
+      };
     } catch {
       this.activeCount = Math.max(0, this.activeCount - 1);
       return { spoken: false, cached: false, providerName: this.name, reason: 'synthesis_error' };
@@ -179,6 +257,7 @@ export interface LocalTtsStats {
   spokenCount: number;
   cacheHits: number;
   suppressedCount: number;
+  interruptionsCount: number;
   providerName: string;
 }
 
@@ -198,6 +277,7 @@ export class LocalTtsAdapter {
       spokenCount: 0,
       cacheHits: 0,
       suppressedCount: 0,
+      interruptionsCount: 0,
       providerName: this.provider.name,
     };
   }
@@ -230,13 +310,17 @@ export class LocalTtsAdapter {
     }
 
     const now = Date.now();
-    if (req.priority !== 'urgent' && now - this.lastSpokenAtMs < this.minGapMs) {
+    const isInterrupt = req.priority === 'urgent' || Boolean(req.interruptCurrent);
+    if (!isInterrupt && now - this.lastSpokenAtMs < this.minGapMs) {
       this.stats.suppressedCount += 1;
       return { spoken: false, cached: false, providerName: this.provider.name, reason: 'rate_limited' };
     }
+    if (isInterrupt && now - this.lastSpokenAtMs < this.minGapMs) {
+      this.stats.interruptionsCount += 1;
+    }
 
     const lang = req.lang ?? 'ru';
-    const key = req.cacheKey ?? `${lang}:${req.style ?? 'normal'}:${text.slice(0, 120)}`;
+    const key = req.cacheKey ?? `${lang}:${req.style ?? 'normal'}:${req.hesolEmotion ?? req.emotion ?? 'neutral'}:${text.slice(0, 120)}`;
     const cachedEntry = this.cache.get(key);
     let wasCached = false;
     if (cachedEntry) {

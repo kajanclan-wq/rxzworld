@@ -48,31 +48,58 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
     if (showObjectiveDev) return world.hubs;
     return world.hubs.filter((h) => h.factionId === 'faction-player' || playerIntelMap.has(h.id));
   }, [world.hubs, showObjectiveDev, playerIntelMap]);
+  const visibleHubIds = useMemo(() => new Set(visibleHubs.map((h) => h.id)), [visibleHubs]);
   const hiddenHubsCount = world.hubs.length - visibleHubs.length;
+
+  // COH-15: Strict fog-of-war visibility check for world coordinates when Dev objective mode is off
+  const playerActorsForFow = useMemo(
+    () =>
+      showObjectiveDev
+        ? []
+        : world.subjects.filter((s) => s.alive && (s.factionId ?? 'faction-player') === 'faction-player'),
+    [showObjectiveDev, world.subjects],
+  );
+  const isPosVisibleToPlayer = (pos: { x: number; z: number }, range = 115): boolean => {
+    if (showObjectiveDev) return true;
+    if (Math.hypot(pos.x - world.player.pos.x, pos.z - world.player.pos.z) <= range) return true;
+    for (const h of visibleHubs) {
+      if (Math.hypot(pos.x - h.pos.x, pos.z - h.pos.z) <= Math.max(range, h.radius + 75)) return true;
+    }
+    for (const a of playerActorsForFow) {
+      if (Math.hypot(pos.x - a.pos.x, pos.z - a.pos.z) <= 65) return true;
+    }
+    return false;
+  };
 
   const selectedHub = visibleHubs.find((h) => h.id === selectedHubId) ?? visibleHubs[0] ?? world.hubs[0];
 
-  // Auto-fit map span across the 10x expanded frontier (recomputed live so newly pushed expeditions expand frame)
+  // Auto-fit map span across visible frontier ONLY (never leaks distant hidden enemy coordinates!)
   let maxCoord = 185;
-  for (const h of world.hubs) {
+  for (const h of visibleHubs) {
     maxCoord = Math.max(maxCoord, Math.abs(h.pos.x) + 32, Math.abs(h.pos.z) + 32);
   }
   for (const e of world.expeditions) {
-    if (e.status === 'traveling' || e.status === 'building') {
+    if ((e.status === 'traveling' || e.status === 'building') && (showObjectiveDev || visibleHubIds.has(e.originHubId))) {
       maxCoord = Math.max(maxCoord, Math.abs(e.targetPos.x) + 38, Math.abs(e.targetPos.z) + 38);
     }
   }
   for (const fb of world.fieldBeacons ?? []) {
-    maxCoord = Math.max(maxCoord, Math.abs(fb.pos.x) + 28, Math.abs(fb.pos.z) + 28);
+    if (isPosVisibleToPlayer(fb.pos)) {
+      maxCoord = Math.max(maxCoord, Math.abs(fb.pos.x) + 28, Math.abs(fb.pos.z) + 28);
+    }
   }
   for (const f of world.activeFairs ?? []) {
-    if (f.pos) maxCoord = Math.max(maxCoord, Math.abs(f.pos.x) + 28, Math.abs(f.pos.z) + 28);
+    if (f.pos && (showObjectiveDev || visibleHubIds.has(f.hubId) || isPosVisibleToPlayer(f.pos))) {
+      maxCoord = Math.max(maxCoord, Math.abs(f.pos.x) + 28, Math.abs(f.pos.z) + 28);
+    }
   }
   for (const ev of world.worldEvents ?? []) {
-    maxCoord = Math.max(maxCoord, Math.abs(ev.location.x) + 28, Math.abs(ev.location.z) + 28);
+    if (isPosVisibleToPlayer(ev.location, 140)) {
+      maxCoord = Math.max(maxCoord, Math.abs(ev.location.x) + 28, Math.abs(ev.location.z) + 28);
+    }
   }
   for (const sk of world.skirmishes ?? []) {
-    if (sk.endsTick > world.tick) {
+    if (sk.endsTick > world.tick && isPosVisibleToPlayer(sk.location)) {
       maxCoord = Math.max(maxCoord, Math.abs(sk.location.x) + 28, Math.abs(sk.location.z) + 28);
     }
   }
@@ -316,23 +343,25 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                         </circle>
                       );
                     })}
-                  {world.worldEcology.fields.map((f) => (
-                    <rect
-                      key={f.id}
-                      x={toSvgX(f.pos.x) - 2.6}
-                      y={toSvgY(f.pos.z) - 2.6}
-                      width="5.2"
-                      height="5.2"
-                      fill={f.status === 'clearing' ? '#a68b52' : f.status === 'fallow' ? '#7a684a' : '#d4c35d'}
-                      stroke="#2a2414"
-                      strokeWidth="0.6"
-                      opacity="0.9"
-                    >
-                      <title>{`Поле (${f.cropKind}) · ${f.status} · плод. ${Math.round(f.fertility * 100)}%`}</title>
-                    </rect>
-                  ))}
+                  {world.worldEcology.fields
+                    .filter((f) => isPosVisibleToPlayer(f.pos))
+                    .map((f) => (
+                      <rect
+                        key={f.id}
+                        x={toSvgX(f.pos.x) - 2.6}
+                        y={toSvgY(f.pos.z) - 2.6}
+                        width="5.2"
+                        height="5.2"
+                        fill={f.status === 'clearing' ? '#a68b52' : f.status === 'fallow' ? '#7a684a' : '#d4c35d'}
+                        stroke="#2a2414"
+                        strokeWidth="0.6"
+                        opacity="0.9"
+                      >
+                        <title>{`Поле (${f.cropKind}) · ${f.status} · плод. ${Math.round(f.fertility * 100)}%`}</title>
+                      </rect>
+                    ))}
                   {world.worldEcology.economicFlows
-                    .filter((ef) => ef.kind === 'trade_caravan' && ef.tick >= world.tick - 120)
+                    .filter((ef) => ef.kind === 'trade_caravan' && ef.tick >= world.tick - 120 && (showObjectiveDev || visibleHubIds.has(ef.fromId) || visibleHubIds.has(ef.toId)))
                     .map((ef) => {
                       const a = world.hubs.find((h) => h.id === ef.fromId);
                       const b = world.hubs.find((h) => h.id === ef.toId);
@@ -367,7 +396,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                     strokeWidth="1.2"
                     strokeDasharray="6 4"
                   />
-                  {showBiomes && world.physicalEconomy.forestPatches.map((p) => (
+                  {showBiomes && world.physicalEconomy.forestPatches.filter((p) => isPosVisibleToPlayer(p.pos)).map((p) => (
                     <circle
                       key={p.id}
                       cx={toSvgX(p.pos.x)}
@@ -381,7 +410,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                       <title>{`${p.name} (${p.treeIds.length} дер.)`}</title>
                     </circle>
                   ))}
-                  {showBiomes && world.physicalEconomy.stoneDeposits.map((d) => (
+                  {showBiomes && world.physicalEconomy.stoneDeposits.filter((d) => isPosVisibleToPlayer(d.pos)).map((d) => (
                     <circle
                       key={d.id}
                       cx={toSvgX(d.pos.x)}
@@ -395,7 +424,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                       <title>{`${d.name} (${d.rockIds.length} кам.)`}</title>
                     </circle>
                   ))}
-                  {showBiomes && world.physicalEconomy.fields.map((f) => (
+                  {showBiomes && world.physicalEconomy.fields.filter((f) => isPosVisibleToPlayer(f.pos)).map((f) => (
                     <rect
                       key={f.id}
                       x={toSvgX(f.pos.x) - 2.4}
@@ -410,7 +439,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                     </rect>
                   ))}
                   {world.physicalEconomy.transfers
-                    .filter((t) => t.status === 'in_transit')
+                    .filter((t) => t.status === 'in_transit' && (showObjectiveDev || visibleHubIds.has(t.hubId) || isPosVisibleToPlayer(t.currentPos)))
                     .map((t) => (
                       <line
                         key={t.id}
@@ -436,23 +465,25 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
               <path d={riverPath} fill="none" stroke="#3f6470" strokeWidth={worldSpan > 2000 ? 7 : worldSpan > 800 ? 11 : 16} strokeLinecap="round" opacity="0.88" />
               <path d={riverPath} fill="none" stroke="#6290a0" strokeWidth={worldSpan > 2000 ? 2 : worldSpan > 800 ? 3 : 4} strokeLinecap="round" opacity="0.4" />
 
-              {/* Roads (distinct stroke for dynamically emerged outpost roads) */}
-              {world.roads.map((road) => {
-                const pts = road.waypoints.map((p) => `${toSvgX(p.x).toFixed(1)},${toSvgY(p.z).toFixed(1)}`).join(' ');
-                return (
-                  <polyline
-                    key={road.id}
-                    points={pts}
-                    fill="none"
-                    stroke={road.blocked ? '#b85442' : road.isDynamic ? '#d4b475' : '#9c8a66'}
-                    strokeWidth={road.blocked ? 3 : road.isDynamic ? 2.4 : 2.2}
-                    strokeDasharray={road.blocked ? '6 4' : road.isDynamic ? '4 2' : undefined}
-                    opacity={road.isDynamic ? 0.92 : 0.85}
-                  />
-                );
-              })}
+              {/* Roads (filtered by fog-of-war unless Dev objective mode is enabled) */}
+              {world.roads
+                .filter((road) => showObjectiveDev || visibleHubIds.has(road.fromHubId) || visibleHubIds.has(road.toHubId))
+                .map((road) => {
+                  const pts = road.waypoints.map((p) => `${toSvgX(p.x).toFixed(1)},${toSvgY(p.z).toFixed(1)}`).join(' ');
+                  return (
+                    <polyline
+                      key={road.id}
+                      points={pts}
+                      fill="none"
+                      stroke={road.blocked ? '#b85442' : road.isDynamic ? '#d4b475' : '#9c8a66'}
+                      strokeWidth={road.blocked ? 3 : road.isDynamic ? 2.4 : 2.2}
+                      strokeDasharray={road.blocked ? '6 4' : road.isDynamic ? '4 2' : undefined}
+                      opacity={road.isDynamic ? 0.92 : 0.85}
+                    />
+                  );
+                })}
 
-              {/* Inter-state Diplomacy lines between faction capitals */}
+              {/* Inter-state Diplomacy lines between known faction capitals */}
               {(() => {
                 const lines: React.ReactNode[] = [];
                 const seen = new Set<string>();
@@ -467,6 +498,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                     const ha = world.hubs.find((h) => h.id === (fa.capitalHubId ?? fa.hubIds[0]));
                     const hb = world.hubs.find((h) => h.id === (fb.capitalHubId ?? fb.hubIds[0]));
                     if (!ha || !hb) continue;
+                    if (!showObjectiveDev && (!visibleHubIds.has(ha.id) || !visibleHubIds.has(hb.id))) continue;
                     const stroke =
                       stance === 'war' ? '#ef5b50' : stance === 'vassal' || stance === 'suzerain' ? '#c89cf0' : '#5ec287';
                     lines.push(
@@ -487,45 +519,49 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                 return lines;
               })()}
 
-              {/* Emergent Treaties & Standoffs between hubs */}
-              {(world.treaties ?? []).map((tr) => {
-                const a = world.hubs.find((h) => h.id === tr.hubA);
-                const b = world.hubs.find((h) => h.id === tr.hubB);
-                if (!a || !b) return null;
-                const isRival = tr.kind === 'rival-standoff';
-                const isPact = tr.kind === 'pact';
-                return (
-                  <line
-                    key={tr.id}
-                    x1={toSvgX(a.pos.x)}
-                    y1={toSvgY(a.pos.z)}
-                    x2={toSvgX(b.pos.x)}
-                    y2={toSvgY(b.pos.z)}
-                    stroke={isRival ? '#e05f4d' : isPact ? '#5ec287' : '#8fd1a6'}
-                    strokeWidth={isPact ? 2.4 : 1.7}
-                    strokeDasharray={isPact ? undefined : isRival ? '5 4' : '3 3'}
-                    opacity={isPact ? 0.65 : 0.55}
+              {/* Emergent Treaties & Standoffs between known hubs */}
+              {(world.treaties ?? [])
+                .filter((tr) => showObjectiveDev || (visibleHubIds.has(tr.hubA) && visibleHubIds.has(tr.hubB)))
+                .map((tr) => {
+                  const a = world.hubs.find((h) => h.id === tr.hubA);
+                  const b = world.hubs.find((h) => h.id === tr.hubB);
+                  if (!a || !b) return null;
+                  const isRival = tr.kind === 'rival-standoff';
+                  const isPact = tr.kind === 'pact';
+                  return (
+                    <line
+                      key={tr.id}
+                      x1={toSvgX(a.pos.x)}
+                      y1={toSvgY(a.pos.z)}
+                      x2={toSvgX(b.pos.x)}
+                      y2={toSvgY(b.pos.z)}
+                      stroke={isRival ? '#e05f4d' : isPact ? '#5ec287' : '#8fd1a6'}
+                      strokeWidth={isPact ? 2.4 : 1.7}
+                      strokeDasharray={isPact ? undefined : isRival ? '5 4' : '3 3'}
+                      opacity={isPact ? 0.65 : 0.55}
+                    />
+                  );
+                })}
+
+              {/* Emergent Cluster Halos (fog-of-war gated) */}
+              {world.clusters
+                .filter((cl) => isPosVisibleToPlayer(cl.center))
+                .map((cl) => (
+                  <circle
+                    key={cl.id}
+                    cx={toSvgX(cl.center.x)}
+                    cy={toSvgY(cl.center.z)}
+                    r={Math.min(34, 10 + cl.memberIds.length * 3)}
+                    fill="rgba(130,150,106,0.14)"
+                    stroke="rgba(130,150,106,0.45)"
+                    strokeWidth="1"
+                    strokeDasharray="3 3"
                   />
-                );
-              })}
+                ))}
 
-              {/* Emergent Cluster Halos */}
-              {world.clusters.map((cl) => (
-                <circle
-                  key={cl.id}
-                  cx={toSvgX(cl.center.x)}
-                  cy={toSvgY(cl.center.z)}
-                  r={Math.min(34, 10 + cl.memberIds.length * 3)}
-                  fill="rgba(130,150,106,0.14)"
-                  stroke="rgba(130,150,106,0.45)"
-                  strokeWidth="1"
-                  strokeDasharray="3 3"
-                />
-              ))}
-
-              {/* Active Localized World Events (floods, windfalls, harvests, frosts, caravans) */}
+              {/* Active Localized World Events (fog-of-war gated) */}
               {(world.worldEvents ?? [])
-                .filter((ev) => ev.endsTick > world.tick)
+                .filter((ev) => ev.endsTick > world.tick && isPosVisibleToPlayer(ev.location, 140))
                 .map((ev) => {
                   const ex = toSvgX(ev.location.x);
                   const ey = toSvgY(ev.location.z);
@@ -568,8 +604,10 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                   );
                 })}
 
-              {/* Standalone Procedural Field Beacons on frontier ridges */}
-              {(world.fieldBeacons ?? []).map((fb) => {
+              {/* Standalone Procedural Field Beacons (fog-of-war gated) */}
+              {(world.fieldBeacons ?? [])
+                .filter((fb) => showObjectiveDev || visibleHubIds.has(fb.originHubId) || isPosVisibleToPlayer(fb.pos))
+                .map((fb) => {
                 const bx = toSvgX(fb.pos.x);
                 const by = toSvgY(fb.pos.z);
                 const nearHub = world.hubs.reduce((best, h) => {
@@ -615,9 +653,9 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                 );
               })}
 
-              {/* Procedural Fair Meadows positioned dynamically outside hubs */}
+              {/* Procedural Fair Meadows (fog-of-war gated) */}
               {(world.activeFairs ?? [])
-                .filter((f) => f.endsTick > world.tick && f.pos)
+                .filter((f) => f.endsTick > world.tick && f.pos && (showObjectiveDev || visibleHubIds.has(f.hubId) || isPosVisibleToPlayer(f.pos)))
                 .map((f) => {
                   const fx = toSvgX(f.pos!.x);
                   const fy = toSvgY(f.pos!.z);
@@ -651,9 +689,9 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                   );
                 })}
 
-              {/* Active Expedition Dashed Routes */}
+              {/* Active Expedition Dashed Routes (fog-of-war gated) */}
               {world.expeditions
-                .filter((e) => e.status === 'traveling' || e.status === 'building')
+                .filter((e) => (e.status === 'traveling' || e.status === 'building') && (showObjectiveDev || visibleHubIds.has(e.originHubId)))
                 .map((exp) => {
                   const origin = world.hubs.find((h) => h.id === exp.originHubId);
                   if (!origin) return null;
@@ -693,44 +731,48 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                   );
                 })}
 
-              {/* River Barges gliding along winding river (hollow if unmanned) */}
-              {(world.barges ?? []).map((barge) => {
-                const bx = toSvgX(barge.x);
-                const by = toSvgY(riverCenterZ(barge.x));
-                const unmanned = barge.status === 'unmanned';
-                return (
-                  <polygon
-                    key={barge.id}
-                    points={`${bx},${by - 5} ${bx + 6},${by} ${bx},${by + 5} ${bx - 6},${by}`}
-                    fill={unmanned ? '#2c3438' : '#67a3b5'}
-                    stroke={unmanned ? '#8b9aa0' : '#172024'}
-                    strokeWidth={unmanned ? 1.4 : 1}
-                    strokeDasharray={unmanned ? '2 1' : undefined}
-                  />
-                );
-              })}
+              {/* River Barges (fog-of-war gated) */}
+              {(world.barges ?? [])
+                .filter((barge) => isPosVisibleToPlayer({ x: barge.x, z: riverCenterZ(barge.x) }))
+                .map((barge) => {
+                  const bx = toSvgX(barge.x);
+                  const by = toSvgY(riverCenterZ(barge.x));
+                  const unmanned = barge.status === 'unmanned';
+                  return (
+                    <polygon
+                      key={barge.id}
+                      points={`${bx},${by - 5} ${bx + 6},${by} ${bx},${by + 5} ${bx - 6},${by}`}
+                      fill={unmanned ? '#2c3438' : '#67a3b5'}
+                      stroke={unmanned ? '#8b9aa0' : '#172024'}
+                      strokeWidth={unmanned ? 1.4 : 1}
+                      strokeDasharray={unmanned ? '2 1' : undefined}
+                    />
+                  );
+                })}
 
-              {/* Supply Carts (hollow/dimmed if unmanned) */}
-              {world.carts.map((cart) => {
-                const unmanned = cart.status === 'unmanned';
-                return (
-                  <rect
-                    key={cart.id}
-                    x={toSvgX(cart.pos.x) - 3}
-                    y={toSvgY(cart.pos.z) - 3}
-                    width="6"
-                    height="6"
-                    fill={unmanned ? '#2a2822' : '#c2a458'}
-                    stroke={unmanned ? '#9a9280' : '#1c1d18'}
-                    strokeWidth={unmanned ? 1.3 : 0.8}
-                    strokeDasharray={unmanned ? '2 1' : undefined}
-                  />
-                );
-              })}
+              {/* Supply Carts (fog-of-war gated) */}
+              {world.carts
+                .filter((cart) => isPosVisibleToPlayer(cart.pos))
+                .map((cart) => {
+                  const unmanned = cart.status === 'unmanned';
+                  return (
+                    <rect
+                      key={cart.id}
+                      x={toSvgX(cart.pos.x) - 3}
+                      y={toSvgY(cart.pos.z) - 3}
+                      width="6"
+                      height="6"
+                      fill={unmanned ? '#2a2822' : '#c2a458'}
+                      stroke={unmanned ? '#9a9280' : '#1c1d18'}
+                      strokeWidth={unmanned ? 1.3 : 0.8}
+                      strokeDasharray={unmanned ? '2 1' : undefined}
+                    />
+                  );
+                })}
 
-              {/* Subjects (autonomous inhabitants, colored by faction or highlighted as courier) */}
+              {/* Subjects (fog-of-war gated: player faction or within player observation range) */}
               {world.subjects
-                .filter((s) => s.alive)
+                .filter((s) => s.alive && (showObjectiveDev || (s.factionId ?? 'faction-player') === 'faction-player' || isPosVisibleToPlayer(s.pos, 95)))
                 .map((s) => {
                   const hasMsg = s.carriedMessageIds.length > 0;
                   const fac = s.factionId ? factionMap.get(s.factionId) : undefined;
@@ -756,9 +798,9 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                   );
                 })}
 
-              {/* Active Interfaction & Intrafaction Food Skirmishes */}
+              {/* Active Interfaction & Intrafaction Food Skirmishes (fog-of-war gated) */}
               {(world.skirmishes ?? [])
-                .filter((sk) => sk.endsTick > world.tick)
+                .filter((sk) => sk.endsTick > world.tick && isPosVisibleToPlayer(sk.location))
                 .map((sk) => {
                   const kx = toSvgX(sk.location.x);
                   const ky = toSvgY(sk.location.z);
@@ -971,67 +1013,75 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                 <line x1={playerX} y1={playerY} x2={arrowX} y2={arrowY} stroke="#ffcf70" strokeWidth="2.2" />
                 <circle cx={playerX} cy={playerY} r="4.8" fill="#ffcf70" stroke="#181915" strokeWidth="1.4" />
               </g>
-              {/* Politics, Economy & Military SVG Overlays */}
+              {/* Politics, Economy & Military SVG Overlays (fog-of-war gated) */}
               {mapLayer === 'politics' && (
                 <g>
-                  {Object.values(pa.relations).map((rel) => {
-                    const a = world.hubs.find((h) => h.id === rel.hubA);
-                    const b = world.hubs.find((h) => h.id === rel.hubB);
-                    if (!a || !b) return null;
-                    const color = rel.tags.includes('war')
-                      ? '#e05a4f'
-                      : rel.tags.includes('vassalage') || rel.tags.includes('suzerainty')
-                        ? '#a78bfa'
-                        : rel.tags.includes('military_alliance') || rel.tags.includes('confederation')
-                          ? '#7fb069'
-                          : rel.tags.includes('trade_agreement')
-                            ? '#e0a94f'
-                            : 'rgba(200,180,138,0.45)';
-                    return (
-                      <line
-                        key={rel.key}
-                        x1={toSvgX(a.pos.x)}
-                        y1={toSvgY(a.pos.z)}
-                        x2={toSvgX(b.pos.x)}
-                        y2={toSvgY(b.pos.z)}
-                        stroke={color}
-                        strokeWidth={rel.tags.includes('war') || rel.tags.includes('vassalage') ? 2.4 : 1.5}
-                        strokeDasharray={rel.tags.includes('war') ? '5 3' : rel.tags.includes('vassalage') ? '3 2' : undefined}
-                      />
-                    );
-                  })}
-                  {pa.proposals.filter((p) => p.status === 'in_transit').map((prop) => {
-                    const from = world.hubs.find((h) => h.id === prop.fromHubId);
-                    const to = world.hubs.find((h) => h.id === prop.toHubId);
-                    if (!from || !to) return null;
-                    const mx = from.pos.x + (to.pos.x - from.pos.x) * prop.progress;
-                    const mz = from.pos.z + (to.pos.z - from.pos.z) * prop.progress;
-                    return <circle key={prop.id} cx={toSvgX(mx)} cy={toSvgY(mz)} r={3.5} fill="#f4d35e" stroke="#171612" strokeWidth={0.8} />;
-                  })}
+                  {Object.values(pa.relations)
+                    .filter((rel) => showObjectiveDev || (visibleHubIds.has(rel.hubA) && visibleHubIds.has(rel.hubB)))
+                    .map((rel) => {
+                      const a = world.hubs.find((h) => h.id === rel.hubA);
+                      const b = world.hubs.find((h) => h.id === rel.hubB);
+                      if (!a || !b) return null;
+                      const color = rel.tags.includes('war')
+                        ? '#e05a4f'
+                        : rel.tags.includes('vassalage') || rel.tags.includes('suzerainty')
+                          ? '#a78bfa'
+                          : rel.tags.includes('military_alliance') || rel.tags.includes('confederation')
+                            ? '#7fb069'
+                            : rel.tags.includes('trade_agreement')
+                              ? '#e0a94f'
+                              : 'rgba(200,180,138,0.45)';
+                      return (
+                        <line
+                          key={rel.key}
+                          x1={toSvgX(a.pos.x)}
+                          y1={toSvgY(a.pos.z)}
+                          x2={toSvgX(b.pos.x)}
+                          y2={toSvgY(b.pos.z)}
+                          stroke={color}
+                          strokeWidth={rel.tags.includes('war') || rel.tags.includes('vassalage') ? 2.4 : 1.5}
+                          strokeDasharray={rel.tags.includes('war') ? '5 3' : rel.tags.includes('vassalage') ? '3 2' : undefined}
+                        />
+                      );
+                    })}
+                  {pa.proposals
+                    .filter((p) => p.status === 'in_transit' && (showObjectiveDev || visibleHubIds.has(p.fromHubId) || visibleHubIds.has(p.toHubId)))
+                    .map((prop) => {
+                      const from = world.hubs.find((h) => h.id === prop.fromHubId);
+                      const to = world.hubs.find((h) => h.id === prop.toHubId);
+                      if (!from || !to) return null;
+                      const mx = from.pos.x + (to.pos.x - from.pos.x) * prop.progress;
+                      const mz = from.pos.z + (to.pos.z - from.pos.z) * prop.progress;
+                      return <circle key={prop.id} cx={toSvgX(mx)} cy={toSvgY(mz)} r={3.5} fill="#f4d35e" stroke="#171612" strokeWidth={0.8} />;
+                    })}
                 </g>
               )}
               {mapLayer === 'economy' && (
                 <g>
-                  {pa.roadProjects.filter((rp) => rp.status === 'building').map((rp) => {
-                    const a = world.hubs.find((h) => h.id === rp.fromHubId);
-                    const b = world.hubs.find((h) => h.id === rp.toHubId);
-                    if (!a || !b) return null;
-                    return (
-                      <line key={rp.id} x1={toSvgX(a.pos.x)} y1={toSvgY(a.pos.z)} x2={toSvgX(b.pos.x)} y2={toSvgY(b.pos.z)} stroke="#d9b472" strokeWidth={1.8} strokeDasharray="4 4" />
-                    );
-                  })}
-                  {pa.deals.filter((d) => d.status === 'payment_in_transit' || d.status === 'shipment_in_transit').map((d) => (
-                    <circle
-                      key={d.id}
-                      cx={toSvgX(d.currentPos.x)}
-                      cy={toSvgY(d.currentPos.z)}
-                      r={4}
-                      fill={d.status === 'payment_in_transit' ? '#f4d35e' : '#82b66a'}
-                      stroke="#171612"
-                      strokeWidth={0.9}
-                    />
-                  ))}
-                  {world.hubs.map((h) => {
+                  {pa.roadProjects
+                    .filter((rp) => rp.status === 'building' && (showObjectiveDev || visibleHubIds.has(rp.fromHubId) || visibleHubIds.has(rp.toHubId)))
+                    .map((rp) => {
+                      const a = world.hubs.find((h) => h.id === rp.fromHubId);
+                      const b = world.hubs.find((h) => h.id === rp.toHubId);
+                      if (!a || !b) return null;
+                      return (
+                        <line key={rp.id} x1={toSvgX(a.pos.x)} y1={toSvgY(a.pos.z)} x2={toSvgX(b.pos.x)} y2={toSvgY(b.pos.z)} stroke="#d9b472" strokeWidth={1.8} strokeDasharray="4 4" />
+                      );
+                    })}
+                  {pa.deals
+                    .filter((d) => (d.status === 'payment_in_transit' || d.status === 'shipment_in_transit') && (showObjectiveDev || visibleHubIds.has(d.buyerHubId) || visibleHubIds.has(d.sellerHubId) || isPosVisibleToPlayer(d.currentPos)))
+                    .map((d) => (
+                      <circle
+                        key={d.id}
+                        cx={toSvgX(d.currentPos.x)}
+                        cy={toSvgY(d.currentPos.z)}
+                        r={4}
+                        fill={d.status === 'payment_in_transit' ? '#f4d35e' : '#82b66a'}
+                        stroke="#171612"
+                        strokeWidth={0.9}
+                      />
+                    ))}
+                  {visibleHubs.map((h) => {
                     const ps = pa.settlements[h.id];
                     if (!ps || ps.tradeHubScore < 1.5) return null;
                     return (
@@ -1042,23 +1092,27 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
               )}
               {mapLayer === 'military' && (
                 <g>
-                  {pa.fortifications.map((fp) => (
-                    <rect key={fp.id} x={toSvgX(fp.pos.x) - 3} y={toSvgY(fp.pos.z) - 3} width={6} height={6} fill={fp.status === 'operational' ? '#c8b48a' : '#78716c'} stroke="#171612" strokeWidth={0.7} />
-                  ))}
-                  {pa.armies.map((arm) => (
-                    <g key={arm.id}>
-                      <line x1={toSvgX(arm.pos.x)} y1={toSvgY(arm.pos.z)} x2={toSvgX(arm.targetPos.x)} y2={toSvgY(arm.targetPos.z)} stroke="#e07a66" strokeWidth={1.2} strokeDasharray="3 3" opacity={0.75} />
-                      <polygon
-                        points={`${toSvgX(arm.pos.x)},${toSvgY(arm.pos.z) - 6} ${toSvgX(arm.pos.x) + 6},${toSvgY(arm.pos.z) + 5} ${toSvgX(arm.pos.x) - 6},${toSvgY(arm.pos.z) + 5}`}
-                        fill={arm.speciesPrimary === 'undead' ? '#9333ea' : arm.speciesPrimary === 'orc' ? '#d9534f' : '#e0a94f'}
-                        stroke="#171612"
-                        strokeWidth={1}
-                      />
-                      <text x={toSvgX(arm.pos.x)} y={toSvgY(arm.pos.z) - 8} textAnchor="middle" fontSize="8" fill="#f4e8cd">
-                        {arm.memberIds.length} · {arm.lodLevel}
-                      </text>
-                    </g>
-                  ))}
+                  {pa.fortifications
+                    .filter((fp) => isPosVisibleToPlayer(fp.pos))
+                    .map((fp) => (
+                      <rect key={fp.id} x={toSvgX(fp.pos.x) - 3} y={toSvgY(fp.pos.z) - 3} width={6} height={6} fill={fp.status === 'operational' ? '#c8b48a' : '#78716c'} stroke="#171612" strokeWidth={0.7} />
+                    ))}
+                  {pa.armies
+                    .filter((arm) => showObjectiveDev || arm.factionId === 'faction-player' || isPosVisibleToPlayer(arm.pos, 110))
+                    .map((arm) => (
+                      <g key={arm.id}>
+                        <line x1={toSvgX(arm.pos.x)} y1={toSvgY(arm.pos.z)} x2={toSvgX(arm.targetPos.x)} y2={toSvgY(arm.targetPos.z)} stroke="#e07a66" strokeWidth={1.2} strokeDasharray="3 3" opacity={0.75} />
+                        <polygon
+                          points={`${toSvgX(arm.pos.x)},${toSvgY(arm.pos.z) - 6} ${toSvgX(arm.pos.x) + 6},${toSvgY(arm.pos.z) + 5} ${toSvgX(arm.pos.x) - 6},${toSvgY(arm.pos.z) + 5}`}
+                          fill={arm.speciesPrimary === 'undead' ? '#9333ea' : arm.speciesPrimary === 'orc' ? '#d9534f' : '#e0a94f'}
+                          stroke="#171612"
+                          strokeWidth={1}
+                        />
+                        <text x={toSvgX(arm.pos.x)} y={toSvgY(arm.pos.z) - 8} textAnchor="middle" fontSize="8" fill="#f4e8cd">
+                          {arm.memberIds.length} · {arm.lodLevel}
+                        </text>
+                      </g>
+                    ))}
                 </g>
               )}
             </svg>

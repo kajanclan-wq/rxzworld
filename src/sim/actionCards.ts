@@ -11,9 +11,11 @@ import {
   RESONANT_TOKEN_IDS,
   RZX_MODES,
   RZX_OPERATORS,
+  type CardAuthorityLevel,
   type CorpseActionKind,
   type ElvenEscalationStage,
   type ExpeditionMissionType,
+  type IntentCategory,
   type NpcActionCardDefinition,
   type NpcActionCategory,
   type NpcActionWorldEffect,
@@ -21,6 +23,7 @@ import {
   type RZXCardProfile,
   type RzxMode,
   type RzxOperator,
+  type SharedIntent,
   type SpeciesId,
   type UndeadForm,
 } from './types';
@@ -546,9 +549,184 @@ export function getNpcActionCardById(id: string): NpcActionCardDefinition | unde
   return ACTION_BY_ID.get(id);
 }
 
+const POLITICS_CARD_IDS = new Set<string>(POLITICS_AND_ARMIES_CARDS.map((c) => c.id));
+const COMMUNICATION_CARD_IDS = new Set<string>(COMMUNICATION_NPC_CARDS.map((c) => c.id));
+
+export function isPoliticsAndArmiesCardId(cardId: string): boolean {
+  return POLITICS_CARD_IDS.has(cardId);
+}
+
+export function isCommunicationCardId(cardId: string): boolean {
+  return COMMUNICATION_CARD_IDS.has(cardId);
+}
+
+const CARD_AUTH_ORDER: Record<CardAuthorityLevel, number> = {
+  any: 0,
+  organizer: 1,
+  commander: 2,
+  hub_leader: 3,
+  ruler: 4,
+};
+
 /**
- * Seed a personal repertoire of autonomous action cards (8–12 distinct cards)
- * weighted by role & subject seed so different residents exhibit genuinely diverse habits.
+ * Semantic mapping from ANY of the 672 NPC Action Cards to its canonical
+ * SharedIntent actionKind, IntentCategory, and parallel-execution compatibility.
+ */
+export function mapActionCardToIntent(card: NpcActionCardDefinition): {
+  actionKind: SharedIntent['actionKind'];
+  intentCategory: IntentCategory;
+  parallelCompatible: boolean;
+} {
+  const id = card.id;
+  // Communication cards (can execute in parallel with walking/routine work!)
+  if (COMMUNICATION_CARD_IDS.has(id)) {
+    const isWarn = id.includes('danger') || id.includes('warn') || id.includes('accuse');
+    return {
+      actionKind: isWarn ? 'deliver' : 'converse',
+      intentCategory: 'social',
+      parallelCompatible: true,
+    };
+  }
+  // Politics, Diplomacy, Trade & Armies cards
+  if (POLITICS_CARD_IDS.has(id)) {
+    if (id.startsWith('arm_') || id.startsWith('cnf_')) {
+      return {
+        actionKind: id.includes('truce') || id.includes('peace') || id.includes('exchange') ? 'converse' : 'patrol',
+        intentCategory: id.includes('truce') || id.includes('peace') ? 'diplomatic' : 'combat',
+        parallelCompatible: false,
+      };
+    }
+    if (id.startsWith('trd_') || id.startsWith('tar_')) {
+      return { actionKind: 'trade-fair', intentCategory: 'trade', parallelCompatible: false };
+    }
+    if (id.startsWith('inf_')) {
+      return {
+        actionKind: id.includes('repair') ? 'repair-road' : 'build',
+        intentCategory: 'build',
+        parallelCompatible: false,
+      };
+    }
+    if (id.startsWith('crd_')) {
+      return { actionKind: 'haul', intentCategory: 'logistics', parallelCompatible: false };
+    }
+    return { actionKind: 'converse', intentCategory: 'diplomatic', parallelCompatible: true };
+  }
+  // Survival cards
+  if (card.worldEffect === 'survival-autonomy') {
+    if (id.includes('drink') || id.includes('water') || id.includes('canteen')) {
+      return { actionKind: 'draw-water', intentCategory: 'work', parallelCompatible: id.includes('check') };
+    }
+    if (id.includes('rest') || id.includes('sleep') || id.includes('camp') || id.includes('halt') || id.includes('sit') || id.includes('lie')) {
+      return { actionKind: 'rest', intentCategory: 'rest', parallelCompatible: false };
+    }
+    if (id.includes('ask_') || id.includes('offer_') || id.includes('share_') || id.includes('refuse_') || id.includes('give_') || id.includes('wake_')) {
+      return { actionKind: 'converse', intentCategory: 'social', parallelCompatible: true };
+    }
+    if (id.includes('guard_camp')) {
+      return { actionKind: 'patrol', intentCategory: 'defend', parallelCompatible: false };
+    }
+    return { actionKind: 'forage', intentCategory: 'work', parallelCompatible: id.includes('check') || id.includes('save_') };
+  }
+  // Physical economy cards
+  if (card.worldEffect === 'physical-resource') {
+    if (id.includes('timber')) return { actionKind: 'fell-timber', intentCategory: 'work', parallelCompatible: false };
+    if (id.includes('stone')) return { actionKind: 'quarry-stone', intentCategory: 'work', parallelCompatible: false };
+    if (id.includes('transport')) return { actionKind: 'haul', intentCategory: 'logistics', parallelCompatible: false };
+    return { actionKind: 'forage', intentCategory: 'work', parallelCompatible: false };
+  }
+  // Settlement economy & construction cards
+  if (card.worldEffect === 'settlement-economy') {
+    if (id.includes('build') || id.includes('propose') || id.includes('support')) {
+      return { actionKind: 'build', intentCategory: 'build', parallelCompatible: false };
+    }
+    if (id.includes('craft') || id.includes('repair')) {
+      return { actionKind: 'craft-tools', intentCategory: 'work', parallelCompatible: false };
+    }
+    if (id.includes('teach') || id.includes('contest') || id.includes('note_')) {
+      return { actionKind: 'converse', intentCategory: 'social', parallelCompatible: true };
+    }
+    return { actionKind: 'haul', intentCategory: 'economic', parallelCompatible: false };
+  }
+  // World autonomy cards
+  if (card.worldEffect === 'world-autonomy') {
+    if (id.startsWith('cfl_flee') || id.startsWith('cfl_retreat') || id.startsWith('pat_evacuate') || id.startsWith('pat_shelter')) {
+      return { actionKind: 'withdraw', intentCategory: 'retreat', parallelCompatible: false };
+    }
+    if (id.startsWith('cfl_negotiate') || id.startsWith('cfl_stop') || id.startsWith('pat_negotiators') || id.startsWith('pat_hail')) {
+      return { actionKind: 'converse', intentCategory: 'social', parallelCompatible: true };
+    }
+    if (id.startsWith('pat_') || id.startsWith('cfl_')) {
+      return { actionKind: 'patrol', intentCategory: 'defend', parallelCompatible: false };
+    }
+    if (id.startsWith('bld_')) {
+      return { actionKind: 'build', intentCategory: 'build', parallelCompatible: false };
+    }
+    return { actionKind: 'observe', intentCategory: 'explore', parallelCompatible: id.includes('discover') || id.includes('detect') || id.includes('inspect') };
+  }
+  // Specific worldEffects
+  switch (card.worldEffect) {
+    case 'rest-recover':
+      return { actionKind: 'rest', intentCategory: 'rest', parallelCompatible: false };
+    case 'hunting-prey':
+      return { actionKind: 'forage', intentCategory: 'work', parallelCompatible: false };
+    case 'craft-boost':
+    case 'workshop-action':
+    case 'personal-project':
+    case 'project-action':
+      return { actionKind: 'craft-tools', intentCategory: 'work', parallelCompatible: false };
+    case 'work-help':
+    case 'caravan-action':
+    case 'herd-action':
+    case 'stash-action':
+      return { actionKind: 'haul', intentCategory: 'economic', parallelCompatible: false };
+    case 'illegal-trade':
+    case 'fund-action':
+      return { actionKind: 'trade-fair', intentCategory: 'trade', parallelCompatible: false };
+    case 'social-gather':
+    case 'rumor-spread':
+    case 'rumor-action':
+    case 'meme-tradition':
+    case 'obligation-action':
+    case 'absurd-stunt':
+    case 'absurd-procession':
+      return { actionKind: 'converse', intentCategory: 'social', parallelCompatible: true };
+    case 'faction-organize':
+    case 'office-action':
+    case 'custodial-action':
+      return { actionKind: 'converse', intentCategory: 'diplomatic', parallelCompatible: true };
+    case 'war-operation':
+    case 'raid-action':
+    case 'battlefield-challenge':
+    case 'challenge-action':
+    case 'challenge-leader':
+    case 'species-hostility':
+    case 'undead-control':
+    case 'prisoner-action':
+    case 'territorial-action':
+      return { actionKind: 'patrol', intentCategory: 'combat', parallelCompatible: false };
+    case 'watchtower-action':
+    case 'expedition-mission':
+      return { actionKind: 'observe', intentCategory: 'explore', parallelCompatible: false };
+    case 'camp-lifecycle':
+      return { actionKind: 'seek-shelter', intentCategory: 'shelter', parallelCompatible: false };
+    default:
+      if (card.category === 'social' || card.category === 'memes' || card.category === 'absurd') {
+        return { actionKind: 'converse', intentCategory: 'social', parallelCompatible: true };
+      }
+      if (card.category === 'craft') return { actionKind: 'craft-tools', intentCategory: 'work', parallelCompatible: false };
+      if (card.category === 'leisure') return { actionKind: 'rest', intentCategory: 'rest', parallelCompatible: false };
+      if (card.category === 'competition' || card.category === 'risk' || card.category === 'sabotage') {
+        return { actionKind: 'patrol', intentCategory: 'combat', parallelCompatible: false };
+      }
+      return { actionKind: 'observe', intentCategory: 'explore', parallelCompatible: true };
+  }
+}
+
+/**
+ * Seed a personal repertoire of autonomous action cards weighted by role, species,
+ * authority tier & subject seed so different residents exhibit genuinely diverse,
+ * physically & institutionally plausible habits (never wasting ordinary residents'
+ * slots on ruler/commander cards they lack authority to execute).
  */
 export function seedActionRepertoire(
   subjectId: string,
@@ -556,69 +734,113 @@ export function seedActionRepertoire(
   worldSeed: number,
   species: SpeciesId = 'human',
   targetCount = 36,
+  authorityLevel: CardAuthorityLevel = 'any',
 ): string[] {
-  const h = hashString(`${subjectId}:${role}:${species}:${worldSeed}`);
+  const h = hashString(`${subjectId}:${role}:${species}:${authorityLevel}:${worldSeed}`);
+  const roleLower = role.toLowerCase();
+  const inferredAuth: CardAuthorityLevel =
+    authorityLevel !== 'any'
+      ? authorityLevel
+      : roleLower.includes('правител') || roleLower.includes('корол')
+        ? 'ruler'
+        : roleLower.includes('старост') || roleLower.includes('лидер') || roleLower.includes('вожд') || roleLower.includes('глав')
+          ? 'hub_leader'
+          : roleLower.includes('командир') || roleLower.includes('страж') || roleLower.includes('воин') || roleLower.includes('капитан')
+            ? 'commander'
+            : roleLower.includes('совет') || roleLower.includes('мастер') || roleLower.includes('орган')
+              ? 'organizer'
+              : 'any';
+  const authRank = CARD_AUTH_ORDER[inferredAuth] ?? 0;
+
   const preferred: NpcActionCategory[] = (() => {
-    const r = role.toLowerCase();
-    if (r.includes('страж') || r.includes('охран') || r.includes('воин')) return ['social', 'risk', 'competition', 'leisure'];
-    if (r.includes('старост') || r.includes('лидер') || r.includes('совет')) return ['social', 'competition', 'initiatives', 'memes'];
-    if (r.includes('кузн') || r.includes('плот') || r.includes('камн') || r.includes('мастер')) return ['craft', 'leisure', 'initiatives', 'sabotage'];
-    if (r.includes('гонц') || r.includes('возниц') || r.includes('развед')) return ['memes', 'risk', 'social', 'absurd'];
-    return ['craft', 'leisure', 'absurd', 'sabotage', 'memes'];
+    if (roleLower.includes('страж') || roleLower.includes('охран') || roleLower.includes('воин') || roleLower.includes('командир')) {
+      return ['social', 'risk', 'competition', 'leisure'];
+    }
+    if (roleLower.includes('старост') || roleLower.includes('лидер') || roleLower.includes('совет') || roleLower.includes('правител')) {
+      return ['social', 'initiatives', 'competition', 'memes'];
+    }
+    if (roleLower.includes('кузн') || roleLower.includes('плот') || roleLower.includes('камн') || roleLower.includes('мастер')) {
+      return ['craft', 'initiatives', 'leisure', 'social'];
+    }
+    if (roleLower.includes('гонц') || roleLower.includes('возниц') || roleLower.includes('развед')) {
+      return ['memes', 'risk', 'social', 'absurd'];
+    }
+    return ['craft', 'social', 'leisure', 'initiatives', 'memes'];
   })();
 
-  // Strictly filter biological cards by species; NEVER randomly grant rare control cards to ordinary NPCs!
-  const eligible = NPC_ACTION_CARDS.filter(
-    (c) => (!c.speciesReq || c.speciesReq === species) && !c.isControlCard,
-  );
+  // Strictly filter biological cards by species & institutional authority (never grant rare control cards at spawn!)
+  const eligible = NPC_ACTION_CARDS.filter((c) => {
+    if (c.speciesReq && c.speciesReq !== species) return false;
+    if (c.undeadAction && species !== 'undead') return false;
+    if (c.isControlCard) return false;
+    const reqRank = CARD_AUTH_ORDER[c.authorityReq ?? 'any'] ?? 0;
+    if (reqRank > authRank) return false;
+    return true;
+  });
   const universalPool = eligible.filter((c) => !c.factionProfile && !c.speciesReq && !c.hostilityCode);
   const speciesPool = eligible.filter((c) => c.speciesReq === species || c.factionProfile === species);
   const picked = new Set<string>();
 
-  // Ensure modest everyday variety across universal life domains first (no category lockout!)
+  const pickOne = (pool: NpcActionCardDefinition[], salt: number) => {
+    if (pool.length === 0 || picked.size >= targetCount) return;
+    const idx = Math.floor(unitNoise(h + salt) * pool.length);
+    picked.add(pool[idx].id);
+  };
+
+  // 1. Everyday universal life domains (no category lockout!)
   const everydayCats: NpcActionCategory[] = ['craft', 'social', 'leisure', 'initiatives', 'memes'];
   for (let i = 0; i < everydayCats.length && picked.size < targetCount; i++) {
-    const cat = everydayCats[i];
-    const pool = universalPool.filter((c) => c.category === cat);
-    if (pool.length > 0) {
-      picked.add(pool[Math.floor(unitNoise(h + 7.1 + i * 11.3) * pool.length)].id);
-    }
+    pickOne(universalPool.filter((c) => c.category === everydayCats[i]), 7.1 + i * 11.3);
   }
-  // When expanded repertoire is active, include 1 universal non-military card from each bridge domain
-  if (targetCount > 28) {
+
+  // 2. Core survival, physical economy, settlement & communication habits (1-2 each)
+  pickOne(universalPool.filter((c) => c.worldEffect === 'survival-autonomy'), 31.4);
+  pickOne(universalPool.filter((c) => c.worldEffect === 'survival-autonomy' && (c.id.includes('rest') || c.id.includes('sleep') || c.id.includes('eat') || c.id.includes('drink'))), 37.9);
+  pickOne(universalPool.filter((c) => c.worldEffect === 'physical-resource'), 41.2);
+  pickOne(universalPool.filter((c) => c.worldEffect === 'settlement-economy'), 47.6);
+  pickOne(universalPool.filter((c) => COMMUNICATION_CARD_IDS.has(c.id)), 53.1);
+  pickOne(universalPool.filter((c) => COMMUNICATION_CARD_IDS.has(c.id) && !picked.has(c.id)), 59.3);
+
+  // 3. Bridge domains (absurd, sabotage, competition, risk) for psychological range
+  if (targetCount > 24) {
     const bridgeCats: NpcActionCategory[] = ['absurd', 'sabotage', 'competition', 'risk'];
     for (let i = 0; i < bridgeCats.length && picked.size < targetCount; i++) {
-      const cat = bridgeCats[i];
-      const pool = universalPool.filter((c) => c.category === cat && !c.hostilityCode && c.missionType !== 'patrol');
-      if (pool.length > 0) {
-        picked.add(pool[Math.floor(unitNoise(h + 23.7 + i * 17.9) * pool.length)].id);
-      }
+      pickOne(
+        universalPool.filter((c) => c.category === bridgeCats[i] && !c.hostilityCode && c.missionType !== 'patrol'),
+        23.7 + i * 17.9,
+      );
     }
   }
 
-  // Add a small baseline of role-matched cards from the FULL eligible pool (universal + faction compete equally)
+  // 4. Authority-matched cards for organizers / commanders / hub leaders / rulers
+  if (authRank >= 1) {
+    const authPool = eligible.filter((c) => (CARD_AUTH_ORDER[c.authorityReq ?? 'any'] ?? 0) >= 1);
+    for (let k = 0; k < Math.min(4, authPool.length) && picked.size < targetCount; k++) {
+      pickOne(authPool, 71.3 + k * 13.1);
+    }
+  }
+
+  // 5. Role-matched cards from the eligible pool
   for (const cat of preferred) {
     const pool = eligible.filter((c) => c.category === cat);
     if (pool.length === 0) continue;
     for (let k = 0; k < 2 && picked.size < targetCount; k++) {
-      const idx = Math.floor(unitNoise(h + picked.size * 13.7 + k * 7.1) * pool.length);
-      picked.add(pool[idx].id);
+      pickOne(pool, picked.size * 13.7 + k * 7.1);
     }
   }
 
-  // Seed at most 2 species-capable cards so specialized situational responses exist when the world actually needs them
-  // (they still compete neutrally with universal cards during scoring!)
+  // 6. Modest species-capable situational cards (compete neutrally with universal cards!)
   if (speciesPool.length > 0) {
     const nonHostilitySpecies = speciesPool.filter((c) => !c.hostilityCode);
     const pickFrom = nonHostilitySpecies.length > 0 ? nonHostilitySpecies : speciesPool;
-    for (let k = 0; k < Math.min(2, pickFrom.length) && picked.size < targetCount; k++) {
-      picked.add(pickFrom[Math.floor(unitNoise(h + 17.3 + k * 9.3) * pickFrom.length)].id);
+    for (let k = 0; k < Math.min(3, pickFrom.length) && picked.size < targetCount; k++) {
+      pickOne(pickFrom, 17.3 + k * 9.3);
     }
   }
 
-  // Fill remaining slots uniformly from the ENTIRE eligible pool (zero forced faction/universal quota!)
+  // 7. Fill remaining slots deterministically from the ENTIRE authority-eligible pool
   let attempt = 0;
-  while (picked.size < targetCount && attempt < 80) {
+  while (picked.size < targetCount && attempt < 110 && eligible.length > 0) {
     const idx = Math.floor(unitNoise(h * 1.3 + attempt * 19.3) * eligible.length);
     picked.add(eligible[idx].id);
     attempt++;
@@ -626,3 +848,4 @@ export function seedActionRepertoire(
 
   return Array.from(picked);
 }
+

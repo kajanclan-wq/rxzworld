@@ -9,7 +9,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { BUILDING_CATALOG } from '../sim/settlementCatalogs';
 import { EXTENDED_BUILDING_BY_ID } from '../sim/extendedCatalogs';
 import type { SettlementEconomyState } from '../sim/settlementEconomy';
-import { getNpcVisualEquipmentSummary, type MaterialCultureState } from '../sim/materialCulture';
+import { getNpcVisualEquipmentSummary, resolveNpcLiveAnimState, type MaterialCultureState } from '../sim/materialCulture';
 import type { ConstructionSkillsState } from '../sim/programmableSkills';
 import { getOrInitFoodProcessing } from '../sim/physicalEconomy';
 import {
@@ -552,20 +552,20 @@ export function mountWorldEngine(
   bridge2.rotation.y = -0.25;
   scene.add(bridge2);
 
-  placeOnTerrain(buildTimberCottage(mats, 'shingle'), 21, -33, -0.5);
-  placeOnTerrain(buildGuardTower(mats, 6.8, true, true), 14, -33, 0.2);
-  placeOnTerrain(buildMaterialPile('crates', mats), 18, -26, 0.4);
-  placeOnTerrain(buildMaterialPile('timber', mats), 23, -27, -0.6);
-  placeOnTerrain(buildFencePen(mats, 6.6, 5.2), 25, -35, -0.3);
+  placeInHub('river-crossing', buildTimberCottage(mats, 'shingle'), 21, -33, -0.5);
+  placeInHub('river-crossing', buildGuardTower(mats, 6.8, true, true), 14, -33, 0.2);
+  placeInHub('river-crossing', buildMaterialPile('crates', mats), 18, -26, 0.4);
+  placeInHub('river-crossing', buildMaterialPile('timber', mats), 23, -27, -0.6);
+  placeInHub('river-crossing', buildFencePen(mats, 6.6, 5.2), 25, -35, -0.3);
   for (let i = 0; i < 3; i++) {
     const pig = buildLivestock(mats, 'pig');
     const px = 24.2 + i * 1.3;
     const pz = -35.6 + (i % 2) * 1.4;
-    placeOnTerrain(pig, px, pz, i * 2.1, 0.92);
+    placeInHub('river-crossing', pig, px, pz, i * 2.1, 0.92);
     livestockActors.push({ group: pig, baseX: px, baseZ: pz, phase: 2 + i * 1.9, radius: 0.75 });
   }
   const crossBeacon = buildSignalBeacon(mats);
-  placeOnTerrain(crossBeacon.group, 15, -24, 0.1);
+  placeInHub('river-crossing', crossBeacon.group, 15, -24, 0.1);
   crossBeacon.group.scale.setScalar(0.82);
   const crLight = new THREE.PointLight(0xff9e40, 22, 30, 1.7);
   crLight.position.set(0, 8.6, 0);
@@ -816,6 +816,11 @@ export function mountWorldEngine(
   // --- Animated Subjects (44 starting + dynamically arriving settlers) ---
   const subjectRigs = new Map<string, SubjectRig>();
   const subjectHitMeshes: THREE.Mesh[] = [];
+  const removeSubjectHitMesh = (hitMesh: THREE.Mesh | undefined) => {
+    if (!hitMesh) return;
+    const idx = subjectHitMeshes.indexOf(hitMesh);
+    if (idx >= 0) subjectHitMeshes.splice(idx, 1);
+  };
   const spawnSubjectRig = (subj: WorldState['subjects'][number]): SubjectRig => {
     const wNow = getWorld();
     const fac = subj.factionId ? wNow.factions?.find((f) => f.id === subj.factionId) : undefined;
@@ -833,12 +838,97 @@ export function mountWorldEngine(
     hit.position.y = 1.1;
     hit.userData = { subjectId: subj.id };
     rig.group.add(hit);
-    subjectHitMeshes.push(hit);
+    rig.group.userData.hitMesh = hit;
+    if (subj.alive) {
+      subjectHitMeshes.push(hit);
+    }
     return rig;
   };
   for (const subj of world.subjects) {
     spawnSubjectRig(subj);
   }
+
+  // Track currently mounted WorldState reference so New World / Load Save resets all dynamic meshes cleanly (COH-02)
+  let mountedWorldRef: WorldState = world;
+  const resetSceneForWorldSwap = (nextWorld: WorldState) => {
+    for (const rig of subjectRigs.values()) {
+      scene.remove(rig.group);
+    }
+    subjectRigs.clear();
+    subjectHitMeshes.length = 0;
+
+    for (const rig of cartRigs.values()) scene.remove(rig.group);
+    cartRigs.clear();
+    for (const rig of bargeRigs.values()) scene.remove(rig.group);
+    bargeRigs.clear();
+    for (const rm of roadMeshes.values()) {
+      scene.remove(rm);
+      rm.geometry.dispose();
+    }
+    roadMeshes.clear();
+    for (const camp of outpostVisuals.values()) scene.remove(camp.group);
+    outpostVisuals.clear();
+    for (const proxy of hubHitMeshes) {
+      scene.remove(proxy);
+      proxy.geometry.dispose();
+      (proxy.material as THREE.Material).dispose();
+    }
+    hubHitMeshes.length = 0;
+    for (const grp of expeditionSiteVisuals.values()) scene.remove(grp);
+    expeditionSiteVisuals.clear();
+    for (const line of controlBondLines.values()) {
+      scene.remove(line);
+      line.geometry.dispose();
+      (line.material as THREE.Material).dispose();
+    }
+    controlBondLines.clear();
+    for (const mesh of fairVisuals.values()) scene.remove(mesh);
+    fairVisuals.clear();
+    for (const vis of fieldBeaconVisuals.values()) scene.remove(vis.group);
+    fieldBeaconVisuals.clear();
+    for (const vis of skirmishVisuals.values()) {
+      scene.remove(vis.group);
+      (vis.outer.material as THREE.MeshBasicMaterial).dispose();
+      (vis.inner.material as THREE.MeshBasicMaterial).dispose();
+    }
+    skirmishVisuals.clear();
+
+    // Rebuild authoritative hub hit proxies, carts, barges, roads & subjects for nextWorld
+    for (const hub of nextWorld.hubs) {
+      const proxy = new THREE.Mesh(
+        new THREE.CylinderGeometry(hub.radius * 0.65, hub.radius * 0.65, 6, 8),
+        new THREE.MeshBasicMaterial({ visible: false }),
+      );
+      proxy.position.set(hub.pos.x, terrainHeightAt(hub.pos.x, hub.pos.z) + 3, hub.pos.z);
+      proxy.userData = { hubId: hub.id };
+      hubHitMeshes.push(proxy);
+      scene.add(proxy);
+    }
+    for (const road of nextWorld.roads) {
+      const rm = buildRoadMesh(road);
+      roadMeshes.set(road.id, rm);
+      scene.add(rm);
+    }
+    for (const cart of nextWorld.carts) {
+      const rig = buildSupplyCart(mats);
+      scene.add(rig.group);
+      cartRigs.set(cart.id, rig);
+    }
+    for (const barge of nextWorld.barges ?? []) {
+      const rig = buildRiverBarge(mats);
+      scene.add(rig.group);
+      bargeRigs.set(barge.id, rig);
+    }
+    for (const subj of nextWorld.subjects) {
+      spawnSubjectRig(subj);
+    }
+
+    selectedSubjectId = null;
+    transitionActive = false;
+    camera.position.set(nextWorld.player.pos.x, nextWorld.player.y, nextWorld.player.pos.z);
+    camera.rotation.set(nextWorld.player.pitch, nextWorld.player.yaw, 0);
+    mountedWorldRef = nextWorld;
+  };
 
   // --- Roadblock barricade visual (toggled by counterfactual eastRoadBlocked) ---
   const roadBlockGroup = new THREE.Group();
@@ -953,9 +1043,11 @@ export function mountWorldEngine(
       _ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       _ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(_ndc, camera);
-      const hits = raycaster.intersectObjects(subjectHitMeshes, false);
-      if (hits.length > 0) {
-        const sId = hits[0].object.userData.subjectId as string;
+      const activeHits = raycaster
+        .intersectObjects(subjectHitMeshes, false)
+        .filter((h) => h.object.parent?.visible);
+      if (activeHits.length > 0) {
+        const sId = activeHits[0].object.userData.subjectId as string;
         selectedSubjectId = sId;
         callbacks.onSelectSubject(sId);
         return;
@@ -1119,15 +1211,18 @@ export function mountWorldEngine(
       weatherMat.opacity = isSnow ? 0.85 : 0.58;
       const fallSpeed = isSnow ? 3.2 : 16.5;
       const attr = weatherGeo.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < weatherCount; i++) {
-        let py = attr.getY(i) - fallSpeed * 0.016;
-        if (py < 0) py = 32;
-        attr.setY(i, py);
-        if (isSnow) {
-          attr.setX(i, attr.getX(i) + Math.sin(animTime * 1.3 + i) * 0.025);
+      const isSimRunning = mode !== 'paused' && (w.ablation?.timeSpeed ?? 1) > 0;
+      if (isSimRunning) {
+        for (let i = 0; i < weatherCount; i++) {
+          let py = attr.getY(i) - fallSpeed * 0.016;
+          if (py < 0) py = 32;
+          attr.setY(i, py);
+          if (isSnow) {
+            attr.setX(i, attr.getX(i) + Math.sin(animTime * 1.3 + i) * 0.025);
+          }
         }
+        attr.needsUpdate = true;
       }
-      attr.needsUpdate = true;
       weatherPoints.position.set(w.player.pos.x, Math.max(0, w.player.y - 12), w.player.pos.z);
     }
 
@@ -1144,6 +1239,7 @@ export function mountWorldEngine(
       const wantKey = `${effSpecies}:${subj.undeadForm ?? ''}`;
       let rig = subjectRigs.get(subj.id);
       if (rig && rig.group.userData?.rigKey !== wantKey) {
+        removeSubjectHitMesh(rig.group.userData?.hitMesh as THREE.Mesh | undefined);
         scene.remove(rig.group);
         rig = undefined;
       }
@@ -1151,7 +1247,13 @@ export function mountWorldEngine(
         rig = spawnSubjectRig(subj);
       }
       rig.group.visible = subj.alive;
-      if (!subj.alive) continue;
+      const hitMesh = rig.group.userData?.hitMesh as THREE.Mesh | undefined;
+      if (!subj.alive) {
+        removeSubjectHitMesh(hitMesh);
+        continue;
+      } else if (hitMesh && !subjectHitMeshes.includes(hitMesh)) {
+        subjectHitMeshes.push(hitMesh);
+      }
 
       const y = terrainHeightAt(subj.pos.x, subj.pos.z);
       rig.group.position.set(subj.pos.x, y, subj.pos.z);
@@ -1379,31 +1481,87 @@ export function mountWorldEngine(
       }
 
       const eqCached = rig.group.userData?.visualEquipment as {
-        activeTaskAnim?: string;
         twoHanded?: boolean;
-        isWounded?: boolean;
-        fatigueRatio?: number;
       } | undefined;
-      const taskAnim = eqCached?.activeTaskAnim ?? 'idle';
+      // Zero-lag every-frame live animation & carried cargo contract (COH-09 / COH-10)
+      const liveAnim = resolveNpcLiveAnimState(w, subj);
+      const taskAnim = liveAnim.activeTaskAnim;
       const twoHanded = Boolean(eqCached?.twoHanded);
-      const isWounded = Boolean(eqCached?.isWounded);
-      const fatigueHunch = (eqCached?.fatigueRatio ?? 0) > 0.72 ? 0.14 : 0;
+      const isWounded = liveAnim.isWounded;
+      const fearCrouch = liveAnim.fearLevel > 0.55 && taskAnim !== 'combat' ? (liveAnim.fearLevel - 0.55) * 0.35 : 0;
+      const aggLean = liveAnim.aggressionLevel > 0.65 && taskAnim === 'combat' ? 0.08 : 0;
+      const fatigueHunch = liveAnim.fatigueRatio > 0.72 ? 0.14 : 0;
       const speedMag = Math.hypot(subj.vel.x, subj.vel.z);
-      const swing = speedMag > 0.2 ? Math.sin(subj.gaitPhase) * (isWounded ? 0.28 : 0.42) : 0;
+      const swing = speedMag > 0.2 ? Math.sin(subj.gaitPhase) * (taskAnim === 'flee' ? 0.62 : isWounded ? 0.28 : 0.42) : 0;
+
+      // Sync physical carried cargo mesh in hands directly from authoritative WorldState
+      const cargoGrp = rig.carriedCargoGroup;
+      if (cargoGrp) {
+        const matName = liveAnim.carriedMaterial;
+        cargoGrp.visible = Boolean(matName && taskAnim === 'carry');
+        if (cargoGrp.visible && matName) {
+          for (const child of cargoGrp.children) {
+            child.visible = child.name === `cargo_${matName}`;
+          }
+          const cScale = Math.max(0.75, Math.min(1.25, 0.75 + liveAnim.carriedAmount * 0.06));
+          cargoGrp.scale.setScalar(cScale);
+        }
+      }
+
       rig.legL.rotation.x = swing;
       rig.legR.rotation.x = -swing;
       rig.armR.rotation.x = -swing * 0.45 + (subj.talkPulse > 0.15 ? -0.35 : 0);
       if (rig.armL) {
         rig.armL.rotation.x = swing * 0.45 + (subj.talkPulse > 0.15 ? -0.2 : 0);
       }
-      rig.group.rotation.x = fatigueHunch;
+      rig.group.rotation.x = fatigueHunch + fearCrouch + aggLean;
       rig.group.rotation.z = isWounded ? 0.08 + Math.sin(subj.gaitPhase) * 0.03 : 0;
+      if (rig.head) {
+        rig.head.rotation.y =
+          liveAnim.fearLevel > 0.62 ? Math.sin(animTime * 4.5 + subj.gaitPhase) * 0.28 : 0;
+      }
 
-      // Action-synced animation driven directly by real simulation task state
-      if (taskAnim === 'sleep') {
+      // Action-synced animation driven directly by live simulation state (COH-10)
+      if (liveAnim.isDetained) {
+        // Hands bound behind/front & downcast posture while detained
+        rig.armR.rotation.x = 0.35;
+        if (rig.armL) rig.armL.rotation.x = 0.35;
+        rig.group.rotation.x = 0.18;
+      } else if (taskAnim === 'sleep') {
         rig.group.rotation.x = -Math.PI / 2.25;
         rig.group.rotation.z = 0;
         rig.group.position.y = y + 0.18;
+      } else if (taskAnim === 'rest') {
+        // Seated/crouched rest posture
+        rig.group.position.y = y - 0.18;
+        rig.legL.rotation.x = -0.65;
+        rig.legR.rotation.x = -0.65;
+        rig.armR.rotation.x = -0.28;
+        if (rig.armL) rig.armL.rotation.x = -0.28;
+        rig.group.rotation.x = 0.12;
+      } else if (taskAnim === 'eat' || taskAnim === 'drink') {
+        // Hand raising food/vessel rhythmically toward mouth
+        const sipPulse = Math.sin(animTime * (taskAnim === 'drink' ? 4.2 : 6.0) + subj.gaitPhase);
+        rig.armR.rotation.x = -1.35 + sipPulse * 0.25;
+        if (rig.armL) rig.armL.rotation.x = -0.45;
+        rig.group.rotation.x = taskAnim === 'drink' ? -0.08 + sipPulse * 0.05 : 0.06;
+      } else if (taskAnim === 'flee') {
+        // Urgent forward sprint lean + pumping arms
+        const sprintPulse = Math.sin(animTime * 13.0 + subj.gaitPhase);
+        rig.group.rotation.x = 0.28;
+        rig.armR.rotation.x = -0.95 + sprintPulse * 0.72;
+        if (rig.armL) rig.armL.rotation.x = -0.95 - sprintPulse * 0.72;
+      } else if (taskAnim === 'craft') {
+        // Deliberate rhythmic hammer/stitching workbench motion
+        const craftPulse = Math.sin(animTime * 8.4 + subj.gaitPhase);
+        rig.group.rotation.x = 0.16 + fatigueHunch;
+        rig.armR.rotation.x = -1.05 + craftPulse * 0.48;
+        if (rig.armL) rig.armL.rotation.x = -0.82;
+      } else if (taskAnim === 'patrol') {
+        // Upright vigilant guard stride with slight weapon-ready raise
+        rig.group.rotation.x = -0.03;
+        rig.armR.rotation.x = -0.58 - swing * 0.2;
+        if (rig.armL) rig.armL.rotation.x = swing * 0.35;
       } else if (taskAnim === 'chop' || taskAnim === 'mine' || taskAnim === 'build') {
         const workPulse = Math.sin(animTime * (taskAnim === 'mine' ? 7.5 : 9.2) + subj.gaitPhase);
         rig.armR.rotation.x = -1.25 + workPulse * 0.85;
@@ -1415,14 +1573,18 @@ export function mountWorldEngine(
         rig.armR.rotation.x = -0.95 + hoePulse * 0.45;
         if (rig.armL) rig.armL.rotation.x = twoHanded ? -0.88 + hoePulse * 0.4 : -0.28;
       } else if (taskAnim === 'carry') {
-        rig.armR.rotation.x = -0.78;
-        if (rig.armL) rig.armL.rotation.x = -0.78;
+        rig.armR.rotation.x = -0.86;
+        if (rig.armL) rig.armL.rotation.x = -0.86;
         rig.group.rotation.x = 0.09 + fatigueHunch;
       } else if (taskAnim === 'combat') {
         const fightPulse = Math.sin(animTime * 11.5 + subj.gaitPhase);
         rig.armR.rotation.x = -1.3 + fightPulse * 0.65;
         if (rig.armL) rig.armL.rotation.x = twoHanded ? -1.15 + fightPulse * 0.55 : -0.55;
-        rig.group.rotation.x = 0.22 + fatigueHunch;
+        rig.group.rotation.x = 0.22 + fatigueHunch + aggLean;
+      } else if (taskAnim === 'social') {
+        const talkPulse = Math.sin(animTime * 6.5 + subj.gaitPhase);
+        rig.armR.rotation.x = -0.62 + talkPulse * 0.26;
+        if (rig.armL) rig.armL.rotation.x = -0.38 - talkPulse * 0.18;
       }
 
       // Active RZX card activation animation pose (LOD: full motion within 180m of camera)
@@ -1435,10 +1597,12 @@ export function mountWorldEngine(
             case 'alarm_wave':
             case 'rally_arms':
               rig.armR.rotation.x = -2.1 + pulse * 0.35;
+              if (rig.armL) rig.armL.rotation.x = -1.75 - pulse * 0.25;
               rig.group.rotation.x = -0.05;
               break;
             case 'necro_channel':
               rig.armR.rotation.x = -1.55 + pulse * 0.2;
+              if (rig.armL) rig.armL.rotation.x = -1.45 - pulse * 0.2;
               rig.group.rotation.x = 0.08 * pulse;
               break;
             case 'threat_lunge':
@@ -1452,6 +1616,7 @@ export function mountWorldEngine(
               break;
             case 'ward_stance':
             case 'guard_block':
+            case 'observe_watch':
               rig.armR.rotation.x = -0.85;
               break;
             case 'proclaim_decree':
@@ -1468,6 +1633,7 @@ export function mountWorldEngine(
               rig.armR.rotation.x = -0.7 + pulse * 0.22;
               break;
             default:
+              rig.armR.rotation.x = -0.75 + pulse * 0.2;
               break;
           }
         }
@@ -1511,6 +1677,27 @@ export function mountWorldEngine(
       }
     }
 
+    // Sync static hub groups strictly against authoritative w.hubs (COH-04: hide absent/non-human hubs & deform ruined hubs!)
+    const activeHubById = new Map(w.hubs.map((h) => [h.id, h]));
+    for (const [hubId, staticGroup] of staticHubGroups.entries()) {
+      const h = activeHubById.get(hubId);
+      if (!h) {
+        staticGroup.visible = false;
+        continue;
+      }
+      const facH = h.factionId ? w.factions?.find((f) => f.id === h.factionId) : undefined;
+      const effSp = h.foundingSpecies ?? facH?.primarySpecies ?? 'human';
+      const isNonHuman =
+        h.siteType === 'barrow' || h.siteType === 'orc-camp' || h.siteType === 'elf-settlement' || effSp !== 'human';
+      staticGroup.visible = !isNonHuman;
+      if (staticGroup.visible) {
+        const isRuinedHub = h.lifecycleStatus === 'ruins' || h.lifecycleStatus === 'destroyed';
+        const deg = isRuinedHub ? 0.85 : Math.min(1, h.degradationLevel ?? 0);
+        staticGroup.scale.y = deg > 0.25 ? Math.max(0.45, 1 - deg * 0.45) : 1;
+        staticGroup.rotation.z = deg > 0.25 ? deg * 0.08 : 0;
+      }
+    }
+
     // Dynamic faction-typed outpost/barrow/orc-camp/elf-spire spawning: REPLACES static human hub mesh when species differs!
     for (const hub of w.hubs) {
       const fac = hub.factionId ? w.factions?.find((f) => f.id === hub.factionId) : undefined;
@@ -1520,10 +1707,6 @@ export function mountWorldEngine(
         hub.siteType === 'orc-camp' ||
         hub.siteType === 'elf-settlement' ||
         effSpecies !== 'human';
-      const staticGroup = staticHubGroups.get(hub.id);
-      if (staticGroup && isNonHumanSite) {
-        staticGroup.visible = false;
-      }
       if ((hub.isEmergent || hub.kind === 'outpost' || isNonHumanSite) && !outpostVisuals.has(hub.id)) {
         const visualType =
           hub.siteType === 'barrow' || effSpecies === 'undead'
@@ -1846,9 +2029,13 @@ export function mountWorldEngine(
         }
       }
 
-      // 4. Moving physical ResourceTransferTasks (grain/timber/stone crates en route to hubs)
+      // 4. Moving physical ResourceTransferTasks (ONLY show ground crate if unmanned/no living carrier — living carriers hold cargo in hands! COH-10)
       for (const tr of pe.transfers) {
         if (tr.status !== 'in_transit') continue;
+        const hasLivingCarrier = Boolean(
+          tr.carrierNpcId && w.subjects.some((s) => s.id === tr.carrierNpcId && s.alive),
+        );
+        if (hasLivingCarrier) continue;
         if (Math.hypot(tr.currentPos.x - camX, tr.currentPos.z - camZ) > lodRadius) continue;
         const key = `pxfer:${tr.id}`;
         visPhysKeys.add(key);
@@ -1959,6 +2146,26 @@ export function mountWorldEngine(
           scaf.position.y = targetH * 0.475 + 0.32;
           grp.add(scaf);
 
+          // Stage 0: Survey stakes for planned/gathering projects with zero built progress (COH-11)
+          const stakesGrp = new THREE.Group();
+          stakesGrp.name = 'surveyStakes';
+          for (const [sx, sz] of [[-2.1, -1.8], [2.1, -1.8], [-2.1, 1.8], [2.1, 1.8]]) {
+            const st = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 1.15, 5), mats.woodDark);
+            st.position.set(sx, 0.58, sz);
+            stakesGrp.add(st);
+          }
+          grp.add(stakesGrp);
+
+          // Stage 1: Delivered material stack on site before foundation/walls rise (COH-11)
+          const matPileGrp = new THREE.Group();
+          matPileGrp.name = 'materialStack';
+          const logStack = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.52, 0.85), mats.wood);
+          logStack.position.set(-1.1, 0.26, 0.4);
+          const stoneStack = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.46, 0.85), mats.stone);
+          stoneStack.position.set(1.0, 0.23, -0.35);
+          matPileGrp.add(logStack, stoneStack);
+          grp.add(matPileGrp);
+
           // Functional exterior/threshold station props keyed by real building type
           const propsGrp = new THREE.Group();
           propsGrp.name = 'stationProps';
@@ -2015,22 +2222,34 @@ export function mountWorldEngine(
           expeditionSiteVisuals.set(key, grp);
           scene.add(grp);
         }
+        const plinth = grp.getObjectByName('plinth') as THREE.Mesh | undefined;
         const body = grp.getObjectByName('body') as THREE.Mesh | undefined;
         const door = grp.getObjectByName('door') as THREE.Mesh | undefined;
         const win = grp.getObjectByName('window') as THREE.Mesh | undefined;
         const roof = grp.getObjectByName('roof') as THREE.Mesh | undefined;
         const scaf = grp.getObjectByName('scaffold') as THREE.Mesh | undefined;
+        const stakesGrp = grp.getObjectByName('surveyStakes') as THREE.Group | undefined;
+        const matPileGrp = grp.getObjectByName('materialStack') as THREE.Group | undefined;
         const propsGrp = grp.getObjectByName('stationProps') as THREE.Group | undefined;
         const sails = grp.getObjectByName('millSails') as THREE.Group | undefined;
         const isDone = (proj.status === 'operational' || proj.status === 'completed') && !isRuined;
         const isOccupied = Boolean(occ && occ.occupants.length > 0);
-        const pScale = isRuined ? 0.22 : isDone ? 1 : Math.max(0.16, proj.progress);
+        const deliveredMatSum = Object.values(proj.availableResources ?? {}).reduce((a, b) => a + (b ?? 0), 0);
+        const isPreBuild = !isDone && !isRuined && proj.progress < 0.05;
+        const isActiveBuild = !isDone && !isRuined && proj.progress >= 0.05;
+        const pScale = isRuined ? 0.22 : isDone ? 1 : Math.max(0.08, proj.progress);
         grp.rotation.z = isDegraded ? 0.065 : isMaint ? 0.025 : 0;
+
+        // Honest 6-stage construction rendering (COH-11): no walls/plinth/scaffold before real progress!
+        if (stakesGrp) stakesGrp.visible = isPreBuild;
+        if (matPileGrp) matPileGrp.visible = isPreBuild && deliveredMatSum > 0.2;
+        if (plinth) plinth.visible = isActiveBuild || isDone || isRuined;
         if (body) {
+          body.visible = isActiveBuild || isDone || isRuined;
           body.scale.set(1, pScale, 1);
           body.position.y = (targetH * pScale) / 2 + 0.32;
           const bMat = body.material as THREE.MeshStandardMaterial;
-          bMat.opacity = isDone || isRuined ? 1 : 0.78;
+          bMat.opacity = isDone || isRuined ? 1 : 0.82;
           bMat.transparent = !isDone && !isRuined;
           bMat.color.setHex(isRuined ? 0x35322e : isDegraded ? 0x594e43 : isMaint ? 0x706354 : baseColor);
         }
@@ -2043,7 +2262,7 @@ export function mountWorldEngine(
           }
         }
         if (roof) roof.visible = isDone && targetH >= 3.0;
-        if (scaf) scaf.visible = !isDone && !isRuined;
+        if (scaf) scaf.visible = isActiveBuild;
         if (propsGrp) propsGrp.visible = isDone && !isRuined;
         if (sails) {
           sails.visible = isDone && !isRuined;
@@ -2116,6 +2335,147 @@ export function mountWorldEngine(
       }
       for (const [k, g] of expeditionSiteVisuals.entries()) {
         if (k.startsWith('foodcrate:') && !visFoodKeys.has(k)) {
+          scene.remove(g);
+          expeditionSiteVisuals.delete(k);
+        }
+      }
+    }
+
+    // Physical DroppedCargo bundles from state.cargoOwnership.droppedCargos (COH-07)
+    {
+      const camX = camera.position.x;
+      const camZ = camera.position.z;
+      const visCargoKeys = new Set<string>();
+      for (const dc of w.cargoOwnership?.droppedCargos ?? []) {
+        if (dc.status !== 'on_ground') continue;
+        if (Math.hypot(dc.pos.x - camX, dc.pos.z - camZ) > 240) continue;
+        const cKey = `dcargo:${dc.id}`;
+        visCargoKeys.add(cKey);
+        let cGrp = expeditionSiteVisuals.get(cKey);
+        if (!cGrp) {
+          cGrp = new THREE.Group();
+          const col =
+            dc.material === 'grain'
+              ? 0xd9b84a
+              : dc.material === 'flour'
+                ? 0xe5dcc3
+                : dc.material === 'cooked_food'
+                  ? 0xd0893e
+                  : dc.material === 'timber'
+                    ? 0x8a5b32
+                    : dc.material === 'water'
+                      ? 0x5c96b8
+                      : 0x999892;
+          const mesh =
+            dc.material === 'timber'
+              ? new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 1.05, 6), new THREE.MeshStandardMaterial({ color: col, roughness: 0.88 }))
+              : dc.material === 'stone'
+                ? new THREE.Mesh(new THREE.DodecahedronGeometry(0.38, 0), new THREE.MeshStandardMaterial({ color: col, roughness: 0.92 }))
+                : new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.46, 0.54), new THREE.MeshStandardMaterial({ color: col, roughness: 0.86 }));
+          if (dc.material === 'timber') mesh.rotation.z = Math.PI / 2;
+          mesh.position.y = 0.26;
+          cGrp.add(mesh);
+          placeOnTerrain(cGrp, dc.pos.x, dc.pos.z, 0.2);
+          expeditionSiteVisuals.set(cKey, cGrp);
+          scene.add(cGrp);
+        }
+        const sc = Math.max(0.65, Math.min(1.45, 0.65 + dc.amount * 0.08));
+        cGrp.scale.setScalar(sc);
+      }
+      for (const [k, g] of expeditionSiteVisuals.entries()) {
+        if (k.startsWith('dcargo:') && !visCargoKeys.has(k)) {
+          scene.remove(g);
+          expeditionSiteVisuals.delete(k);
+        }
+      }
+
+      // Fallen unburied corpses from state.corpses (COH-12)
+      const visCorpseKeys = new Set<string>();
+      for (const corpse of w.corpses ?? []) {
+        if (
+          corpse.bodyState !== 'FRESH_CORPSE' &&
+          corpse.bodyState !== 'DECOMPOSING' &&
+          corpse.bodyState !== 'SKELETAL_REMAINS'
+        ) {
+          continue;
+        }
+        if (Math.hypot(corpse.pos.x - camX, corpse.pos.z - camZ) > 220) continue;
+        const cpKey = `corpse:${corpse.id}`;
+        visCorpseKeys.add(cpKey);
+        let cpGrp = expeditionSiteVisuals.get(cpKey);
+        if (!cpGrp) {
+          cpGrp = new THREE.Group();
+          const bodyCol =
+            corpse.bodyState === 'SKELETAL_REMAINS'
+              ? 0xd6ceb9
+              : corpse.bodyState === 'DECOMPOSING'
+                ? 0x6c6e58
+                : 0x7c5a4a;
+          const fallenBody = new THREE.Mesh(
+            new THREE.BoxGeometry(0.46, 0.22, 1.35),
+            new THREE.MeshStandardMaterial({ color: bodyCol, roughness: 0.92 }),
+          );
+          fallenBody.name = 'body';
+          fallenBody.position.y = 0.14;
+          const fallenHead = new THREE.Mesh(
+            new THREE.BoxGeometry(0.28, 0.24, 0.28),
+            new THREE.MeshStandardMaterial({ color: corpse.bodyState === 'SKELETAL_REMAINS' ? 0xdad2be : 0x9c826e, roughness: 0.9 }),
+          );
+          fallenHead.position.set(0, 0.16, 0.78);
+          cpGrp.add(fallenBody, fallenHead);
+          placeOnTerrain(cpGrp, corpse.pos.x, corpse.pos.z, (corpse.pos.x * 1.7 + corpse.pos.z) % 6.28);
+          expeditionSiteVisuals.set(cpKey, cpGrp);
+          scene.add(cpGrp);
+        }
+      }
+      for (const [k, g] of expeditionSiteVisuals.entries()) {
+        if (k.startsWith('corpse:') && !visCorpseKeys.has(k)) {
+          scene.remove(g);
+          expeditionSiteVisuals.delete(k);
+        }
+      }
+
+      // Active fractional armies war-banner standards at real soldier centroids (COH-12)
+      const visArmyKeys = new Set<string>();
+      const paVis = w.politicsAndArmies as
+        | { armies?: Array<{ id: string; memberIds: string[]; pos: { x: number; z: number }; speciesPrimary: string }> }
+        | undefined;
+      for (const army of paVis?.armies ?? []) {
+        if (!army.memberIds || army.memberIds.length === 0) continue;
+        if (Math.hypot(army.pos.x - camX, army.pos.z - camZ) > 360) continue;
+        const aKey = `army:${army.id}`;
+        visArmyKeys.add(aKey);
+        let aGrp = expeditionSiteVisuals.get(aKey);
+        if (!aGrp) {
+          aGrp = new THREE.Group();
+          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 4.6, 5), mats.woodDark);
+          pole.position.y = 2.3;
+          const flagCol =
+            army.speciesPrimary === 'undead'
+              ? 0x7c4dff
+              : army.speciesPrimary === 'orc'
+                ? 0xc8453c
+                : army.speciesPrimary === 'elf'
+                  ? 0x4ca68a
+                  : 0xd99b38;
+          const flag = new THREE.Mesh(
+            new THREE.PlaneGeometry(1.45, 0.85),
+            new THREE.MeshStandardMaterial({ color: flagCol, side: THREE.DoubleSide, roughness: 0.7 }),
+          );
+          flag.name = 'armyFlag';
+          flag.position.set(0.75, 4.05, 0);
+          aGrp.add(pole, flag);
+          expeditionSiteVisuals.set(aKey, aGrp);
+          scene.add(aGrp);
+        }
+        placeOnTerrain(aGrp, army.pos.x, army.pos.z, 0);
+        const flag = aGrp.getObjectByName('armyFlag') as THREE.Mesh | undefined;
+        if (flag) {
+          flag.rotation.y = Math.sin(animTime * 4.5 + army.pos.x) * 0.25;
+        }
+      }
+      for (const [k, g] of expeditionSiteVisuals.entries()) {
+        if (k.startsWith('army:') && !visArmyKeys.has(k)) {
           scene.remove(g);
           expeditionSiteVisuals.delete(k);
         }
@@ -2420,20 +2780,31 @@ export function mountWorldEngine(
     frameId = window.setTimeout(poll, 6);
   }
 
+  let simAnimTime = 0;
+
   function tick() {
     if (disposed) return;
     const now = performance.now();
     const rawDt = Math.min(0.08, (now - lastNow) / 1000);
     lastNow = now;
-    const animTime = now * 0.001;
     const w = getWorld();
 
+    // Detect WorldState swap (New World / Load Save / Reset) and rebuild dynamic 3D scene cleanly (COH-02)
+    if (w !== mountedWorldRef) {
+      resetSceneForWorldSwap(w);
+    }
+
+    const effTimeSpeed = w.ablation?.timeSpeed ?? 1;
     if (mode !== 'paused') {
       stepWorld(w, rawDt);
+      if (effTimeSpeed > 0) {
+        // Simulation-coupled animation clock freezes cleanly on pause or timeSpeed=0 (COH-08)
+        simAnimTime += rawDt * Math.min(4, effTimeSpeed);
+      }
     }
 
     updateAtmosphere(w);
-    updateVisualActors(w, animTime);
+    updateVisualActors(w, simAnimTime);
     updatePlayerMovement(w, rawDt);
 
     renderer.render(scene, camera);

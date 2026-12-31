@@ -12,11 +12,18 @@ import {
   type DialecticFieldState,
   type DialecticModifier,
   type DialecticNodeState,
+  type ExecutionPlan,
+  type FeedbackAttribution,
   type FeedbackRecord,
+  type HemisphericSynthesis,
+  type IntentProposal,
+  type LeftChannelPacket,
   type MemoryTrace,
   type MetaSyntaxNode,
+  type NpcSensoryProfile,
   type ResonantTokenId,
   type ResonantTokenState,
+  type RightChannelPacket,
   type RzxCognitiveComponent,
   type RzxDecisionTrace,
   type RzxMode,
@@ -24,6 +31,7 @@ import {
   type RzxState,
   type RzxSubsystemTiming,
   type SharedIntent,
+  type SpatialPercept,
   type Subject,
   type Vec2,
 } from './types';
@@ -35,6 +43,14 @@ export interface RzxCoreAblationOptions {
   dialecticsEnabled?: boolean;
   pfcEnabled?: boolean;
   memesEnabled?: boolean;
+  metaSyntaxEnabled?: boolean;
+  leftChannelEnabled?: boolean;
+  rightChannelEnabled?: boolean;
+  synthesisEnabled?: boolean;
+  limbicEnabled?: boolean;
+  tokensEnabled?: boolean;
+  operatorsEnabled?: boolean;
+  modesEnabled?: boolean;
   disabledOperator?: RzxOperator | null;
   coEvolution?: CoEvolutionProfileConfig;
   ageCognitive?: {
@@ -42,6 +58,8 @@ export interface RzxCoreAblationOptions {
     beliefStability: number;
     learningPlasticity: number;
   };
+  hesolEnabled?: boolean;
+  ucolNonverbalEnabled?: boolean;
 }
 
 export const TOKEN_DEFAULT_POLARITY: Record<ResonantTokenId, number> = {
@@ -67,6 +85,8 @@ export const MODE_EFFECT_DESCRIPTION: Record<RzxMode, string> = {
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 const clamp11 = (v: number): number => Math.max(-1, Math.min(1, v));
+const smoothDecay = (distance: number, radius: number, exponent = 2.0): number =>
+  distance <= 0 ? 1 : 1 / (1 + Math.pow(distance / Math.max(0.5, radius), exponent));
 
 function nowMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
@@ -117,6 +137,34 @@ export interface RzxStimulus {
   /** Optional bounded shifts from Predictive Cognition counterfactual branches (never bypasses PFC!). */
   predictionAdjustments?: Partial<Record<SharedIntent['actionKind'], number>>;
   predictionSummary?: string;
+  /** Enriched observable perception & social-norm context for Left & Right channels (zero telepathy). */
+  integrity?: number; // 0..1 physical body health
+  packLoadRatio?: number; // 0..1 carried cargo load ratio
+  nearestOtherApproaching?: boolean; // purely kinematic closing velocity
+  nearestOtherArmed?: boolean; // purely observable equipped weapon
+  nearestOtherResentment?: number; // 0..1 from subject's own relations
+  activeDecreeCount?: number;
+  decreeCompliancePressure?: number; // 0..1 from subject's own decreeKnowledge
+  beliefContradiction?: number; // 0..1 from subject's own beliefs/rumors
+  /** Continuous 4-component spatially-weighted perception & multi-object competition */
+  sensoryProfile?: NpcSensoryProfile;
+  spatialPercepts?: SpatialPercept[];
+  dominantPercept?: SpatialPercept;
+  dominantThreatPercept?: SpatialPercept;
+  dominantOpportunityPercept?: SpatialPercept;
+  dominantSocialPercept?: SpatialPercept;
+  retreatingAllyPercept?: SpatialPercept;
+  spatialSocialDensity?: number; // 0..1 continuous spatially-weighted presence of others
+  spatialProximityResonance?: number; // 0..1 continuous proximity resonance for Mirror/empathy
+  spatialPerceptualAmbiguity?: number; // 0..1 strong-but-low-confidence perceptual tension
+  fairAttraction?: number; // 0..1 continuous fair pull
+  beaconPresence?: number; // 0..1 continuous lit beacon visibility/warmth
+  /** Strictly observable external nonverbal cues of salient other (NEVER masked internal feeling!) */
+  nearestOtherDisplayedEmotion?: string;
+  nearestOtherDisplayedValence?: number;
+  nearestOtherDisplayedTension?: number;
+  nearestOtherDisplayedPosture?: string;
+  nearestOtherDisplayedGesture?: string;
 }
 
 export interface ActionConceptEntry {
@@ -712,6 +760,8 @@ export function selectRzxMode(
 
 /**
  * Build an interpretable MetaSyntax graph (overlapping, multi-layer, non-tree).
+ * Retained for initialization & compatibility, while `evaluateActiveMetaSyntax`
+ * executes BEFORE DialecticField and decision selection inside `stepRzxCognition`.
  */
 export function buildMetaSyntaxGraph(
   tokens: Record<ResonantTokenId, ResonantTokenState>,
@@ -765,6 +815,211 @@ export function buildMetaSyntaxGraph(
     },
   ];
   return nodes;
+}
+
+interface ActiveMetaSyntaxResult {
+  nodes: MetaSyntaxNode[];
+  coherence: number;
+  contradiction: number;
+  tokenModifiers: Array<{ targetId: ResonantTokenId; magnitude: number; polarityShift: number; source: string }>;
+  actionBias: Partial<Record<SharedIntent['actionKind'], number>>;
+}
+
+/**
+ * ACTIVE MetaSyntax: runs BEFORE DialecticField & Intent selection!
+ * Connects Right-channel spatial/body perception, Left-channel semantic/norm/meme nodes,
+ * retrieved memories, Limbic drives, and learned FeedbackLoop link weights into a live
+ * structural graph that genuinely steers DialecticField resonance and action scoring.
+ */
+function evaluateActiveMetaSyntax(
+  left: LeftChannelPacket,
+  right: RightChannelPacket,
+  limbic: RzxState['limbic'],
+  tokens: Record<ResonantTokenId, ResonantTokenState>,
+  retrievedMemories: MemoryTrace[],
+  activatedMemes: string[],
+  linkWeights: Record<string, number>,
+  pendingProposals: IntentProposal[],
+  enabled: boolean,
+): ActiveMetaSyntaxResult {
+  if (!enabled) {
+    return {
+      nodes: buildMetaSyntaxGraph(tokens, 'observe', left.activeConcepts, limbic.threat),
+      coherence: 0.5,
+      contradiction: 0,
+      tokenModifiers: [],
+      actionBias: {},
+    };
+  }
+
+  const tokenModifiers: Array<{ targetId: ResonantTokenId; magnitude: number; polarityShift: number; source: string }> = [];
+  const actionBias: Partial<Record<SharedIntent['actionKind'], number>> = {};
+  const addBias = (act: SharedIntent['actionKind'], delta: number) => {
+    actionBias[act] = (actionBias[act] ?? 0) + delta;
+  };
+
+  // Structural link 1: Right-channel spatial clarity & threat cue <-> Vigilance/Restraint tokens
+  if (right.enabled) {
+    if (right.spatialClarity < 0.52) {
+      tokenModifiers.push({
+        targetId: 'πολυεστιακη-ημιφωτιση',
+        magnitude: (0.55 - right.spatialClarity) * 0.36,
+        polarityShift: 0.04,
+        source: 'metasyntax:right:low-clarity',
+      });
+      addBias('observe', (0.55 - right.spatialClarity) * 0.42);
+    }
+    if (right.spatialThreatCue > 0.32) {
+      tokenModifiers.push({
+        targetId: 'ενσυναισθητικη-ασαφεια-ενεργοποιησης',
+        magnitude: right.spatialThreatCue * 0.28,
+        polarityShift: -0.08,
+        source: 'metasyntax:right:kinematic-threat',
+      });
+      addBias('patrol', right.spatialThreatCue * 0.24);
+      addBias('withdraw', right.spatialThreatCue * (1 - right.motorReadiness * 0.45) * 0.26);
+    }
+    if (right.bodyUrgency > 0.55) {
+      tokenModifiers.push({
+        targetId: 'ανασταλτικη-συνενοηση',
+        magnitude: right.bodyUrgency * 0.24,
+        polarityShift: -0.05,
+        source: 'metasyntax:right:body-urgency',
+      });
+      addBias('rest', right.bodyUrgency * 0.28);
+      addBias('seek-shelter', right.bodyUrgency * 0.16);
+    }
+  }
+
+  // Structural link 2: Left-channel social valence, norm pressure & memes <-> Cooperative/Norm tokens
+  if (left.enabled) {
+    if (left.socialValence > 0.18) {
+      tokenModifiers.push({
+        targetId: 'μεταδιαλεκτικος-συναισθητικος-συντονισμος',
+        magnitude: left.socialValence * 0.26,
+        polarityShift: 0.07,
+        source: 'metasyntax:left:social-valence',
+      });
+      addBias('converse', left.socialValence * 0.28);
+      addBias('trade-fair', left.socialValence * 0.22);
+    } else if (left.socialValence < -0.18) {
+      tokenModifiers.push({
+        targetId: 'ενσυναισθητικη-ασαφεια-ενεργοποιησης',
+        magnitude: Math.abs(left.socialValence) * 0.22,
+        polarityShift: -0.07,
+        source: 'metasyntax:left:social-friction',
+      });
+      addBias('converse', left.socialValence * 0.24);
+      addBias('observe', Math.abs(left.socialValence) * 0.2);
+    }
+    if (left.normPressure > 0.35) {
+      tokenModifiers.push({
+        targetId: 'αορατη-πυκνωση-επικοινωνιας',
+        magnitude: left.normPressure * 0.22,
+        polarityShift: 0.05,
+        source: 'metasyntax:left:norms',
+      });
+      addBias('patrol', left.normPressure * 0.18);
+      addBias('deliver', left.normPressure * 0.16);
+      addBias('build', left.normPressure * 0.14);
+    }
+    if (left.contradictionSignal > 0.3) {
+      tokenModifiers.push({
+        targetId: 'εντροπικη-πληροφορικοτητα-καθρεπτισμου',
+        magnitude: left.contradictionSignal * 0.28,
+        polarityShift: -0.06,
+        source: 'metasyntax:left:contradiction',
+      });
+      addBias('observe', left.contradictionSignal * 0.32);
+    }
+  }
+
+  // Structural link 3: Adaptive FeedbackLoop link weights directly shape candidate intent attraction!
+  for (const [key, w] of Object.entries(linkWeights)) {
+    if (!key.startsWith('act:') || Math.abs(w) < 0.02) continue;
+    const act = key.slice(4) as SharedIntent['actionKind'];
+    addBias(act, Math.max(-0.32, Math.min(0.32, w * 0.45)));
+  }
+
+  // Structural link 4: Cross-channel coherence vs contradiction
+  const rightNegative = right.enabled ? clamp01(right.spatialThreatCue * 0.65 + right.bodyUrgency * 0.35) : 0.2;
+  const leftPositive = left.enabled ? clamp01(0.5 + left.socialValence * 0.5) : 0.5;
+  const crossChannelConflict =
+    left.enabled && right.enabled
+      ? clamp01(Math.abs(rightNegative - (1 - leftPositive)) * 0.8 + left.contradictionSignal * 0.45)
+      : left.contradictionSignal * 0.4;
+
+  const coherence = clamp01(
+    0.38 +
+      (left.enabled ? left.semanticCoherence * 0.26 : 0) +
+      (right.enabled ? right.spatialClarity * 0.22 : 0) +
+      Math.min(0.18, retrievedMemories.length * 0.03 + activatedMemes.length * 0.02) -
+      crossChannelConflict * 0.38,
+  );
+
+  // Construct interpretable multi-layer MetaSyntax graph from live Left, Right, Memory, Meme, Drive & Proposal nodes
+  const sortedTokens = RESONANT_TOKEN_IDS.map((id) => tokens[id])
+    .sort((a, b) => b.activation - a.activation)
+    .slice(0, 3);
+
+  const topProposal = pendingProposals[0];
+  const nodes: MetaSyntaxNode[] = [
+    {
+      id: 'p-right-spatial',
+      label: `пространство (ясн=${right.spatialClarity.toFixed(2)}, мот=${right.motorReadiness.toFixed(2)})`,
+      layer: 'perception',
+      weight: clamp01(right.spatialClarity * 0.5 + right.spatialThreatCue * 0.5),
+      links: [sortedTokens[0].id, 'd-core', 'intent-main'],
+    },
+    {
+      id: 'p-left-semantic',
+      label: left.activeConcepts.slice(0, 2).join(' · ') || 'смысловой фон',
+      layer: 'perception',
+      weight: clamp01(left.semanticCoherence * 0.7 + left.normPressure * 0.3),
+      links: [sortedTokens[1].id, 'm-ctx', 'intent-main'],
+    },
+    ...sortedTokens.map((t) => ({
+      id: t.id,
+      label: RESONANT_TOKEN_GLOSS[t.id].split(' ').slice(0, 2).join(' '),
+      layer: 'token' as const,
+      weight: t.activation,
+      links: ['m-ctx', 'intent-main', t.id === sortedTokens[0].id ? sortedTokens[2].id : 'd-core'],
+    })),
+    {
+      id: 'm-ctx',
+      label:
+        retrievedMemories[0]
+          ? `память[${retrievedMemories[0].channel}]: ${retrievedMemories[0].summary.slice(0, 26)}`
+          : activatedMemes[0]
+            ? `мем: ${activatedMemes[0]}`
+            : 'эпизод памяти',
+      layer: 'memory',
+      weight: clamp01(0.32 + Math.min(0.5, retrievedMemories.length * 0.08) + left.contradictionSignal * 0.18),
+      links: ['d-core', 'intent-main'],
+    },
+    {
+      id: 'd-core',
+      label: limbic.threat > 0.45 ? 'сохранение/настороженность' : 'вовлечение/действие',
+      layer: 'drive',
+      weight: clamp01(0.35 + Math.max(limbic.threat, limbic.opportunity) * 0.55),
+      links: ['intent-main'],
+    },
+    {
+      id: 'intent-main',
+      label: topProposal ? `кандидат: ${actionLabelRu(topProposal.actionKind)}` : 'синтез намерения',
+      layer: 'intent',
+      weight: clamp01(coherence),
+      links: [],
+    },
+  ];
+
+  return {
+    nodes,
+    coherence,
+    contradiction: crossChannelConflict,
+    tokenModifiers,
+    actionBias,
+  };
 }
 
 export function actionLabelRu(action: SharedIntent['actionKind']): string {
@@ -989,8 +1244,19 @@ export function stepRzxCognition(
   const dialecticsOn = ablationOpts?.dialecticsEnabled !== false;
   const pfcOn = ablationOpts?.pfcEnabled !== false;
   const memesOn = ablationOpts?.memesEnabled !== false;
+  const metaSyntaxOn = ablationOpts?.metaSyntaxEnabled !== false;
+  const leftChannelOn = ablationOpts?.leftChannelEnabled !== false;
+  const rightChannelOn = ablationOpts?.rightChannelEnabled !== false;
+  const synthesisOn = ablationOpts?.synthesisEnabled !== false;
+  const limbicOn = ablationOpts?.limbicEnabled !== false;
+  const tokensOn = ablationOpts?.tokensEnabled !== false;
+  const operatorsOn = ablationOpts?.operatorsEnabled !== false;
+  const modesOn = ablationOpts?.modesEnabled !== false;
+  const hesolOn = ablationOpts?.hesolEnabled !== false;
+  const ucolNonverbalOn = ablationOpts?.ucolNonverbalEnabled !== false;
   const disabledOp = ablationOpts?.disabledOperator ?? null;
   const prev = subject.rzx;
+  const hesol = hesolOn ? prev.hesol : undefined;
   const seed = hashString(subject.id);
 
   // Blunt reflex fallback strictly for ablation comparison
@@ -1026,118 +1292,620 @@ export function stepRzxCognition(
     };
   }
 
-  // 1. Limbic appraisal: salience, threat, opportunity, emotional valence
-  const tLimbic0 = timing ? nowMs() : 0;
+  const coEvo = ablationOpts?.coEvolution;
+  const ageCog = ablationOpts?.ageCognitive;
+  const stimSens = ageCog ? ageCog.stimulusSensitivity : 1;
+  const beliefStab = ageCog ? ageCog.beliefStability : 0.5;
+
+  // 0. Partition retrieved memories for BOTH cognitive channels (Left=semantic/social/rumor, Right=spatial/procedural)
+  const rawMemories = memoryEnabled ? stimulus.memories : [];
+  const leftMemories = rawMemories
+    .filter((m) => m.channel === 'semantic' || m.channel === 'social' || m.channel === 'rumor' || m.channel === 'episodic')
+    .slice(-6);
+  const rightMemories = rawMemories
+    .filter((m) => m.channel === 'spatial' || m.channel === 'procedural' || (m.channel === 'episodic' && Boolean(m.location)))
+    .slice(-5);
+  const retrievedMemories = memoryEnabled ? rawMemories.slice(-8) : [];
+  const retrievedMemoryIds = retrievedMemories.map((m) => m.id);
+  const retrievedMemorySummaries = retrievedMemories
+    .slice(-4)
+    .map((m) => `${m.channel}(conf=${m.confidence.toFixed(2)},hop=${m.hopCount}): ${m.summary.slice(0, 48)}`);
+
+  // Activate memes (strictly gated by memesOn; merges RelationalComm + Cultural memes!)
+  const activatedMemes = memesOn
+    ? Array.from(
+        new Set([
+          ...(stimulus.activeMemes ?? []),
+          ...Object.values(subject.culture?.memes ?? {})
+            .filter((m) => m.stage === 'acquired' || m.stage === 'understood')
+            .map((m) => m.memeId),
+        ]),
+      ).slice(0, 6)
+    : [];
+
   const hungerPressure = clamp01(1 - stimulus.energy);
   const thirstPressure = clamp01(1 - stimulus.hydration);
   const coldPressure = clamp01(1 - stimulus.warmth);
   const scarcityPressure = clamp01(1 - stimulus.localGrain / 55);
-  const threatMem = memoryEnabled
-    ? stimulus.memories
-        .slice(-10)
-        .reduce((acc, m) => acc + (m.emotionalCharge < -0.25 ? Math.abs(m.emotionalCharge) * m.confidence * 0.16 : 0), 0)
+  const integrityVal = stimulus.integrity ?? subject.integrity ?? 1;
+  const packLoad = stimulus.packLoadRatio ?? clamp01((subject.pack.grain + subject.pack.timber + subject.pack.stone + subject.pack.water) / 20);
+
+  // 1. RIGHT COGNITIVE CHANNEL (Spatial, Physical, Motor, Affordances, Nonverbal — runs BEFORE decision!)
+  // Uses continuous 4-component spatial perception (Strength, Confidence, Relevance, Accessibility)
+  // with smooth rational fallbacks when synthetic stimuli omit spatialPercepts.
+  const tRight0 = timing ? nowMs() : 0;
+  const spatialHazardMem = rightMemories.reduce(
+    (acc, m) => acc + (m.emotionalCharge < -0.25 ? Math.abs(m.emotionalCharge) * m.confidence * 0.18 : 0),
+    0,
+  );
+  const domPercept = stimulus.dominantPercept ?? stimulus.spatialPercepts?.[0];
+  const domThreat = stimulus.dominantThreatPercept;
+  const domOpp = stimulus.dominantOpportunityPercept;
+  const domSocial = stimulus.dominantSocialPercept;
+  const retreatAlly = stimulus.retreatingAllyPercept;
+
+  // Smooth continuous fallbacks when called from unit tests with synthetic RzxStimulus
+  const fallbackSocialDist = stimulus.nearestOtherId ? stimulus.nearestOtherDist : 999;
+  const fallbackSocialStr = stimulus.nearestOtherId
+    ? clamp01(smoothDecay(fallbackSocialDist, 24, 2.0) * (0.35 + 0.65 * stimulus.visibility))
+    : 0;
+  const fallbackSocialConf = clamp01(fallbackSocialStr * (0.45 + 0.55 * stimulus.visibility));
+  const fallbackSocialAccess = stimulus.nearestOtherId ? smoothDecay(fallbackSocialDist, 18, 1.75) : 0;
+
+  const socialStrength = domSocial?.perceptualStrength ?? fallbackSocialStr;
+  const socialConfidence = domSocial?.perceptualConfidence ?? fallbackSocialConf;
+  const socialAccessibility = domSocial?.actionAccessibility ?? fallbackSocialAccess;
+
+  const fallbackThreatStr =
+    stimulus.nearestOtherId && ((stimulus.nearestOtherHostility ?? 0) > 0.35 || stimulus.nearestOtherWariness > 0.45)
+      ? fallbackSocialStr
+      : 0;
+  const threatStrength = domThreat?.perceptualStrength ?? fallbackThreatStr;
+  const threatConfidence = domThreat?.perceptualConfidence ?? (fallbackThreatStr > 0 ? fallbackSocialConf : 0);
+  const threatRelevance =
+    domThreat?.motivationalRelevance ??
+    clamp01(
+      fallbackThreatStr *
+        ((stimulus.nearestOtherHostility ?? 0) * 0.6 +
+          stimulus.nearestOtherWariness * 0.45 +
+          (stimulus.nearestOtherApproaching ? 0.2 : 0) +
+          (stimulus.nearestOtherArmed ? 0.16 : 0)),
+    );
+  const threatAccessibility = domThreat?.actionAccessibility ?? (fallbackThreatStr > 0 ? fallbackSocialAccess : 0);
+
+  const oppStrength =
+    domOpp?.perceptualStrength ??
+    clamp01((stimulus.fairOpenNearby ? 0.65 : 0) + (stimulus.beaconNearbyLit ? 0.45 : 0) * stimulus.visibility);
+  const oppRelevance =
+    domOpp?.motivationalRelevance ??
+    clamp01((stimulus.fairOpenNearby ? 0.55 : 0) + (stimulus.localTimber > 20 || stimulus.localStone > 15 ? 0.35 : 0.15));
+  const oppAccessibility = domOpp?.actionAccessibility ?? clamp01(smoothDecay(stimulus.homeDist, 42, 1.5));
+
+  const retreatAllyCue = retreatAlly ? clamp01(retreatAlly.perceptualStrength * retreatAlly.motivationalRelevance) : 0;
+  const beaconPresence =
+    stimulus.beaconPresence ?? (stimulus.beaconNearbyLit ? clamp01(0.45 + 0.55 * smoothDecay(stimulus.homeDist, 45, 1.7)) : 0);
+  const fairAttraction = stimulus.fairAttraction ?? (stimulus.fairOpenNearby ? 0.62 : 0);
+  const perceptualAmbiguity =
+    stimulus.spatialPerceptualAmbiguity ??
+    clamp01(
+      Math.max(
+        threatStrength * (1 - threatConfidence),
+        socialStrength * (1 - socialConfidence),
+        domPercept ? domPercept.perceptualStrength * (1 - domPercept.perceptualConfidence) : 0,
+      ),
+    );
+
+  const rawSpatialClarity = clamp01(
+    stimulus.visibility * 0.64 +
+      (1 - stimulus.noiseLevel) * 0.16 +
+      beaconPresence * 0.1 +
+      (domPercept ? (domPercept.perceptualConfidence - 0.5) * 0.18 : 0) -
+      perceptualAmbiguity * 0.14 -
+      (rightMemories.some((m) => m.channel === 'spatial' && m.mutated) ? 0.08 : 0),
+  );
+  const spatialClarity = rightChannelOn ? rawSpatialClarity : 0.5;
+  const hesolTension = hesol?.psychophys.tension ?? 0;
+  const hesolFatigueLoad = hesol?.states.find((e) => e.kind === 'emotional_exhaustion')?.intensity ?? 0;
+  const hesolApproach = hesol?.psychophys.approach ?? 0;
+  const hesolAvoid = hesol?.psychophys.avoidance ?? 0;
+  const hesolValence = hesol && hesol.reactions.length > 0
+    ? clamp11(hesol.reactions.reduce((acc, r) => acc + r.valence * r.intensity, 0) / Math.max(1, hesol.reactions.length))
+    : 0;
+  const hesolArousal = hesol && hesol.reactions.length > 0
+    ? clamp01(hesol.reactions.reduce((acc, r) => Math.max(acc, r.arousal * r.intensity), hesolTension * 0.6))
+    : hesolTension * 0.6;
+  const hesolDomLabel = hesol?.dominantReaction ?? hesol?.dominantEnduringState ?? 'neutral';
+  const motorReadiness = rightChannelOn
+    ? clamp01(1 - stimulus.fatigue * 0.52 - (1 - integrityVal) * 0.34 - packLoad * 0.14 - hesolFatigueLoad * 0.12 - Math.max(0, hesolTension - 0.65) * 0.14)
+    : 0.65;
+  const bodyUrgency = rightChannelOn
+    ? clamp01(hungerPressure * 0.36 + thirstPressure * 0.22 + coldPressure * 0.22 + (1 - integrityVal) * 0.32 + stimulus.fatigue * 0.18 + hesolFatigueLoad * 0.1)
+    : 0.25;
+  const rawOpportunity = clamp01(
+    (1 - stimulus.fatigue) * 0.3 +
+      stimulus.nearestOtherTrust * (0.12 + 0.22 * socialStrength) +
+      beaconPresence * 0.14 +
+      (stimulus.localTimber > 20 || stimulus.localStone > 15 ? 0.18 : 0) +
+      oppStrength * oppRelevance * 0.28 +
+      fairAttraction * 0.16 +
+      hesolApproach * 0.12,
+  );
+  const affordanceScore = rightChannelOn
+    ? clamp01(
+        rawOpportunity * 0.48 +
+          motorReadiness * 0.22 +
+          spatialClarity * 0.14 +
+          oppAccessibility * 0.12 +
+          (fairAttraction * 0.12 + (stimulus.wornRoadNearby || (stimulus.workshopLevel ?? 0.45) > 0.4 ? 0.08 : 0)),
+      )
+    : 0.5;
+
+  // Strictly kinematic/observable physical cue — smooth continuous spatial decay (NO hard 16m cliff!)
+  const closeKinematicWeight = domThreat
+    ? domThreat.perceptualStrength * (0.42 + 0.58 * domThreat.actionAccessibility)
+    : stimulus.nearestOtherId
+      ? smoothDecay(stimulus.nearestOtherDist, 14, 2.0)
+      : 0;
+  const threatApproaching = domThreat?.approaching ?? Boolean(stimulus.nearestOtherApproaching);
+  const threatArmed = domThreat?.armed ?? Boolean(stimulus.nearestOtherArmed);
+  const kinematicApproach = clamp01(
+    closeKinematicWeight * (0.44 + (threatApproaching ? 0.3 : 0) + (threatArmed ? 0.22 : 0)) +
+      threatStrength * threatRelevance * 0.34 +
+      retreatAllyCue * 0.35 +
+      spatialHazardMem,
+  );
+  const spatialThreatCue = rightChannelOn ? kinematicApproach : 0;
+  const contactFeasibility = rightChannelOn
+    ? clamp01(spatialClarity * 0.36 + motorReadiness * 0.32 + socialAccessibility * 0.32)
+    : 0.5;
+  const homeAccessibility = smoothDecay(stimulus.homeDist, 48, 1.55);
+  const retreatFeasibility = rightChannelOn
+    ? clamp01(motorReadiness * 0.5 + spatialClarity * 0.26 + homeAccessibility * 0.24)
+    : 0.5;
+  const nonverbalCue: RightChannelPacket['nonverbalCue'] = !rightChannelOn
+    ? 'calm'
+    : spatialClarity < 0.35 || (domPercept && domPercept.visionOcclusion > 0.65 && domPercept.audioStrength > 0.2)
+      ? 'obscured'
+      : socialStrength < 0.22 && threatStrength < 0.22
+        ? 'distant'
+        : (domSocial?.speaking ?? stimulus.nearestOtherSpeaking)
+          ? 'speaking'
+          : threatApproaching && closeKinematicWeight > 0.38
+            ? 'approaching'
+            : spatialThreatCue > 0.42 || stimulus.nearestOtherWariness * socialStrength > 0.36 || threatArmed
+              ? 'tense'
+              : 'calm';
+
+  const rightBias: Partial<Record<SharedIntent['actionKind'], number>> = {};
+  if (rightChannelOn) {
+    if (spatialClarity < 0.55) rightBias.observe = (0.55 - spatialClarity) * 0.44;
+    if (perceptualAmbiguity > 0.16) {
+      rightBias.observe = (rightBias.observe ?? 0) + perceptualAmbiguity * 0.34;
+    }
+    if (bodyUrgency > 0.52) {
+      rightBias.rest = (bodyUrgency - 0.4) * 0.36;
+      if (coldPressure > 0.45) rightBias['seek-shelter'] = coldPressure * 0.32;
+      if (hungerPressure > 0.48) rightBias.forage = hungerPressure * 0.28;
+      if (thirstPressure > 0.48) rightBias['draw-water'] = thirstPressure * 0.28;
+    }
+    if (motorReadiness > 0.62 && affordanceScore > 0.52) {
+      rightBias['fell-timber'] = affordanceScore * 0.16;
+      rightBias['quarry-stone'] = affordanceScore * 0.16;
+      rightBias.build = affordanceScore * 0.18;
+      rightBias.haul = motorReadiness * 0.14;
+    }
+    if (spatialThreatCue > 0.18) {
+      rightBias.observe = (rightBias.observe ?? 0) + spatialThreatCue * (0.2 + perceptualAmbiguity * 0.16);
+      rightBias.withdraw = spatialThreatCue * retreatFeasibility * (0.28 + (1 - (subject.aggression ?? 0.3)) * 0.16);
+      rightBias.patrol = spatialThreatCue * motorReadiness * threatAccessibility * (0.14 + (subject.aggression ?? 0.3) * 0.32);
+    }
+  }
+  const rightPacket: RightChannelPacket = {
+    tick: stimulus.tick,
+    enabled: rightChannelOn,
+    spatialClarity,
+    affordanceScore,
+    motorReadiness,
+    bodyUrgency,
+    contactFeasibility,
+    retreatFeasibility,
+    spatialThreatCue,
+    nonverbalCue,
+    preferredActionBias: rightBias,
+    dominantPerceptId: domPercept?.id,
+    dominantPerceptStrength: domPercept?.perceptualStrength ?? socialStrength,
+    dominantPerceptConfidence: domPercept?.perceptualConfidence ?? socialConfidence,
+    dominantPerceptRelevance: domPercept?.motivationalRelevance ?? Math.max(threatRelevance, oppRelevance),
+    dominantPerceptAccessibility: domPercept?.actionAccessibility ?? Math.max(socialAccessibility, oppAccessibility),
+    competingPerceptCount: stimulus.spatialPercepts?.length ?? (stimulus.nearestOtherId ? 1 : 0),
+    perceptualAmbiguity: Number(perceptualAmbiguity.toFixed(3)),
+  };
+  if (timing) timing.rightChannel = (timing.rightChannel ?? 0) + (nowMs() - tRight0);
+
+  // 2. LEFT COGNITIVE CHANNEL (Semantic, Social, Normative, Beliefs, Rumors, Memes — runs BEFORE decision!)
+  const tLeft0 = timing ? nowMs() : 0;
+  const hasPosLeftMem = leftMemories.some((m) => m.emotionalCharge > 0.2 && m.confidence > 0.3);
+  const hasNegLeftMem = leftMemories.some((m) => m.emotionalCharge < -0.2 && m.confidence > 0.3);
+  const mutatedMemCount = leftMemories.filter((m) => m.mutated || m.channel === 'rumor').length;
+  const hasMixedHesolEmotion = Boolean(
+    hesol &&
+      (hesol.contradictionLevel >= 0.35 ||
+        (hesol.reactions.some((r) => r.valence > 0.25) && hesol.reactions.some((r) => r.valence < -0.25)) ||
+        hesol.reactions.some((r) => Boolean(r.blendedWith))),
+  );
+  const contradictionSignal = leftChannelOn
+    ? clamp01(
+        (hasPosLeftMem && hasNegLeftMem ? 0.38 : 0) +
+          Math.min(0.36, mutatedMemCount * 0.14) +
+          (stimulus.beliefContradiction ?? 0) * 0.42 +
+          stimulus.noiseLevel * 0.12 +
+          perceptualAmbiguity * 0.2 +
+          (hasMixedHesolEmotion ? 0.22 : 0),
+      )
+    : 0;
+  const normPressure = leftChannelOn
+    ? clamp01(
+        (stimulus.pendingMandateText ? 0.44 : 0) +
+          (stimulus.decreeCompliancePressure ?? Math.min(0.45, (stimulus.activeDecreeCount ?? 0) * 0.12)) +
+          (subject.loyalty ?? 0.5) * 0.18,
+      )
+    : 0;
+  const socialPresenceScale = clamp01(0.28 + 0.72 * Math.max(socialStrength, threatStrength));
+  const socialValence = leftChannelOn
+    ? clamp11(
+        ((stimulus.nearestOtherTrust - stimulus.nearestOtherWariness) * 0.72 -
+          (stimulus.nearestOtherResentment ?? 0) * 0.42) *
+          socialPresenceScale -
+          threatStrength * threatRelevance * 0.38 -
+          retreatAllyCue * 0.24 +
+          (nonverbalCue === 'speaking' ? 0.12 * socialStrength : nonverbalCue === 'tense' ? -0.14 * Math.max(socialStrength, threatStrength) : 0) +
+          leftMemories.reduce((acc, m) => acc + (m.channel === 'social' ? m.emotionalCharge * m.confidence * 0.12 : 0), 0),
+      )
     : 0;
 
-  const coEvo = ablationOpts?.coEvolution;
+  const workingMemory: string[] = leftChannelOn
+    ? [
+        ...(stimulus.perceivedEvents ?? []).slice(0, 3),
+        ...leftMemories.slice(-3).map((m) => m.summary.slice(0, 36)),
+        ...(stimulus.pendingMandateText ? [`поручение:${stimulus.pendingMandateText.slice(0, 28)}`] : []),
+      ].slice(0, 6)
+    : [];
+
+  // Competing semantic hypotheses (interpretive, fallible — continuously weighted by perceptualConfidence!)
+  const hypotheses: LeftChannelPacket['hypotheses'] = [];
+  if (leftChannelOn) {
+    if (socialStrength > 0.14 && socialValence >= 0.12) {
+      hypotheses.push({
+        label: 'вероятный-союзник-или-сосед',
+        confidence: clamp01(0.22 + socialConfidence * 0.52 + stimulus.nearestOtherTrust * 0.24),
+        valence: 0.55 * socialStrength,
+        source: 'left:relation+spatial',
+      });
+    }
+    if (threatStrength > 0.14 || (socialStrength > 0.14 && (stimulus.nearestOtherWariness > 0.35 || spatialThreatCue > 0.32))) {
+      hypotheses.push({
+        label: 'возможная-угроза-или-конфликт',
+        confidence: clamp01(0.18 + Math.max(threatConfidence, socialConfidence) * 0.48 + spatialThreatCue * 0.28),
+        valence: -clamp01(0.35 + threatRelevance * 0.55),
+        source: 'left:threat+spatial',
+      });
+    }
+    if (retreatAlly && retreatAlly.perceptualStrength > 0.15) {
+      hypotheses.push({
+        label: 'союзник-отступает-от-опасности',
+        confidence: clamp01(0.24 + retreatAlly.perceptualConfidence * 0.62),
+        valence: -0.5,
+        source: 'left:observed-retreat',
+      });
+    }
+    if (perceptualAmbiguity > 0.24) {
+      hypotheses.push({
+        label: 'неопределённый-сигнал-вдали',
+        confidence: clamp01(0.22 + perceptualAmbiguity * 0.45),
+        valence: -0.15,
+        source: 'left:low-confidence-percept',
+      });
+    }
+    if (scarcityPressure > 0.45) {
+      hypotheses.push({ label: 'риск-голода-в-узле', confidence: clamp01(0.5 + scarcityPressure * 0.4), valence: -0.45, source: 'left:scarcity' });
+    }
+    if (contradictionSignal > 0.32) {
+      hypotheses.push({ label: 'противоречивые-сведения', confidence: clamp01(0.4 + contradictionSignal * 0.4), valence: -0.2, source: 'left:rumor-drift' });
+    }
+  }
+
+  const preConcepts: string[] = [];
+  if (leftChannelOn) {
+    if (scarcityPressure > 0.42) preConcepts.push('дефицит');
+    if (normPressure > 0.38) preConcepts.push('долг');
+    if (socialValence > 0.22) preConcepts.push('согласие');
+    else if (socialValence < -0.22) preConcepts.push('настороженность');
+    if (contradictionSignal > 0.32) preConcepts.push('молва');
+    if (spatialClarity < 0.52 || perceptualAmbiguity > 0.28) preConcepts.push('полутень');
+    if (hesol) {
+      if (hesolDomLabel === 'joy' || hesolDomLabel === 'delight' || hesolDomLabel === 'euphoria') preConcepts.push('радость');
+      else if (hesolDomLabel === 'inspiration' || hesolDomLabel === 'curiosity') preConcepts.push('вдохновение');
+      else if (hesolDomLabel === 'resentment' || hesolDomLabel === 'offense' || hesolDomLabel === 'anger') preConcepts.push('обида');
+      else if (hesolDomLabel === 'anxiety' || hesolDomLabel === 'fear' || hesolDomLabel === 'unease' || hesolDomLabel === 'prolonged_anxiety') preConcepts.push('тревога');
+      else if (hesolDomLabel === 'boredom' || hesolDomLabel === 'depression' || hesolDomLabel === 'loneliness') preConcepts.push('тоска');
+      else if (hesolDomLabel === 'infatuation' || hesolDomLabel === 'attachment' || hesolDomLabel === 'tenderness') preConcepts.push('теплота');
+    }
+    for (const m of activatedMemes.slice(0, 2)) {
+      if (!preConcepts.includes(m)) preConcepts.push(m);
+    }
+  }
+  if (preConcepts.length === 0) preConcepts.push('дорога', 'очаг');
+
+  const leftBias: Partial<Record<SharedIntent['actionKind'], number>> = {};
+  if (leftChannelOn) {
+    if (socialValence > 0.14 && socialStrength > 0.14) {
+      leftBias.converse = socialValence * socialStrength * (0.4 + 0.6 * socialAccessibility) * 0.42;
+      if (fairAttraction > 0.15) leftBias['trade-fair'] = socialValence * fairAttraction * 0.34;
+    } else if (socialValence < -0.16) {
+      const negScale = Math.abs(socialValence) * (0.35 + 0.65 * Math.max(socialStrength, threatStrength));
+      leftBias.converse = -negScale * 0.32;
+      leftBias.patrol = negScale * (0.14 + (subject.aggression ?? 0.3) * 0.22) * (0.35 + 0.65 * threatAccessibility);
+      leftBias.withdraw = negScale * (0.14 + (1 - (subject.aggression ?? 0.3)) * 0.18);
+    }
+    if (retreatAllyCue > 0.15) {
+      leftBias.observe = (leftBias.observe ?? 0) + retreatAllyCue * 0.22;
+      leftBias.withdraw = (leftBias.withdraw ?? 0) + retreatAllyCue * (0.28 - (subject.aggression ?? 0.3) * 0.14);
+    }
+    if (normPressure > 0.32) {
+      leftBias.deliver = normPressure * 0.22;
+      leftBias.build = normPressure * 0.16;
+      leftBias['repair-road'] = normPressure * 0.16;
+      leftBias.patrol = (leftBias.patrol ?? 0) + normPressure * 0.16;
+    }
+    if (contradictionSignal > 0.32) {
+      leftBias.observe = (leftBias.observe ?? 0) + contradictionSignal * 0.34;
+    }
+    // Memes actively guide Left-channel semantic action preference!
+    for (const mid of activatedMemes) {
+      const mLow = mid.toLowerCase();
+      if (mLow.includes('coop') || mLow.includes('trade') || mLow.includes('mutual') || mLow.includes('trust') || mLow.includes('сотруд')) {
+        leftBias.converse = (leftBias.converse ?? 0) + 0.14;
+        leftBias['trade-fair'] = (leftBias['trade-fair'] ?? 0) + 0.14;
+      } else if (mLow.includes('guard') || mLow.includes('vigil') || mLow.includes('warn') || mLow.includes('defense')) {
+        leftBias.patrol = (leftBias.patrol ?? 0) + 0.15;
+        leftBias.observe = (leftBias.observe ?? 0) + 0.12;
+      } else if (mLow.includes('craft') || mLow.includes('build') || mLow.includes('tool') || mLow.includes('forge')) {
+        leftBias.build = (leftBias.build ?? 0) + 0.14;
+        leftBias['craft-tools'] = (leftBias['craft-tools'] ?? 0) + 0.16;
+      } else if (mLow.includes('forag') || mLow.includes('harvest') || mLow.includes('grain')) {
+        leftBias.forage = (leftBias.forage ?? 0) + 0.14;
+      }
+    }
+  }
+  const leftSemanticCoherence = leftChannelOn
+    ? clamp01(0.45 + prev.prefrontal.focus * 0.38 - contradictionSignal * 0.24 - stimulus.noiseLevel * 0.12)
+    : 0.4;
+  const leftPacket: LeftChannelPacket = {
+    tick: stimulus.tick,
+    enabled: leftChannelOn,
+    semanticCoherence: leftSemanticCoherence,
+    activeConcepts: preConcepts.slice(0, 5),
+    workingMemory,
+    hypotheses,
+    normPressure,
+    socialValence,
+    contradictionSignal,
+    memeGuidance: activatedMemes.slice(0, 4),
+    preferredActionBias: leftBias,
+  };
+  if (timing) timing.leftChannel = (timing.leftChannel ?? 0) + (nowMs() - tLeft0);
+
+  // 3. LIMBIC SYSTEM: drains typed CognitiveSignals + physiological/memory/hemispheric appraisal
+  const tLimbic0 = timing ? nowMs() : 0;
+  const freshSignals = (prev.pendingSignals ?? []).filter((s) => stimulus.tick - s.tick <= 24);
+  let signalPhysicalDanger = 0;
+  let signalExpectedThreat = 0;
+  let signalSocialTension = 0;
+  let signalUncertainty = 0;
+  let signalValenceDelta = 0;
+  let signalOppDelta = 0;
+  let signalArousalDelta = 0;
+
+  for (const sig of freshSignals) {
+    const recency = clamp01(1 - (stimulus.tick - sig.tick) / 26);
+    const w = sig.intensity * (0.35 + sig.confidence * 0.65) * recency;
+    if (sig.kind === 'PhysicalInjuryReceived') {
+      signalPhysicalDanger += w * 0.48;
+      signalValenceDelta -= w * 0.28;
+      signalArousalDelta += w * 0.26;
+    } else if (sig.kind === 'ThreatPerceived' || sig.kind === 'ConflictObserved') {
+      signalExpectedThreat += (sig.threatHint ?? w * 0.34) * recency;
+      signalArousalDelta += (sig.arousalHint ?? w * 0.22) * recency;
+      signalValenceDelta += (sig.valenceHint ?? -w * 0.16) * recency;
+    } else if (sig.kind === 'SocialWarningReceived' || sig.kind === 'DecreeReceived' || sig.kind === 'DutyTriggered') {
+      signalSocialTension += w * 0.28;
+      signalUncertainty += (1 - sig.confidence) * w * 0.24;
+      signalArousalDelta += w * 0.16;
+      if (sig.valenceHint !== undefined) signalValenceDelta += sig.valenceHint * recency * 0.22;
+      if (sig.threatHint !== undefined) signalExpectedThreat += sig.threatHint * recency * 0.22;
+      if (sig.opportunityHint !== undefined) signalOppDelta += sig.opportunityHint * recency * 0.22;
+    } else if (sig.kind === 'PositiveInteractionExperienced') {
+      signalValenceDelta += (sig.valenceHint ?? w * 0.24) * recency;
+      signalOppDelta += (sig.opportunityHint ?? w * 0.22) * recency;
+      signalSocialTension = Math.max(0, signalSocialTension - w * 0.18);
+    } else if (sig.kind === 'PredictionFailed') {
+      signalUncertainty += w * 0.34;
+      signalArousalDelta += w * 0.18;
+      signalValenceDelta -= w * 0.14;
+    } else if (sig.kind === 'ResourceShortageObserved' || sig.kind === 'EnvironmentalShock') {
+      signalExpectedThreat += w * 0.26;
+      signalValenceDelta -= w * 0.14;
+      signalArousalDelta += w * 0.14;
+    }
+  }
+
+  const threatMem = memoryEnabled
+    ? retrievedMemories.reduce(
+        (acc, m) => acc + (m.emotionalCharge < -0.25 ? Math.abs(m.emotionalCharge) * m.confidence * 0.16 : 0),
+        0,
+      )
+    : 0;
+
   const threatGain = coEvo?.homeostaticDialecticField ? coEvo.threatGain : 1.0;
-  const rawThreat =
-    hungerPressure * 0.34 +
-    coldPressure * 0.25 +
+  const spatialThreatPressure = clamp01(threatStrength * threatRelevance * (0.45 + 0.55 * threatAccessibility));
+  const physicalDanger = clamp01(
+    hungerPressure * 0.32 +
+      coldPressure * 0.24 +
+      (1 - integrityVal) * 0.36 +
+      spatialThreatCue * 0.28 +
+      spatialThreatPressure * 0.34 +
+      signalPhysicalDanger,
+  );
+  const expectedThreat = clamp01(
     scarcityPressure * 0.24 +
-    stimulus.nearestOtherWariness * 0.22 +
-    threatMem +
-    (coEvo?.homeostaticDialecticField ? stimulus.noiseLevel * 0.14 + (1 - stimulus.visibility) * 0.08 : 0);
-  const threat = clamp01(rawThreat * threatGain);
-  const opportunity = clamp01(
-    (1 - stimulus.fatigue) * 0.35 +
-      stimulus.nearestOtherTrust * 0.28 +
-      (stimulus.beaconNearbyLit ? 0.15 : 0) +
-      (stimulus.localTimber > 20 || stimulus.localStone > 15 ? 0.22 : 0),
+      stimulus.nearestOtherWariness * (0.08 + 0.18 * Math.max(socialStrength, threatStrength)) +
+      threatStrength * threatRelevance * 0.32 +
+      retreatAllyCue * 0.22 +
+      threatMem +
+      signalExpectedThreat +
+      (coEvo?.homeostaticDialecticField ? stimulus.noiseLevel * 0.14 + (1 - spatialClarity) * 0.1 : (1 - spatialClarity) * 0.06),
   );
-  const ageCog = ablationOpts?.ageCognitive;
-  const stimSens = ageCog ? ageCog.stimulusSensitivity : 1;
-  const beliefStab = ageCog ? ageCog.beliefStability : 0.5;
-  const arousal = clamp01(
-    0.22 +
-      (threat * 0.48 +
-        (stimulus.pendingMandateText ? 0.22 : 0) +
-        (stimulus.nearestOtherSpeaking ? 0.16 : 0) +
-        (1 - stimulus.visibility) * 0.12) *
-        stimSens,
-  );
+  const rawThreat = physicalDanger * 0.56 + expectedThreat * 0.58 + (hesol ? Math.max(0, hesolTension - 0.35) * 0.18 + hesolAvoid * 0.12 : 0);
+  const threat = limbicOn ? clamp01(rawThreat * threatGain) : 0.15;
+  const opportunity = limbicOn
+    ? clamp01(rawOpportunity + signalOppDelta + (leftChannelOn ? Math.max(0, socialValence) * 0.1 : 0) + (hesol ? hesolApproach * 0.1 : 0))
+    : 0.45;
+  const arousal = limbicOn
+    ? clamp01(
+        0.22 +
+          (threat * 0.46 +
+            (stimulus.pendingMandateText ? 0.2 : 0) +
+            ((domSocial?.speaking ?? stimulus.nearestOtherSpeaking) ? 0.14 * Math.max(0.25, socialStrength) : 0) +
+            (1 - spatialClarity) * 0.14 +
+            perceptualAmbiguity * 0.14 +
+            signalArousalDelta +
+            (hesol ? (hesolArousal - 0.35) * 0.22 : 0)) *
+            stimSens,
+      )
+    : 0.35;
   const valenceInertia = ageCog ? 0.58 + beliefStab * 0.28 : 0.72;
-  const valence = clamp11(prev.limbic.valence * valenceInertia + (opportunity - threat) * (0.48 * stimSens) - stimulus.fatigue * 0.18);
+  const valence = limbicOn
+    ? clamp11(
+        prev.limbic.valence * valenceInertia +
+          (opportunity - threat) * (0.46 * stimSens) +
+          signalValenceDelta * 0.35 +
+          (hesol ? hesolValence * 0.18 : 0) -
+          stimulus.fatigue * 0.16,
+      )
+    : 0;
+  const limbicDetail = {
+    physicalDanger: Number(physicalDanger.toFixed(3)),
+    expectedThreat: Number(expectedThreat.toFixed(3)),
+    socialTension: Number(clamp01(signalSocialTension + Math.max(0, -socialValence) * 0.4).toFixed(3)),
+    uncertaintyLoad: Number(clamp01(signalUncertainty + contradictionSignal * 0.42 + (1 - spatialClarity) * 0.3 + perceptualAmbiguity * 0.36).toFixed(3)),
+    memoryThreat: Number(clamp01(threatMem).toFixed(3)),
+    lastSignalCount: freshSignals.length,
+  };
   if (timing) timing.limbic = (timing.limbic ?? 0) + (nowMs() - tLimbic0);
 
-  // 2. Build raw token excitation from perception, social context & memory
+  // 4. ACTIVE MetaSyntax evaluation (BEFORE DialecticField & Decision!)
+  const pendingProposals = (prev.pendingProposals ?? []).filter((p) => p.expiresTick >= stimulus.tick);
+  const metaSyntaxResult = evaluateActiveMetaSyntax(
+    leftPacket,
+    rightPacket,
+    { valence, arousal, threat, opportunity },
+    prev.tokens,
+    retrievedMemories,
+    activatedMemes,
+    prev.metaSyntaxLinkWeights ?? {},
+    pendingProposals,
+    metaSyntaxOn,
+  );
+
+  // 5. Interhemispheric Tension & Synthesis (Left <-> Right genuine conflict preserved!)
+  const interhemisphericTension =
+    synthesisOn && leftChannelOn && rightChannelOn
+      ? clamp01(
+          (spatialThreatCue > 0.28 && socialValence > 0.16 ? (spatialThreatCue + socialValence) * 0.55 : 0) +
+            (threatRelevance > 0.32 && oppRelevance > 0.32 ? Math.min(threatRelevance, oppRelevance) * 0.48 : 0) +
+            (bodyUrgency > 0.55 && normPressure > 0.4 ? (bodyUrgency + normPressure) * 0.38 : 0) +
+            metaSyntaxResult.contradiction * 0.45,
+        )
+      : 0;
+
+  // 6. Build raw token excitation from continuous spatially-weighted perception, Left/Right channels, Limbic & memory
   const tDialectic0 = timing ? nowMs() : 0;
+  const socialDensity =
+    stimulus.spatialSocialDensity ??
+    clamp01(stimulus.nearbySubjectCount > 0 ? Math.min(1, stimulus.nearbySubjectCount * 0.32) : socialStrength * 0.45);
+  const proximityResonance =
+    stimulus.spatialProximityResonance ??
+    clamp01(socialStrength * (0.45 + 0.55 * socialAccessibility));
   const vector = RESONANT_TOKEN_IDS.map((id) => {
     const t = prev.tokens[id];
     const hBal = Boolean(coEvo?.homeostaticDialecticField);
     let drive = t.activation * (hBal ? 0.54 : 0.58) + t.bias * 0.35;
     switch (id) {
       case 'αορατη-πυκνωση-επικοινωνιας':
-        drive += stimulus.nearbySubjectCount > 0 ? (hBal ? 0.28 : 0.26) : 0.08;
+        drive += 0.06 + socialDensity * (hBal ? 0.26 : 0.24);
         drive += stimulus.pendingMandateText ? 0.2 : 0;
+        drive += leftChannelOn ? normPressure * 0.14 : 0;
         break;
       case 'προλεκτικη-κοινοτητα-υφης':
-        drive += stimulus.beaconNearbyLit ? (hBal ? 0.11 : 0.2) : 0.05;
-        drive += stimulus.nearestOtherTrust * (hBal ? 0.16 : 0.28);
+        drive += 0.04 + beaconPresence * (hBal ? 0.14 : 0.2);
+        drive += stimulus.nearestOtherTrust * (0.3 + 0.7 * socialStrength) * (hBal ? 0.16 : 0.28);
         break;
       case 'ελασματικη-συνυφανση-καθρεπτισμου':
-        drive += stimulus.nearestOtherDist < 16 ? (hBal ? 0.28 : 0.26) : 0.06;
+        drive += 0.05 + proximityResonance * (hBal ? 0.28 : 0.26);
         break;
       case 'ενσυναισθητικη-ασαφεια-ενεργοποιησης':
-        drive += threat * (hBal ? 0.44 : 0.32) + Math.abs(valence) * 0.14 + (hBal ? scarcityPressure * 0.12 : 0);
+        drive += threat * (hBal ? 0.44 : 0.32) + Math.abs(valence) * 0.14 + (hBal ? scarcityPressure * 0.12 : 0) + interhemisphericTension * 0.16 + threatStrength * threatRelevance * 0.14;
         break;
       case 'εντροπικη-πληροφορικοτητα-καθρεπτισμου':
-        drive += stimulus.noiseLevel * (hBal ? 0.36 : 0.28) + (memoryEnabled ? Math.min(0.26, stimulus.memories.filter((m) => m.mutated).length * 0.09) : 0);
+        drive += stimulus.noiseLevel * (hBal ? 0.34 : 0.26) + perceptualAmbiguity * 0.24 + contradictionSignal * 0.2 + (memoryEnabled ? Math.min(0.24, stimulus.memories.filter((m) => m.mutated).length * 0.08) : 0);
         break;
       case 'ανασταλτικη-συνενοηση':
         drive += stimulus.fatigue * (hBal ? 0.38 : 0.3) + prev.prefrontal.inhibition * (hBal ? 0.28 : 0.24);
         break;
       case 'πολυεστιακη-ημιφωτιση':
-        drive += (1 - stimulus.visibility) * (hBal ? 0.48 : 0.38) + (hBal ? 0.08 : 0);
+        drive += (1 - spatialClarity) * (hBal ? 0.46 : 0.36) + perceptualAmbiguity * 0.22 + (hBal ? 0.06 : 0);
         break;
       case 'μεταδιαλεκτικος-συναισθητικος-συντονισμος':
-        drive += stimulus.nearestOtherTrust * (hBal ? 0.24 : 0.32) + opportunity * 0.16 - threat * 0.14;
+        drive += stimulus.nearestOtherTrust * (0.3 + 0.7 * socialStrength) * (hBal ? 0.24 : 0.32) + opportunity * 0.16 - threat * 0.14 + (leftChannelOn ? Math.max(0, socialValence) * 0.12 : 0);
         break;
     }
     return clamp01(drive);
   });
 
-  // 3. Select & apply 2 RZX Operators based on cognitive pressure (respecting ablation disabledOperator)
+  // 7. Select & apply 2 RZX Operators based on cognitive pressure (respecting ablation disabledOperator)
   const opTrace: Array<{ op: RzxOperator; reason: string; targetSummary: string; deltaEnergy: number }> = [];
   const rawOps: Array<{ op: RzxOperator; reason: string }> = [];
   if (threat > 0.55) rawOps.push({ op: 'DEPTH', reason: `threat=${threat.toFixed(2)}>0.55` });
-  else if (stimulus.visibility < 0.52) rawOps.push({ op: 'FRACTALIZE', reason: `visibility=${stimulus.visibility.toFixed(2)}<0.52` });
+  else if (spatialClarity < 0.54) rawOps.push({ op: 'FRACTALIZE', reason: `spatialClarity=${spatialClarity.toFixed(2)}<0.54` });
   else if (stimulus.nearestOtherTrust > 0.58) rawOps.push({ op: 'RESONATE', reason: `trust=${stimulus.nearestOtherTrust.toFixed(2)}>0.58` });
   else rawOps.push({ op: 'RHYTHM', reason: 'baseline oscillation' });
 
   if (stimulus.fatigue > 0.65) rawOps.push({ op: 'VOID', reason: `fatigue=${stimulus.fatigue.toFixed(2)}>0.65` });
-  else if (stimulus.noiseLevel > 0.5) rawOps.push({ op: 'NOISE', reason: `noise=${stimulus.noiseLevel.toFixed(2)}>0.50` });
+  else if (stimulus.noiseLevel > 0.5 || contradictionSignal > 0.45) rawOps.push({ op: 'NOISE', reason: `noise/contradiction=${Math.max(stimulus.noiseLevel, contradictionSignal).toFixed(2)}` });
   else if (stimulus.pendingMandateText) rawOps.push({ op: 'FLOW', reason: 'pending mandate' });
   else if (stimulus.noiseLevel > 0.34 && deterministicNoise(seed + stimulus.tick * 0.61) > 0.68) rawOps.push({ op: 'MUTATE', reason: 'ambient entropy shift' });
   else if (deterministicNoise(seed + stimulus.tick * 0.43) > 0.78) rawOps.push({ op: 'GLITCH', reason: 'perceptual dissonance' });
   else rawOps.push({ op: 'SEED', reason: 'dormant exploration' });
 
   const appliedOperators: RzxOperator[] = [];
-  let transformed = vector;
-  for (const entry of rawOps) {
-    if (disabledOp && entry.op === disabledOp) continue;
-    const beforeSum = transformed.reduce((a, b) => a + b, 0);
-    transformed = applyRzxOperator(transformed, entry.op, seed, stimulus.tick);
-    const afterSum = transformed.reduce((a, b) => a + b, 0);
-    appliedOperators.push(entry.op);
-    opTrace.push({
-      op: entry.op,
-      reason: entry.reason,
-      targetSummary: '8-token resonance vector',
-      deltaEnergy: Number((afterSum - beforeSum).toFixed(3)),
-    });
+  let transformed = tokensOn ? vector : RESONANT_TOKEN_IDS.map(() => 0.35);
+  if (operatorsOn) {
+    for (const entry of rawOps) {
+      if (disabledOp && entry.op === disabledOp) continue;
+      const beforeSum = transformed.reduce((a, b) => a + b, 0);
+      transformed = applyRzxOperator(transformed, entry.op, seed, stimulus.tick);
+      const afterSum = transformed.reduce((a, b) => a + b, 0);
+      appliedOperators.push(entry.op);
+      opTrace.push({
+        op: entry.op,
+        reason: entry.reason,
+        targetSummary: '8-token resonance vector',
+        deltaEnergy: Number((afterSum - beforeSum).toFixed(3)),
+      });
+    }
   }
 
-  // 3b. Reconstruct & compute DialecticField (introduce -> modify via Memory/Meme/Mirror -> resonate -> amplify/echo/collapse)
+  // 8. Reconstruct & compute DialecticField (introduce -> modify via MetaSyntax, Memory, Meme, Mirror -> resonate -> amplify/echo/collapse)
   const field: DialecticFieldState = prev.dialecticField
     ? {
         ...prev.dialecticField,
@@ -1156,10 +1924,22 @@ export function stepRzxCognition(
     });
   }
 
-  // Retrieve memory traces (left=semantic/rumor, right=spatial/episodic, integrated=social)
-  const retrievedMemories = memoryEnabled ? stimulus.memories.slice(-8) : [];
-  const retrievedMemoryIds = retrievedMemories.map((m) => m.id);
-  const retrievedMemorySummaries = retrievedMemories.slice(-4).map((m) => `${m.channel}(conf=${m.confidence.toFixed(2)},hop=${m.hopCount}): ${m.summary.slice(0, 48)}`);
+  // Inject ACTIVE MetaSyntax modifiers into DialecticField!
+  if (dialecticsOn && metaSyntaxOn) {
+    for (const mod of metaSyntaxResult.tokenModifiers) {
+      addModifier(field, {
+        id: `ms-${mod.source}-${mod.targetId}`,
+        targetId: mod.targetId,
+        kind: 'context',
+        magnitude: Math.min(0.28, mod.magnitude),
+        polarityShift: mod.polarityShift,
+        source: mod.source,
+        expiresTick: stimulus.tick + 2,
+      });
+    }
+  }
+
+  // Memory modifiers into DialecticField
   if (dialecticsOn && memoryEnabled) {
     for (const m of retrievedMemories) {
       if (m.emotionalCharge < -0.25) {
@@ -1197,17 +1977,7 @@ export function stepRzxCognition(
     }
   }
 
-  // Activate memes into DialecticField (strictly gated by memesOn!)
-  const activatedMemes = memesOn
-    ? Array.from(
-        new Set([
-          ...(stimulus.activeMemes ?? []),
-          ...Object.values(subject.culture?.memes ?? {})
-            .filter((m) => m.stage === 'acquired' || m.stage === 'understood')
-            .map((m) => m.memeId),
-        ]),
-      ).slice(0, 6)
-    : [];
+  // Meme modifiers into DialecticField (strictly gated by memesOn!)
   if (dialecticsOn && memesOn && activatedMemes.length > 0) {
     for (const mid of activatedMemes) {
       const mLow = mid.toLowerCase();
@@ -1245,83 +2015,161 @@ export function stepRzxCognition(
     }
   }
 
-  // Mirror System update + real downstream feedback into DialecticField!
+  // HESOL emotional state modifiers into DialecticField (strictly inside existing RZX field!)
+  if (dialecticsOn && hesol) {
+    if (hesolValence > 0.25 || hesolApproach > 0.45) {
+      addModifier(field, {
+        id: `hesol-pos-${hesolDomLabel}`,
+        targetId: 'μεταδιαλεκτικος-συναισθητικος-συντονισμος',
+        kind: 'amplify',
+        magnitude: Math.min(0.24, Math.max(hesolValence, hesolApproach) * 0.28),
+        polarityShift: 0.08,
+        source: `hesol:${hesolDomLabel}`,
+        expiresTick: stimulus.tick + 2,
+      });
+    }
+    if (hesolTension > 0.42 || hesolValence < -0.25) {
+      addModifier(field, {
+        id: `hesol-neg-${hesolDomLabel}`,
+        targetId: 'ενσυναισθητικη-ασαφεια-ενεργοποιησης',
+        kind: 'amplify',
+        magnitude: Math.min(0.26, Math.max(hesolTension, -hesolValence) * 0.28),
+        polarityShift: -0.09,
+        source: `hesol:${hesolDomLabel}`,
+        expiresTick: stimulus.tick + 2,
+      });
+    }
+    const lonelyOrBored = hesol.states.find((e) => e.kind === 'loneliness' && e.intensity >= 0.3);
+    const boredReact = hesol.reactions.find((r) => r.kind === 'boredom' && r.intensity >= 0.3);
+    if (lonelyOrBored || boredReact) {
+      const k = lonelyOrBored ? 'loneliness' : 'boredom';
+      const mag = lonelyOrBored ? lonelyOrBored.intensity : boredReact!.intensity;
+      addModifier(field, {
+        id: `hesol-drive-${k}`,
+        targetId: k === 'loneliness' ? 'προλεκτικη-κοινοτητα-υφης' : 'πολυεστιακη-ημιφωτιση',
+        kind: 'bias',
+        magnitude: Math.min(0.22, mag * 0.26),
+        polarityShift: 0.05,
+        source: `hesol:${k}`,
+        expiresTick: stimulus.tick + 2,
+      });
+    }
+  }
+
+  // Mirror System update (non-telepathic! reads ONLY observable external nonverbal cues + perceptualConfidence!)
   const tMirror0 = timing ? nowMs() : 0;
   const nextMirror = mirrorOn ? { ...prev.mirror } : {};
   const mirrorSummary: string[] = [];
   let mirrorThreatDelta = 0;
   let mirrorTrustRead = stimulus.nearestOtherTrust;
-  let mirrorUncertainty = 0.5;
-  if (mirrorOn && stimulus.nearestOtherId && stimulus.nearestOtherDist < 24) {
-    const estimationError = (deterministicNoise(seed + stimulus.tick * 0.29) - 0.5) * (1 - stimulus.visibility) * 0.55;
-    const estTrust = clamp01(stimulus.nearestOtherTrust + estimationError * 0.5);
-    const estValence = clamp11((stimulus.nearestOtherTrust - stimulus.nearestOtherWariness) * 0.8 + estimationError);
-    const estUnc = clamp01(0.22 + (1 - stimulus.visibility) * 0.45 + stimulus.nearestOtherDist / 48);
-    nextMirror[stimulus.nearestOtherId] = {
-      subjectId: stimulus.nearestOtherId,
+  let mirrorUncertainty = clamp01(1 - spatialClarity * 0.65);
+  const mirrorPercept =
+    domThreat && domThreat.kind === 'threat_npc' && domThreat.effectivePull >= (domSocial?.effectivePull ?? 0) * 0.75
+      ? domThreat
+      : domSocial && (domSocial.kind === 'social_npc' || domSocial.kind === 'retreating_ally' || domSocial.kind === 'threat_npc')
+        ? domSocial
+        : undefined;
+  const mirrorTargetId = mirrorPercept?.id ?? stimulus.nearestOtherId;
+  const mirrorStrength = mirrorPercept?.perceptualStrength ?? socialStrength;
+  const mirrorConf = mirrorPercept?.perceptualConfidence ?? socialConfidence;
+
+  if (mirrorOn && mirrorTargetId && mirrorStrength >= 0.12) {
+    const estUnc = clamp01(0.14 + (1 - mirrorConf) * 0.72 + (1 - spatialClarity) * 0.14);
+    const estimationError = (deterministicNoise(seed + stimulus.tick * 0.29) - 0.5) * estUnc * 0.62;
+    const baseTrust = mirrorPercept?.kind === 'threat_npc' ? Math.min(stimulus.nearestOtherTrust, 0.22) : stimulus.nearestOtherTrust;
+    const baseWariness = mirrorPercept?.kind === 'threat_npc' ? Math.max(stimulus.nearestOtherWariness, 0.55) : stimulus.nearestOtherWariness;
+    // Read ONLY observable displayed nonverbal expression (NEVER masked internal emotion!)
+    const obsNonverbalVal = ucolNonverbalOn && typeof stimulus.nearestOtherDisplayedValence === 'number'
+      ? stimulus.nearestOtherDisplayedValence * mirrorConf * 0.42
+      : 0;
+    const obsNonverbalTension = ucolNonverbalOn && typeof stimulus.nearestOtherDisplayedTension === 'number'
+      ? stimulus.nearestOtherDisplayedTension * mirrorConf
+      : 0;
+    const estTrust = clamp01(baseTrust + estimationError * 0.5 + obsNonverbalVal * 0.22 - obsNonverbalTension * 0.14);
+    const estValence = clamp11((baseTrust - baseWariness) * 0.72 + obsNonverbalVal + estimationError);
+    nextMirror[mirrorTargetId] = {
+      subjectId: mirrorTargetId,
       perceivedValence: estValence,
       perceivedTrustworthiness: estTrust,
-      perceivedIntent: stimulus.nearestOtherSpeaking
-        ? 'передать сведения'
-        : stimulus.nearestOtherWariness > 0.5
-          ? 'избегать контакта'
-          : 'заняться делом',
+      perceivedIntent: (mirrorPercept?.retreating ?? false)
+        ? 'отступает от угрозы'
+        : (mirrorPercept?.speaking ?? stimulus.nearestOtherSpeaking)
+          ? 'передать сведения'
+          : (mirrorPercept?.approaching ?? stimulus.nearestOtherApproaching) && (mirrorPercept?.armed ?? stimulus.nearestOtherArmed)
+            ? 'напряжённое сближение'
+            : ucolNonverbalOn && stimulus.nearestOtherDisplayedPosture === 'defensive'
+              ? 'напряжённая защита'
+              : ucolNonverbalOn && stimulus.nearestOtherDisplayedPosture === 'withdrawn'
+                ? 'замкнутость / избегание'
+                : ucolNonverbalOn && stimulus.nearestOtherDisplayedPosture === 'demonstrative'
+                  ? 'демонстративное проявление'
+                  : mirrorConf < 0.35
+                    ? 'неясный силуэт / шум'
+                    : baseWariness > 0.5
+                      ? 'избегать контакта'
+                      : 'заняться делом',
       uncertainty: estUnc,
       lastUpdatedTick: stimulus.tick,
     };
     mirrorTrustRead = estTrust;
     mirrorUncertainty = estUnc;
-    mirrorThreatDelta = clamp01(stimulus.nearestOtherWariness * (1 - estTrust) * (1 - estUnc * 0.4));
-    mirrorSummary.push(`${stimulus.nearestOtherId}: trust=${estTrust.toFixed(2)}, val=${estValence.toFixed(2)}, unc=${estUnc.toFixed(2)}`);
+    mirrorThreatDelta = clamp01(
+      (baseWariness * (1 - estTrust) + spatialThreatCue * 0.35 + threatRelevance * 0.22) *
+        (0.28 + 0.72 * mirrorStrength) *
+        (1 - estUnc * 0.32),
+    );
+    mirrorSummary.push(`${mirrorTargetId}: trust=${estTrust.toFixed(2)}, val=${estValence.toFixed(2)}, unc=${estUnc.toFixed(2)}, str=${mirrorStrength.toFixed(2)}`);
     if (dialecticsOn) {
       addModifier(field, {
-        id: `mirror-${stimulus.nearestOtherId}`,
+        id: `mirror-${mirrorTargetId}`,
         targetId: estTrust >= 0.5 ? 'ελασματικη-συνυφανση-καθρεπτισμου' : 'ενσυναισθητικη-ασαφεια-ενεργοποιησης',
         kind: 'context',
-        magnitude: Math.min(0.28, (estTrust >= 0.5 ? estTrust : mirrorThreatDelta) * 0.34),
+        magnitude: Math.min(0.28, (estTrust >= 0.5 ? estTrust : mirrorThreatDelta) * (0.35 + 0.65 * mirrorStrength) * 0.34),
         polarityShift: estTrust >= 0.5 ? 0.08 : -0.1,
-        source: `mirror:${stimulus.nearestOtherId}`,
+        source: `mirror:${mirrorTargetId}`,
         expiresTick: stimulus.tick + 2,
       });
     }
-  } else if (mirrorOn && stimulus.nearestOtherId && prev.mirror[stimulus.nearestOtherId]) {
-    const oldEst = prev.mirror[stimulus.nearestOtherId];
+  } else if (mirrorOn && mirrorTargetId && prev.mirror[mirrorTargetId]) {
+    const oldEst = prev.mirror[mirrorTargetId];
     mirrorTrustRead = oldEst.perceivedTrustworthiness;
     mirrorUncertainty = oldEst.uncertainty;
-    mirrorThreatDelta = oldEst.perceivedValence < -0.15 ? clamp01(Math.abs(oldEst.perceivedValence) * 0.5) : 0;
-    mirrorSummary.push(`cached:${stimulus.nearestOtherId} trust=${oldEst.perceivedTrustworthiness.toFixed(2)}`);
+    mirrorThreatDelta = oldEst.perceivedValence < -0.15 ? clamp01(Math.abs(oldEst.perceivedValence) * 0.45) : 0;
+    mirrorSummary.push(`cached:${mirrorTargetId} trust=${oldEst.perceivedTrustworthiness.toFixed(2)}`);
   }
   if (timing) timing.mirror = (timing.mirror ?? 0) + (nowMs() - tMirror0);
 
-  // Mode selection (pre-field uses raw peak; post-field uses resonanceLevel!)
+  // Mode selection (uses spatialClarity + Limbic + PFC + raw peak token)
   const rawPeakIdx = transformed.reduce((best, val, idx, arr) => (val > arr[best] ? idx : best), 0);
-  const mode = selectRzxMode(
-    { valence, arousal, threat, opportunity },
-    prev.prefrontal,
-    stimulus.visibility,
-    stimulus.noiseLevel,
-    stimulus.nearbySubjectCount,
-    RESONANT_TOKEN_IDS[rawPeakIdx],
-    prev.mode,
-  );
+  const mode: RzxMode = modesOn
+    ? selectRzxMode(
+        { valence, arousal, threat, opportunity },
+        prev.prefrontal,
+        spatialClarity,
+        stimulus.noiseLevel,
+        stimulus.nearbySubjectCount,
+        RESONANT_TOKEN_IDS[rawPeakIdx],
+        prev.mode,
+      )
+    : 'perceptive-dialectics';
 
-  computeResonanceField(field, mode, stimulus.tick, dialecticsOn, coEvo);
-  if (dialecticsOn) {
-    if (mode === 'quantum-resonance') {
+  computeResonanceField(field, mode, stimulus.tick, dialecticsOn && tokensOn, coEvo);
+  if (dialecticsOn && tokensOn) {
+    if (modesOn && mode === 'quantum-resonance') {
       amplify(field, [field.dominantTokenId, field.secondaryTokenId], 0.14, 'mode:quantum-resonance');
       echo(field, [field.dominantTokenId, field.secondaryTokenId], 0.45, stimulus.tick, 'mode:quantum-resonance');
-    } else if (appliedOperators.includes('RESONATE')) {
+    } else if (operatorsOn && appliedOperators.includes('RESONATE')) {
       echo(field, [field.dominantTokenId], 0.32, stimulus.tick, 'op:RESONATE');
     }
   }
   field.lastOperatorsApplied = opTrace;
 
   const nextTokens = {} as Record<ResonantTokenId, ResonantTokenState>;
-  let dominantToken: ResonantTokenId = field.dominantTokenId;
+  const dominantToken: ResonantTokenId = field.dominantTokenId;
   for (let i = 0; i < RESONANT_TOKEN_IDS.length; i++) {
     const id = RESONANT_TOKEN_IDS[i];
     const node = field.nodes[id];
-    const effective = dialecticsOn ? node.resonanceLevel : clamp01(transformed[i]);
+    const effective = !tokensOn ? 0.35 : dialecticsOn ? node.resonanceLevel : clamp01(transformed[i]);
     nextTokens[id] = {
       ...prev.tokens[id],
       activation: effective,
@@ -1335,97 +2183,189 @@ export function stepRzxCognition(
       decayRate: node.decayRate,
     };
   }
-
   if (timing) timing.dialecticField = (timing.dialecticField ?? 0) + (nowMs() - tDialectic0);
 
-  // 4. Prefrontal Cortex regulation (bounded rationality, conflict, inhibition & horizon!)
+  // 9. Prefrontal Cortex regulation (bounded rationality, interhemispheric conflict, inhibition & horizon!)
   const tPfc0 = timing ? nowMs() : 0;
   const attentionLoad = clamp01(
-    stimulus.nearbySubjectCount * 0.12 +
-      (stimulus.pendingMandateText ? 0.28 : 0) +
-      threat * 0.32 +
-      stimulus.noiseLevel * 0.22 +
-      field.conflictEnergy * 0.18,
+    stimulus.nearbySubjectCount * 0.11 +
+      (stimulus.pendingMandateText ? 0.26 : 0) +
+      threat * 0.3 +
+      stimulus.noiseLevel * 0.2 +
+      field.conflictEnergy * 0.18 +
+      interhemisphericTension * 0.16,
   );
   const conflictLoad = clamp01(
     Math.min(threat, opportunity) * (coEvo?.homeostaticDialecticField ? 1.28 : 1.15) +
       field.conflictEnergy * (coEvo?.homeostaticDialecticField ? 0.58 : 0.45) +
+      interhemisphericTension * 0.32 +
+      metaSyntaxResult.contradiction * 0.2 +
       (stimulus.pendingMandateText && stimulus.fatigue > 0.55 ? 0.32 : 0) +
       (dominantToken === 'ενσυναισθητικη-ασαφεια-ενεργοποιησης' ? 0.2 : 0),
   );
+  const hesolSelfControl = hesol?.regulation.selfControlReserve ?? 0.72;
+  const hesolImpulsivity = hesol?.tendencies.impulsivity ?? 0.2;
+  const hesolSuppressionCost = hesol?.regulation.isMasked ? 0.22 : 0;
   const focus = pfcOn
-    ? clamp01(prev.prefrontal.focus * 0.65 + (1 - attentionLoad * 0.45) * 0.35 - stimulus.fatigue * 0.16)
+    ? clamp01(prev.prefrontal.focus * 0.65 + (1 - attentionLoad * 0.45) * 0.35 - stimulus.fatigue * 0.16 - hesolSuppressionCost * 0.12)
     : 0.3;
   const inhibition = pfcOn
     ? clamp01(
         prev.prefrontal.inhibition * 0.58 +
           nextTokens['ανασταλτικη-συνενοηση'].activation * 0.36 +
-          (mode === 'entangled-silence' ? 0.16 : 0),
+          (mode === 'entangled-silence' ? 0.16 : 0) +
+          (interhemisphericTension > 0.45 ? 0.08 : 0) +
+          (hesol ? (hesolSelfControl - 0.5) * 0.14 - Math.max(0, hesolImpulsivity - 0.55) * 0.2 : 0),
       )
     : 0;
-  const horizon = pfcOn ? clamp01(0.25 + focus * 0.55 - threat * 0.2) : 0.1;
-  if (timing) timing.pfc = (timing.pfc ?? 0) + (nowMs() - tPfc0);
+  const horizon = pfcOn ? clamp01(0.25 + focus * 0.55 - threat * 0.2 + (leftChannelOn ? leftSemanticCoherence * 0.1 : 0)) : 0.1;
 
-  // 5. Right Action Channel computed BEFORE scoring so motorReadiness & affordanceScore genuinely steer choices!
-  const tChannels0 = timing ? nowMs() : 0;
-  const spatialClarity = clamp01(stimulus.visibility * 0.85 + 0.15);
-  const affordanceScore = clamp01(opportunity * 0.7 + (1 - stimulus.fatigue) * 0.3);
-  const motorReadiness = clamp01(1 - stimulus.fatigue * 0.65);
-
-  // 6. Action intent scoring (competing motives modulated by DialecticField, Mirror, Memes, RightChannel, PFC & Feedback!)
+  // 10. Unified Action Intent Scoring (Left + Right + MetaSyntax + DialecticField + Mirror + Predictive + Proposals)
   const timberNeed = stimulus.hasTimberRate ? clamp01(1 - stimulus.localTimber / 95) : 0;
   const stoneNeed = stimulus.hasStoneRate ? clamp01(1 - stimulus.localStone / 90) : 0;
   const waterNeed = stimulus.hasWaterRate ? clamp01(1 - (stimulus.localWater ?? 80) / 110) : 0;
   const canCraft = (stimulus.workshopLevel ?? 0.45) > 0.3 && stimulus.localTimber >= 14 && stimulus.localStone >= 10 && (stimulus.localTools ?? 0) < 16;
 
-  // Mild grain (<65) no longer adds a giant permanent +0.34 forage monopoly; real shortage (<30) still surges!
   const forageFloor = stimulus.localGrain < 30 ? 0.32 : stimulus.localGrain < 50 ? 0.14 : 0.04;
   const modeSocialBonus = mode === 'polyphonic-state' ? 0.24 : mode === 'meta-token-overlap' ? 0.12 : 0;
   const modeObserveBonus = mode === 'perceptive-dialectics' ? 0.22 : mode === 'nonverbal-reflection' ? 0.14 : 0;
   const modeSilencePenalty = mode === 'entangled-silence' ? 0.18 : 0;
 
+  const socialConverseCurve =
+    -0.35 + 0.82 * clamp01(socialStrength * (0.45 + 0.55 * socialAccessibility));
+  const ownAgg = clamp01(subject.aggression ?? 0.25);
+  const fairScore =
+    fairAttraction > 0.08 || stimulus.fairOpenNearby
+      ? 0.22 + fairAttraction * 0.56 + nextTokens['μεταδιαλεκτικος-συναισθητικος-συντονισμος'].activation * 0.28 + mirrorTrustRead * 0.16 + modeSocialBonus
+      : -1.0;
+
   const scores: Record<SharedIntent['actionKind'], number> = {
-    rest: stimulus.fatigue * 1.15 + (1 - stimulus.energy) * 0.6 + nextTokens['ανασταλτικη-συνενοηση'].activation * 0.24 + (1 - motorReadiness) * 0.18,
-    'seek-shelter': coldPressure * 1.1 + (1 - stimulus.visibility) * 0.3,
+    rest: stimulus.fatigue * 1.15 + (1 - stimulus.energy) * 0.6 + nextTokens['ανασταλτικη-συνενοηση'].activation * 0.24 + (1 - motorReadiness) * 0.22,
+    'seek-shelter': coldPressure * 1.1 + (1 - spatialClarity) * 0.32,
     forage: scarcityPressure * 0.88 + hungerPressure * 0.68 + thirstPressure * 0.22 + (subject.experience.forage ?? 0) * 0.14 + forageFloor,
-    'fell-timber': stimulus.hasTimberRate ? timberNeed * 0.85 + 0.32 + (subject.experience['fell-timber'] ?? 0) * 0.14 + affordanceScore * 0.08 : -1.0,
-    'quarry-stone': stimulus.hasStoneRate ? stoneNeed * 0.82 + 0.28 + (subject.experience['quarry-stone'] ?? 0) * 0.14 + affordanceScore * 0.08 : -1.0,
+    'fell-timber': stimulus.hasTimberRate ? timberNeed * 0.85 + 0.32 + (subject.experience['fell-timber'] ?? 0) * 0.14 + affordanceScore * 0.1 : -1.0,
+    'quarry-stone': stimulus.hasStoneRate ? stoneNeed * 0.82 + 0.28 + (subject.experience['quarry-stone'] ?? 0) * 0.14 + affordanceScore * 0.1 : -1.0,
     'draw-water': stimulus.hasWaterRate ? waterNeed * 0.78 + thirstPressure * 0.42 + 0.2 + (subject.experience['draw-water'] ?? 0) * 0.12 : -1.0,
     'craft-tools': canCraft ? 0.38 + ((stimulus.localTools ?? 0) < 6 ? 0.34 : 0.06) + focus * 0.22 + horizon * 0.12 + (subject.experience['craft-tools'] ?? 0) * 0.14 : -1.0,
     'tend-beacon': stimulus.beaconFuelLow && stimulus.localTimber >= 2 ? 0.96 + nextTokens['ενσυναισθητικη-ασαφεια-ενεργοποιησης'].activation * 0.28 : -1.0,
     'repair-road': stimulus.wornRoadNearby && stimulus.localTimber >= 2 ? 0.56 + focus * 0.24 + horizon * 0.14 + (subject.experience['repair-road'] ?? 0) * 0.12 : -1.0,
     'escort-envoy': stimulus.isEnvoy ? 1.8 : -1.0,
     'pilot-transport': stimulus.pilotingTransport ? 1.9 : -1.0,
-    'trade-fair': stimulus.fairOpenNearby ? 0.56 + nextTokens['μεταδιαλεκτικος-συναισθητικος-συντονισμος'].activation * 0.3 + mirrorTrustRead * 0.16 + modeSocialBonus : -1.0,
+    'trade-fair': fairScore,
     migrate: stimulus.migrating ? 1.75 : -1.0,
     haul: (stimulus.localGrain > 30 || stimulus.localTimber > 24 ? 0.34 : 0.14) + (subject.experience.haul ?? 0) * 0.16 + nextTokens['αορατη-πυκνωση-επικοινωνιας'].activation * 0.18,
     build: (stimulus.localTimber > 18 && stimulus.localStone > 10 ? 0.46 : 0.12) + (subject.experience.build ?? 0) * 0.16 + nextTokens['προλεκτικη-κοινοτητα-υφης'].activation * 0.18 + horizon * 0.16,
-    observe: (1 - stimulus.visibility) * 0.42 + nextTokens['πολυεστιακη-ημιφωτιση'].activation * 0.34 + (subject.experience.observe ?? 0) * 0.12 + modeObserveBonus + mirrorUncertainty * 0.12,
+    observe: (1 - spatialClarity) * 0.42 + perceptualAmbiguity * 0.36 + nextTokens['πολυεστιακη-ημιφωτιση'].activation * 0.34 + (subject.experience.observe ?? 0) * 0.12 + modeObserveBonus + mirrorUncertainty * 0.14 + interhemisphericTension * 0.18,
     converse:
-      (stimulus.nearestOtherId && stimulus.nearestOtherDist < 18 ? 0.44 : -0.35) +
+      socialConverseCurve +
       nextTokens['μεταδιαλεκτικος-συναισθητικος-συντονισμος'].activation * 0.34 +
       nextTokens['ελασματικη-συνυφανση-καθρεπτισμου'].activation * 0.24 +
       mirrorTrustRead * 0.22 -
       mirrorThreatDelta * 0.28 +
       modeSocialBonus -
-      modeSilencePenalty,
+      modeSilencePenalty +
+      (contactFeasibility - 0.5) * 0.18,
     deliver: stimulus.pendingMandateKind === 'report' ? 0.78 : (subject.carriedMessageIds.length > 0 ? 1.55 : -0.5),
-    patrol: nextTokens['ενσυναισθητικη-ασαφεια-ενεργοποιησης'].activation * 0.3 + (subject.experience.patrol ?? 0) * 0.18 + (threat > 0.35 ? 0.22 : 0) + mirrorThreatDelta * 0.26,
-    withdraw: threat * 0.65 + inhibition * 0.24 + mirrorThreatDelta * 0.24 + (valence < -0.35 ? 0.2 : 0) - 0.18,
+    patrol:
+      nextTokens['ενσυναισθητικη-ασαφεια-ενεργοποιησης'].activation * 0.28 +
+      (subject.experience.patrol ?? 0) * 0.18 +
+      threat * (0.24 + ownAgg * 0.28) +
+      threatRelevance * threatAccessibility * (0.18 + ownAgg * 0.34) +
+      mirrorThreatDelta * 0.24,
+    withdraw:
+      threat * 0.64 +
+      threatStrength * threatRelevance * (0.28 - ownAgg * 0.16) +
+      retreatAllyCue * 0.2 +
+      inhibition * 0.24 +
+      mirrorThreatDelta * 0.24 +
+      Math.max(0, -valence) * 0.24 +
+      (retreatFeasibility - 0.5) * 0.16 -
+      0.18,
   };
 
-  // Bias by memory of recent failures (FeedbackLoop carryover)
-  const recentFail = memoryEnabled ? prev.lastFeedback.slice(-3).filter((f) => f.divergence < -0.25).length : 0;
-  if (recentFail >= 2) {
+  // Multi-object spatial competition subtly boosts the suggested actions of top competing percepts
+  if (stimulus.spatialPercepts && stimulus.spatialPercepts.length > 0) {
+    for (let pi = 0; pi < Math.min(3, stimulus.spatialPercepts.length); pi++) {
+      const p = stimulus.spatialPercepts[pi];
+      if (!p.suggestedAction || !(p.suggestedAction in scores) || scores[p.suggestedAction] <= -0.95) continue;
+      const rankWeight = pi === 0 ? 0.32 : pi === 1 ? 0.16 : 0.08;
+      scores[p.suggestedAction] += p.effectivePull * rankWeight;
+    }
+  }
+
+  // Apply Left Channel, Right Channel, and Active MetaSyntax biases BEFORE PFC arbitration!
+  const applyChannelBias = (biasMap: Partial<Record<SharedIntent['actionKind'], number>>, scale: number) => {
+    for (const [k, delta] of Object.entries(biasMap)) {
+      const actKey = k as SharedIntent['actionKind'];
+      if (typeof delta === 'number' && actKey in scores && scores[actKey] > -0.95) {
+        scores[actKey] += delta * scale;
+      }
+    }
+  };
+  const leftWeight = leftChannelOn ? (rightChannelOn ? clamp01(0.45 + leftSemanticCoherence * 0.25 - bodyUrgency * 0.2) : 1) : 0;
+  const rightWeight = rightChannelOn ? (leftChannelOn ? clamp01(1 - leftWeight) : 1) : 0;
+
+  if (leftChannelOn) applyChannelBias(leftPacket.preferredActionBias, 0.55 + leftWeight * 0.45);
+  if (rightChannelOn) applyChannelBias(rightPacket.preferredActionBias, 0.55 + rightWeight * 0.45);
+  if (metaSyntaxOn) applyChannelBias(metaSyntaxResult.actionBias, 0.78);
+
+  // HESOL emotional action tendencies (bounded motivational shifts — never bypasses PFC!)
+  if (hesol) {
+    const hesolBias: Partial<Record<SharedIntent['actionKind'], number>> = {};
+    if (hesolApproach > 0.35 && socialStrength > 0.12) {
+      hesolBias.converse = (hesolBias.converse ?? 0) + hesolApproach * 0.22;
+      if (fairAttraction > 0.08 || stimulus.fairOpenNearby) {
+        hesolBias['trade-fair'] = (hesolBias['trade-fair'] ?? 0) + hesolApproach * 0.2;
+      }
+    }
+    if (hesolAvoid > 0.42) {
+      hesolBias.withdraw = (hesolBias.withdraw ?? 0) + hesolAvoid * 0.22;
+      hesolBias.rest = (hesolBias.rest ?? 0) + hesolAvoid * 0.14;
+    }
+    for (const es of hesol.states) {
+      if (es.intensity < 0.25) continue;
+      if (es.kind === 'inspiration' || es.kind === 'pride') {
+        hesolBias['craft-tools'] = (hesolBias['craft-tools'] ?? 0) + es.intensity * 0.18;
+        hesolBias.build = (hesolBias.build ?? 0) + es.intensity * 0.14;
+      } else if (es.kind === 'loneliness' || es.kind === 'belonging' || es.kind === 'infatuation' || es.kind === 'attachment') {
+        hesolBias.converse = (hesolBias.converse ?? 0) + es.intensity * 0.22;
+      } else if (es.kind === 'grief' || es.kind === 'depression' || es.kind === 'emotional_exhaustion') {
+        hesolBias.rest = (hesolBias.rest ?? 0) + es.intensity * 0.22;
+        hesolBias.withdraw = (hesolBias.withdraw ?? 0) + es.intensity * 0.14;
+      } else if (es.kind === 'prolonged_anxiety') {
+        hesolBias.observe = (hesolBias.observe ?? 0) + es.intensity * 0.18;
+        hesolBias.patrol = (hesolBias.patrol ?? 0) + es.intensity * 0.12;
+      }
+    }
+    applyChannelBias(hesolBias, 0.72);
+  }
+
+  // Bias by memory of recent self-caused failures (FeedbackLoop carryover with causal attribution!)
+  const recentSelfFail = memoryEnabled
+    ? prev.lastFeedback.slice(-4).filter((f) => f.divergence < -0.22 && f.selfCaused !== false).length
+    : 0;
+  const recentExtFail = memoryEnabled
+    ? prev.lastFeedback.slice(-4).filter((f) => f.divergence < -0.22 && f.selfCaused === false).length
+    : 0;
+  if (recentSelfFail >= 2) {
     scores.observe += 0.22;
-    scores.withdraw += 0.18;
-    scores[prev.sharedIntent.actionKind] -= 0.24;
+    scores.withdraw += 0.16;
+    scores[prev.sharedIntent.actionKind] -= 0.26;
+  } else if (recentExtFail >= 1) {
+    // External surprise triggers heightened vigilance without falsely discarding a valid economic action
+    scores.observe += 0.2;
+    scores.patrol += 0.12;
   }
 
   // Factor pending indirect mandate — never guaranteed!
   let origin: SharedIntent['origin'] = stimulus.inCrisis ? 'crisis' : 'autonomous';
   if (stimulus.pendingMandateKind) {
-    const mandateAffinity = (stimulus.pendingMandateTrust ?? 0.5) * 0.55 + opportunity * 0.3 - stimulus.fatigue * 0.42 - conflictLoad * 0.25;
+    const mandateAffinity =
+      (stimulus.pendingMandateTrust ?? 0.5) * 0.52 +
+      normPressure * 0.2 +
+      opportunity * 0.26 -
+      stimulus.fatigue * 0.42 -
+      conflictLoad * 0.25;
     if (mandateAffinity > 0.18) {
       const mapped: Record<NonNullable<RzxStimulus['pendingMandateKind']>, SharedIntent['actionKind']> = {
         gather: 'forage',
@@ -1441,20 +2381,41 @@ export function stepRzxCognition(
     }
   }
 
+  // Factor queued IntentProposals from external modules (Action Cards, Social Cards, JointPlans, Directives)
+  let winningProposal: IntentProposal | undefined;
+  let winningProposalBonus = -999;
+  for (const prop of pendingProposals) {
+    const propScore =
+      prop.priority * 0.55 +
+      prop.urgency * 0.45 +
+      prop.confidence * 0.2 -
+      prop.risk * (pfcOn ? 0.24 + inhibition * 0.28 : 0.05) +
+      (prop.isReflex ? 0.65 : 0);
+    if (prop.actionKind in scores) {
+      // Allow proposal to compete cleanly against autonomous drives
+      const baseFloor = scores[prop.actionKind] <= -0.95 ? 0.1 : scores[prop.actionKind];
+      scores[prop.actionKind] = baseFloor + Math.max(0, propScore * 0.55);
+      if (propScore > winningProposalBonus) {
+        winningProposalBonus = propScore;
+        winningProposal = prop;
+      }
+    }
+  }
+
   // Apply bounded Predictive Cognition branch adjustments BEFORE PFC ranking & override!
   if (stimulus.predictionAdjustments) {
     for (const [k, delta] of Object.entries(stimulus.predictionAdjustments)) {
       const actKey = k as SharedIntent['actionKind'];
-      if (typeof delta === 'number' && actKey in scores) {
+      if (typeof delta === 'number' && actKey in scores && scores[actKey] > -0.95) {
         scores[actKey] += Math.max(-0.45, Math.min(0.45, delta));
       }
     }
   }
 
-  // Rank competing intents (impulse BEFORE PFC inhibition)
+  // Rank competing intents (impulse BEFORE PFC inhibition; bounded low-amplitude tie-break jitter so spatial gradients dominate)
   const rankedIntents = (Object.entries(scores) as [SharedIntent['actionKind'], number][])
     .map(([action, score]) => {
-      const jitter = (deterministicNoise(seed + stimulus.tick * 0.11 + hashString(action)) - 0.5) * 0.12;
+      const jitter = (deterministicNoise(seed + Math.floor(stimulus.tick / 3) * 0.17 + hashString(action)) - 0.5) * 0.036;
       return { action, score: Number((score + jitter).toFixed(3)) };
     })
     .sort((a, b) => b.score - a.score);
@@ -1464,7 +2425,7 @@ export function stepRzxCognition(
   let pfcInhibited = false;
   let pfcReason = 'PFC подтвердил первичный импульс';
 
-  // Real PFC override: inhibit impulsive risky/exhausting actions under high threat, mirror danger, or dialectic conflict!
+  // Real PFC override: inhibit impulsive risky/exhausting actions under high threat, mirror danger, or dialectic/interhemispheric conflict!
   if (pfcOn) {
     const isRiskyExternal =
       bestAction === 'haul' ||
@@ -1477,6 +2438,8 @@ export function stepRzxCognition(
     const conflictGate = coEvo?.homeostaticDialecticField ? 0.44 : 0.58;
     const threatGate = coEvo?.homeostaticDialecticField ? 0.4 : 0.6;
     const fatigueGate = coEvo?.homeostaticDialecticField ? 0.68 : 0.82;
+    const combinedConflict = Math.max(field.conflictEnergy, interhemisphericTension);
+
     if (isSocialApproach && mirrorOn && mirrorThreatDelta > 0.55 && inhibition > 0.42) {
       bestAction = threat > 0.5 ? 'withdraw' : 'observe';
       pfcInhibited = true;
@@ -1485,14 +2448,20 @@ export function stepRzxCognition(
       bestAction = 'rest';
       pfcInhibited = true;
       pfcReason = `PFC подавил тяжёлый труд при усталости=${stimulus.fatigue.toFixed(2)}`;
-    } else if (isRiskyExternal && field.conflictEnergy > conflictGate && (threat > threatGate || (coEvo?.homeostaticDialecticField && inhibition > 0.58)) && horizon > 0.32) {
+    } else if (
+      isRiskyExternal &&
+      combinedConflict > conflictGate &&
+      (threat > threatGate || (coEvo?.homeostaticDialecticField && inhibition > 0.58) || spatialClarity < 0.32) &&
+      horizon > 0.32
+    ) {
       bestAction = 'observe';
       pfcInhibited = true;
-      pfcReason = `PFC приостановил импульс из-за диалект. конфликта=${field.conflictEnergy.toFixed(2)}, угр=${threat.toFixed(2)}, торм=${inhibition.toFixed(2)}`;
+      pfcReason = `PFC приостановил импульс из-за конфликта=${combinedConflict.toFixed(2)}, угр=${threat.toFixed(2)}, ясн=${spatialClarity.toFixed(2)}`;
     }
   }
+  if (timing) timing.pfc = (timing.pfc ?? 0) + (nowMs() - tPfc0);
 
-  const channelAlignment = clamp01(1 - conflictLoad * 0.55 - (mode === 'translogical' ? 0.2 : 0));
+  const channelAlignment = clamp01(1 - conflictLoad * 0.48 - interhemisphericTension * 0.35 - (mode === 'translogical' ? 0.16 : 0));
   const gestureMap: Record<SharedIntent['actionKind'], SharedIntent['gesture']> = {
     forage: 'point',
     'fell-timber': 'point',
@@ -1516,29 +2485,165 @@ export function stepRzxCognition(
     withdraw: 'shrug',
   };
 
+  // Merge pre-decision Left concepts with chosen action lexicon (Left channel already participated BEFORE decision!)
   const conceptEntry = ACTION_CONCEPT_LEXICON[bestAction];
-  const activeConcepts = [
-    conceptEntry.words[0],
-    scarcityPressure > 0.45 ? 'дефицит' : conceptEntry.words[1],
-    stimulus.visibility < 0.55 ? 'полутень' : RESONANT_TOKEN_GLOSS[dominantToken].split(' ')[0],
-  ];
+  const activeConcepts = leftChannelOn
+    ? Array.from(
+        new Set([
+          ...leftPacket.activeConcepts.slice(0, 2),
+          conceptEntry.words[0],
+          scarcityPressure > 0.45 ? 'дефицит' : conceptEntry.words[1],
+          spatialClarity < 0.55 ? 'полутень' : RESONANT_TOKEN_GLOSS[dominantToken].split(' ')[0],
+        ]),
+      ).slice(0, 5)
+    : [conceptEntry.words[0], conceptEntry.words[1]];
+
+  const matchedProposal = winningProposal && winningProposal.actionKind === bestAction ? winningProposal : undefined;
+  const finalOrigin: SharedIntent['origin'] = matchedProposal ? matchedProposal.origin : origin;
+
+  // Bind spatial target coherently to the winning competing percept when no external proposal overrides it
+  let resolvedTargetPos: Vec2 = matchedProposal?.targetPos ?? stimulus.targetHubPos;
+  let resolvedTargetId: string | undefined = matchedProposal?.targetId ?? stimulus.targetHubId;
+  if (!matchedProposal?.targetPos) {
+    if (bestAction === 'withdraw' && domThreat) {
+      const dx = subject.pos.x - domThreat.pos.x;
+      const dz = subject.pos.z - domThreat.pos.z;
+      const len = Math.max(0.5, Math.hypot(dx, dz));
+      resolvedTargetPos = {
+        x: subject.pos.x + (dx / len) * 20 + (stimulus.targetHubPos.x - subject.pos.x) * 0.25,
+        z: subject.pos.z + (dz / len) * 20 + (stimulus.targetHubPos.z - subject.pos.z) * 0.25,
+      };
+      resolvedTargetId = stimulus.targetHubId;
+    } else if (bestAction === 'patrol' && domThreat && domThreat.perceptualStrength >= 0.25 && ownAgg >= 0.42) {
+      resolvedTargetPos = { ...domThreat.pos };
+      resolvedTargetId = domThreat.id;
+    } else if (bestAction === 'trade-fair' && domOpp && domOpp.kind === 'fair') {
+      resolvedTargetPos = { ...domOpp.pos };
+      resolvedTargetId = domOpp.id;
+    } else if (bestAction === 'converse' && domSocial && domSocial.kind === 'social_npc') {
+      resolvedTargetPos = { ...domSocial.pos };
+      resolvedTargetId = domSocial.id;
+    } else if (bestAction === 'observe' && domPercept && domPercept.perceptualStrength >= 0.16) {
+      // Keep cautious standoff distance while orienting toward the observed percept
+      const dx = domPercept.pos.x - subject.pos.x;
+      const dz = domPercept.pos.z - subject.pos.z;
+      const d = Math.max(0.5, Math.hypot(dx, dz));
+      const standoff = domPercept.valencePolarity < -0.2 ? 16 : 8;
+      if (d > standoff + 2) {
+        resolvedTargetPos = {
+          x: domPercept.pos.x - (dx / d) * standoff,
+          z: domPercept.pos.z - (dz / d) * standoff,
+        };
+      } else {
+        resolvedTargetPos = { ...subject.pos };
+      }
+      resolvedTargetId = domPercept.id;
+    } else if (
+      domOpp &&
+      (bestAction === 'forage' || bestAction === 'build' || bestAction === 'tend-beacon' || bestAction === 'seek-shelter') &&
+      domOpp.effectivePull >= 0.22
+    ) {
+      resolvedTargetPos = { ...domOpp.pos };
+      resolvedTargetId = domOpp.id;
+    }
+  }
+
+  // Synchronize observable SharedIntent.gesture with HESOL nonverbal displayed gesture when intense
+  let resolvedGesture: SharedIntent['gesture'] = gestureMap[bestAction];
+  if (ucolNonverbalOn && hesol && hesol.nonverbal.intensity >= 0.42) {
+    const dg = hesol.nonverbal.gestureIntent;
+    if (dg === 'wave' || dg === 'beckon' || dg === 'hug' || dg === 'touch') resolvedGesture = 'beckon';
+    else if (dg === 'guard' || dg === 'push_away') resolvedGesture = 'guard';
+    else if (dg === 'nod' || dg === 'applaud') resolvedGesture = 'nod';
+    else if (dg === 'lantern_raise') resolvedGesture = 'lantern-raise';
+    else if (dg === 'shrug' || dg === 'scoff') resolvedGesture = 'shrug';
+    else if (dg === 'pause') resolvedGesture = 'pause';
+  }
 
   const sharedIntent: SharedIntent = {
-    id: `int-${stimulus.tick}-${subject.id}`,
-    goal: `${actionLabelRu(bestAction)} (${mode})`,
+    id: matchedProposal ? matchedProposal.id : `int-${stimulus.tick}-${subject.id}`,
+    goal: matchedProposal ? matchedProposal.goal : `${actionLabelRu(bestAction)} (${mode})`,
     actionKind: bestAction,
-    targetPos: stimulus.targetHubPos,
-    targetId: stimulus.targetHubId,
+    targetPos: resolvedTargetPos,
+    targetId: resolvedTargetId,
     speechDraft: '',
-    gesture: gestureMap[bestAction],
+    gesture: resolvedGesture,
     channelAlignment,
-    confidence: clamp01(0.35 + focus * 0.45 - conflictLoad * 0.22),
-    origin,
+    confidence: clamp01(0.32 + focus * 0.42 + spatialClarity * 0.14 - conflictLoad * 0.22),
+    origin: finalOrigin,
+    intentCategory: matchedProposal?.intentCategory,
+    proposalId: matchedProposal?.id,
+    proposerModule: matchedProposal?.proposerModule ?? 'rzx-core',
+    cardId: matchedProposal?.cardId,
+    socialCardId: matchedProposal?.socialCardId,
+    jointPlanId: matchedProposal?.jointPlanId,
+    isReflex: matchedProposal?.isReflex ?? false,
+    interruptible: matchedProposal?.interruptible ?? true,
+    expectedOutcome: matchedProposal?.expectedOutcome ?? clamp01(0.5 + opportunity * 0.35 - threat * 0.2),
+    priority: matchedProposal?.priority ?? 0.5,
+    risk: matchedProposal?.risk ?? clamp01(threat * 0.6),
   };
+
+  // Finalize intent node label on the ALREADY-EVALUATED active MetaSyntax graph
+  const finalMetaSyntaxNodes = metaSyntaxResult.nodes.map((node) =>
+    node.id === 'intent-main'
+      ? { ...node, label: actionLabelRu(bestAction), weight: clamp01(0.45 + nextTokens[dominantToken].activation * 0.45) }
+      : node,
+  );
+
+  const lastSynthesis: HemisphericSynthesis = {
+    tick: stimulus.tick,
+    leftWeight: Number(leftWeight.toFixed(3)),
+    rightWeight: Number(rightWeight.toFixed(3)),
+    interhemisphericTension: Number(interhemisphericTension.toFixed(3)),
+    metaSyntaxCoherence: Number(metaSyntaxResult.coherence.toFixed(3)),
+    metaSyntaxContradiction: Number(metaSyntaxResult.contradiction.toFixed(3)),
+    dominantBiasSummary: `L=${leftPacket.activeConcepts.slice(0, 2).join('/')} | R=clar:${spatialClarity.toFixed(2)},mot:${motorReadiness.toFixed(2)}`,
+    resolvedConflictNote:
+      interhemisphericTension > 0.35
+        ? `напряжение каналов (${interhemisphericTension.toFixed(2)}) → ${actionLabelRu(bestAction)}`
+        : `согласованный синтез → ${actionLabelRu(bestAction)}`,
+  };
+
+  const keepLockedPlan =
+    Boolean(prev.activeExecutionPlan) &&
+    prev.activeExecutionPlan!.status === 'active' &&
+    prev.activeExecutionPlan!.interruptible === false &&
+    !sharedIntent.isReflex &&
+    finalOrigin !== 'crisis' &&
+    bestAction !== 'withdraw' &&
+    bestAction !== 'seek-shelter';
+
+  const nextExecutionPlan: ExecutionPlan = keepLockedPlan
+    ? {
+        ...prev.activeExecutionPlan!,
+        lastUpdatedTick: stimulus.tick,
+      }
+    : {
+        intentId: sharedIntent.id,
+        proposalId: matchedProposal?.id,
+        proposerModule: sharedIntent.proposerModule ?? 'rzx-core',
+        actionKind: bestAction,
+        intentCategory: sharedIntent.intentCategory ?? 'work',
+        targetPos: sharedIntent.targetPos,
+        targetId: sharedIntent.targetId,
+        targetHubId: matchedProposal?.targetHubId ?? stimulus.targetHubId,
+        cardId: matchedProposal?.cardId,
+        socialCardId: matchedProposal?.socialCardId,
+        jointPlanId: matchedProposal?.jointPlanId,
+        startedTick: stimulus.tick,
+        expectedDurationTicks: matchedProposal?.expectedDurationTicks ?? 20,
+        expectedOutcome: sharedIntent.expectedOutcome ?? 0.65,
+        interruptible: sharedIntent.interruptible ?? true,
+        isReflex: Boolean(sharedIntent.isReflex),
+        status: 'active',
+        lastUpdatedTick: stimulus.tick,
+        note: matchedProposal?.motivationBasis ?? lastSynthesis.resolvedConflictNote,
+      };
 
   const decisionTrace: RzxDecisionTrace = {
     tick: stimulus.tick,
-    stimulusSummary: `E=${stimulus.energy.toFixed(2)} G=${Math.round(stimulus.localGrain)} T=${threat.toFixed(2)} O=${opportunity.toFixed(2)} V=${stimulus.visibility.toFixed(2)}`,
+    stimulusSummary: `E=${stimulus.energy.toFixed(2)} G=${Math.round(stimulus.localGrain)} T=${threat.toFixed(2)} O=${opportunity.toFixed(2)} V=${spatialClarity.toFixed(2)}`,
     perceivedEvents: stimulus.perceivedEvents ?? [],
     retrievedMemoryIds,
     retrievedMemorySummaries,
@@ -1563,31 +2668,39 @@ export function stepRzxCognition(
       reason: r.action === bestAction ? (pfcInhibited ? pfcReason : 'выбран по суммарному мотиву') : 'уступил в конкуренции',
     })),
     chosenIntent: bestAction,
-    chosenOrigin: origin,
+    chosenOrigin: finalOrigin,
     lastFeedbackDelta: prev.lastFeedback.length > 0 ? prev.lastFeedback[prev.lastFeedback.length - 1].divergence : undefined,
     lastFeedbackNote: prev.lastFeedback.length > 0 ? prev.lastFeedback[prev.lastFeedback.length - 1].note : undefined,
     causalChain: [
-      stimulus.energy < 0.45 ? 'низкая энергия' : stimulus.localGrain < 30 ? 'дефицит зерна' : 'обычный фон',
+      `L(${leftChannelOn ? leftPacket.activeConcepts.slice(0, 2).join(',') : 'off'}) ↔ R(${rightChannelOn ? `clar=${spatialClarity.toFixed(2)},mot=${motorReadiness.toFixed(2)}` : 'off'})`,
+      `MetaSyntax(${metaSyntaxOn ? `coh=${metaSyntaxResult.coherence.toFixed(2)},mods=${metaSyntaxResult.tokenModifiers.length}` : 'off'})`,
       retrievedMemories.length > 0 ? `память(${retrievedMemories.length})` : 'память(пусто)',
       activatedMemes.length > 0 ? `мемы(${activatedMemes.join(',')})` : 'мемы(0)',
       `DialecticField[${field.dominantSynthesis}, conflict=${field.conflictEnergy.toFixed(2)}]`,
+      hesol ? `HESOL(${hesolDomLabel}, reg=${hesol.regulation.strategy}, val=${hesolValence.toFixed(2)})` : 'HESOL(off)',
       mirrorSummary.length > 0 ? `Mirror(${mirrorSummary[0]})` : 'Mirror(нет контакта)',
       stimulus.predictionSummary ? `Forecast(${stimulus.predictionSummary})` : 'Forecast(нет веток)',
       pfcInhibited ? `PFC OVERRIDE: ${pfcImpulseAction}→${bestAction}` : `PFC OK: ${bestAction}`,
     ],
   };
 
+  // Clear consumed signals & matched proposal cleanly
+  const remainingProposals = matchedProposal
+    ? pendingProposals.filter((p) => p.id !== matchedProposal.id)
+    : pendingProposals;
+
   const nextState: RzxState = {
     ...prev,
     mode,
     activeOperators: appliedOperators,
     tokens: nextTokens,
-    metaSyntax: buildMetaSyntaxGraph(nextTokens, bestAction, activeConcepts, threat),
+    metaSyntax: finalMetaSyntaxNodes,
     limbic: { valence, arousal, threat, opportunity },
+    limbicDetail,
     prefrontal: { focus, inhibition, horizon, conflictLoad },
     leftChannel: {
       ...prev.leftChannel,
-      semanticCoherence: clamp01(0.4 + focus * 0.48 - stimulus.noiseLevel * 0.18),
+      semanticCoherence: leftSemanticCoherence,
       activeConcepts,
     },
     rightChannel: {
@@ -1595,21 +2708,24 @@ export function stepRzxCognition(
       affordanceScore,
       motorReadiness,
     },
+    leftPacket,
+    rightPacket,
+    lastSynthesis,
     mirror: nextMirror,
     sharedIntent,
+    activeExecutionPlan: nextExecutionPlan,
+    pendingSignals: [], // drained into Limbic appraisal
+    pendingProposals: remainingProposals,
     attentionLoad,
     dialecticField: field,
     lastDecisionTrace: decisionTrace,
     cardOutcomeMemory: prev.cardOutcomeMemory ?? {},
   };
 
+  const tUtter0 = timing ? nowMs() : 0;
   const utterance = produceUtterance(sharedIntent, nextState, stimulus, seed);
   sharedIntent.speechDraft = utterance;
-  if (timing) {
-    const chElapsed = nowMs() - tChannels0;
-    timing.leftChannel = (timing.leftChannel ?? 0) + chElapsed * 0.55;
-    timing.rightChannel = (timing.rightChannel ?? 0) + chElapsed * 0.45;
-  }
+  if (timing) timing.leftChannel = (timing.leftChannel ?? 0) + (nowMs() - tUtter0);
 
   const shouldSpeak =
     stimulus.pendingMandateText !== undefined ||
@@ -1632,7 +2748,8 @@ export function stepRzxCognition(
 
 /**
  * FeedbackLoop update: compares expected vs actual action result, adjusting
- * emotional state, confidence, and learned ResonantToken biases.
+ * emotional state, confidence, MetaSyntax weights, DialecticField echoes, and learned
+ * ResonantToken biases — with causal attribution (self-caused vs external surprise!).
  */
 export function applyFeedbackLoop(
   rzx: RzxState,
@@ -1641,11 +2758,14 @@ export function applyFeedbackLoop(
   actualOutcome: number,
   note: string,
   feedbackEnabled: boolean,
+  attribution?: FeedbackAttribution,
 ): RzxState {
   if (!feedbackEnabled) return rzx;
 
   const divergence = clamp11(actualOutcome - expectedOutcome);
-  const emotionalShift = divergence * 0.35;
+  const selfCaused = attribution ? attribution.selfCaused : true;
+  // External surprise modulates emotion moderately without blaming the chosen action unfairly
+  const emotionalShift = divergence * (selfCaused ? 0.35 : 0.24);
 
   const record: FeedbackRecord = {
     tick,
@@ -1654,13 +2774,19 @@ export function applyFeedbackLoop(
     divergence,
     emotionalShift,
     note,
+    outcomeKind: attribution?.outcomeKind,
+    selfCaused,
+    externalFactor: attribution?.externalFactor,
+    actionKind: attribution?.actionKind ?? rzx.sharedIntent.actionKind,
+    intentCategory: attribution?.intentCategory ?? rzx.sharedIntent.intentCategory,
   };
 
-  // Shift biases of the currently strongest tokens based on outcome surprise
+  // Shift biases of the currently strongest tokens based on outcome surprise (attenuated when externally caused!)
+  const biasScale = selfCaused ? 0.08 : 0.03;
   const tokens = { ...rzx.tokens };
   RESONANT_TOKEN_IDS.forEach((id) => {
     const t = tokens[id];
-    const influence = (t.activation - 0.35) * divergence * 0.08;
+    const influence = (t.activation - 0.35) * divergence * biasScale;
     tokens[id] = {
       ...t,
       bias: Math.max(-0.5, Math.min(0.5, t.bias + influence)),
@@ -1679,14 +2805,19 @@ export function applyFeedbackLoop(
     };
     const domId = nextField.dominantTokenId;
     if (divergence < -0.2) {
-      echo(nextField, ['ανασταλτικη-συνενοηση', 'πολυεστιακη-ημιφωτιση'], Math.min(0.65, Math.abs(divergence) * 0.85), tick, 'feedback:negative');
+      if (selfCaused) {
+        echo(nextField, ['ανασταλτικη-συνενοηση', 'πολυεστιακη-ημιφωτιση'], Math.min(0.65, Math.abs(divergence) * 0.85), tick, 'feedback:negative-self');
+      } else {
+        // External surprise heightens watchfulness & entropy awareness rather than self-inhibition
+        echo(nextField, ['πολυεστιακη-ημιφωτιση', 'εντροπικη-πληροφορικοτητα-καθρεπτισμου'], Math.min(0.6, Math.abs(divergence) * 0.78), tick, 'feedback:external-surprise');
+      }
     } else if (divergence > 0.2) {
       echo(nextField, [domId], Math.min(0.55, divergence * 0.75), tick, 'feedback:positive');
     }
   }
 
   const nextInhibition =
-    divergence < -0.25
+    divergence < -0.25 && selfCaused
       ? clamp01(rzx.prefrontal.inhibition + Math.min(0.14, Math.abs(divergence) * 0.18))
       : clamp01(rzx.prefrontal.inhibition - (divergence > 0.25 ? 0.04 : 0));
 
@@ -1704,8 +2835,8 @@ export function applyFeedbackLoop(
     limbic: {
       ...rzx.limbic,
       valence: clamp11(rzx.limbic.valence + emotionalShift),
-      threat: clamp01(rzx.limbic.threat + (divergence < 0 ? -divergence * 0.25 : -0.04)),
-      opportunity: clamp01(rzx.limbic.opportunity + (divergence > 0 ? divergence * 0.22 : -0.03)),
+      threat: clamp01(rzx.limbic.threat + (divergence < 0 ? -divergence * (selfCaused ? 0.25 : 0.3) : -0.04)),
+      opportunity: clamp01(rzx.limbic.opportunity + (divergence > 0 ? divergence * 0.22 : selfCaused ? -0.03 : -0.01)),
     },
     prefrontal: {
       ...rzx.prefrontal,
@@ -1713,7 +2844,7 @@ export function applyFeedbackLoop(
     },
     sharedIntent: {
       ...rzx.sharedIntent,
-      confidence: clamp01(rzx.sharedIntent.confidence + divergence * 0.16),
+      confidence: clamp01(rzx.sharedIntent.confidence + divergence * (selfCaused ? 0.16 : 0.08)),
     },
     lastFeedback,
     dialecticField: nextField,

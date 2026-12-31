@@ -13,6 +13,7 @@
  */
 
 import { hashString } from './rzx';
+import { requestNpcDirective } from './brainCore';
 import {
   ALL_EXTENDED_BUILDINGS,
   CRAFTING_PROCESSES,
@@ -889,7 +890,20 @@ export function stepBuildingUsageAndMaintenance(state: WorldState): void {
         const candidate = state.subjects.find(
           (s) => s.alive && s.homeHubId === occ.hubId && !s.expeditionId && s.energy > 0.35 && s.fatigue < 0.78,
         );
-        if (candidate) candidate.targetPos = { ...occ.pos };
+        if (candidate) {
+          requestNpcDirective(state, candidate, {
+            proposerModule: 'programmableSkills:ruinRepair',
+            actionKind: 'build',
+            intentCategory: 'build',
+            targetId: occ.projectId,
+            targetPos: { ...occ.pos },
+            priority: 0.72,
+            expectedOutcome: 0.78,
+            risk: 0.12,
+            reasonRu: 'восстановление разрушенного здания',
+            forceOnCrisisReflex: true,
+          });
+        }
       }
     }
 
@@ -935,7 +949,18 @@ export function stepBuildingUsageAndMaintenance(state: WorldState): void {
             occ.lastUsedTick = tick;
           } else if (piCfg.temporalOccupancyQueues && !npc.expeditionId && npc.rzx.limbic.threat < 0.5) {
             // Physically navigate fatigued/nighttime resident to their bed instead of expecting accidental proximity!
-            npc.targetPos = { ...occ.pos };
+            requestNpcDirective(state, npc, {
+              proposerModule: 'programmableSkills:housingRest',
+              actionKind: 'rest',
+              intentCategory: 'rest',
+              targetId: occ.projectId,
+              targetPos: { ...occ.pos },
+              priority: 0.74,
+              expectedOutcome: 0.84,
+              risk: 0.08,
+              reasonRu: 'отдых в собственном жилище',
+              forceOnCrisisReflex: true,
+            });
           }
         }
       }

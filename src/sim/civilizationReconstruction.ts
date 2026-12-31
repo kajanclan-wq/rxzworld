@@ -16,14 +16,22 @@
  *  - Phase H: 8-Domain Observatory Snapshot, RZX Causal Trace & Save/Load Migration
  */
 
-import type { Expedition, ExpeditionMissionType, SettlementHub, SpeciesId, Subject, Vec2, WorldState } from './types';
-import { applyFeedbackLoop } from './rzx';
+import type { DiplomaticStance, Expedition, ExpeditionMissionType, SettlementHub, SpeciesId, Subject, Vec2, WorldState } from './types';
+import {
+  commitExecutionFeedback,
+  requestNpcDirective,
+  triggerEmergencyReflex,
+  updateActiveExecutionTarget,
+} from './brainCore';
 import { ensureSettlementEconomy, equipItemFromInventory, executeCraftRecipe, proposeConstructionProject } from './settlementEconomy';
 import { ITEM_CATALOG, RECIPE_CATALOG } from './settlementCatalogs';
 import { demolishBuilding, ensureWorldAutonomyState, repairOrMaintainBuilding } from './worldAutonomyRework';
 import { ensureConstructionSkillsState } from './programmableSkills';
 import { ensureMaterialCultureState } from './materialCulture';
 import { ensurePhysicalEconomy } from './physicalEconomy';
+import { finalizeNpcDeathCleanup } from './physicalCargoAndOwnership';
+import { ensurePoliticsAndArmiesState } from './politicsAndArmies';
+import { distanceToRiver, riverHalfWidth, terrainHeightAt, WATER_LEVEL } from './terrain';
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 const dist2 = (a: Vec2, b: Vec2): number => Math.hypot(a.x - b.x, a.z - b.z);
@@ -316,7 +324,6 @@ export function stepAgeAndBiology(state: WorldState, dt: number): void {
     // Aging NEVER erases accumulated skills (npc.experience preserved intact!)
     // Natural senescence death only beyond species max age
     if (sp !== 'undead' && prof.ageYears >= sched.naturalMaxAge) {
-      npc.alive = false;
       npc.deathInfo = {
         tick: state.tick,
         cause: `старость (${Math.round(prof.ageYears)} лет)`,
@@ -327,6 +334,7 @@ export function stepAgeAndBiology(state: WorldState, dt: number): void {
         formerHomeHubId: npc.homeHubId,
         postDeathLog: [],
       };
+      finalizeNpcDeathCleanup(state, npc, `старость (${Math.round(prof.ageYears)} лет)`);
       civ.telemetry.naturalAgeDeaths += 1;
     }
   }
@@ -452,6 +460,7 @@ export interface FoundingEffort {
   startedTick: number;
   hubId?: string;
   reasonRu: string;
+  isIndependentGroup?: boolean;
 }
 
 // ============================================================================
@@ -558,12 +567,16 @@ export interface CivilizationTelemetry {
   becameIndependent: number;
   displacedCount: number;
   settlementsFounded: number;
+  independentFoundingAttempts?: number;
+  independentSettlementsFounded?: number;
   settlementsAbandoned: number;
   settlementsRecolonized: number;
   settlementsArchived: number;
   autonomousExpeditionsProposed: number;
   autonomousExpeditionsLaunched: number;
   autonomousExpeditionsRefused: number;
+  consentRefusals?: number;
+  consentAcceptances?: number;
   expeditionRejectionReasons: Record<string, number>;
   expeditionsAutonomousDetach: number;
   infraRepairsAssigned: number;
@@ -870,14 +883,17 @@ export function handleSettlementCollapse(state: WorldState, hub: SettlementHub, 
     civ.demographicRoles[s.id] = 'displaced';
     civ.telemetry.displacedCount += 1;
     displaced += 1;
-    s.rzx = applyFeedbackLoop(
-      s.rzx,
-      state.tick,
-      0.72,
-      0.2,
-      `утрачено поселение «${hub.name}»: ${reasonRu}`,
-      state.ablation.feedbackEnabled,
-    );
+    commitExecutionFeedback(state, s, {
+      expected: 0.72,
+      actual: 0.2,
+      outcomeKind: 'world_surprise',
+      selfCaused: false,
+      externalFactor: `утрата поселения «${hub.name}»: ${reasonRu}`,
+      actionKind: 'seek-shelter',
+      intentCategory: 'shelter',
+      note: `утрачено поселение «${hub.name}»: ${reasonRu}`,
+      location: { ...hub.pos },
+    });
     civ.migrationEvents.push({
       tick: state.tick,
       npcId: s.id,
@@ -890,10 +906,18 @@ export function handleSettlementCollapse(state: WorldState, hub: SettlementHub, 
       .filter((h) => h.id !== hub.id && (civ.hubLifecycle[h.id]?.status ?? 'active') === 'active' && h.factionId === s.factionId)
       .sort((a, b) => dist2(a.pos, s.pos) - dist2(b.pos, s.pos))[0];
     if (altHub) {
-      s.targetPos = { ...altHub.pos };
+      triggerEmergencyReflex(state, s, 'civilization:collapseDisplacement', 'migrate', 'retreat', { ...altHub.pos }, `эвакуация в «${altHub.name}»`);
     } else {
       const ang = hashNum(`${state.tick}:${s.id}:escape`) * Math.PI * 2;
-      s.targetPos = { x: s.pos.x + Math.cos(ang) * 90, z: s.pos.z + Math.sin(ang) * 90 };
+      triggerEmergencyReflex(
+        state,
+        s,
+        'civilization:collapseEscape',
+        'withdraw',
+        'retreat',
+        { x: s.pos.x + Math.cos(ang) * 90, z: s.pos.z + Math.sin(ang) * 90 },
+        'уход из разрушенного поселения',
+      );
     }
   }
   const lc = civ.hubLifecycle[hub.id] ?? { status: 'active' as HubLifecycleStatus, emptyTicks: 0, peakPop: displaced };
@@ -938,14 +962,41 @@ export function evaluateIndividualMigration(state: WorldState, npc: Subject): Mi
   const home = state.hubs.find((h) => h.id === npc.homeHubId);
   const sp: SpeciesId = npc.species ?? npc.biology?.species ?? 'human';
 
-  // Displaced or independent NPCs actively look for a viable surviving hub to join!
-  if (role === 'displaced' || role === 'independent' || !home) {
+  // Already part of an active organic founding effort -> do NOT pull them back into an existing hub!
+  const inActiveFounding = civ.foundingEfforts.some(
+    (e) => e.stage !== 'established' && e.stage !== 'abandoned' && e.memberIds.includes(npc.id),
+  );
+  if (inActiveFounding) return null;
+
+  // Displaced or struggling independent NPCs seek refuge in a viable surviving hub (including newly founded independent ones!).
+  // Healthy, self-driven independent/settler NPCs remain autonomous so they can coalesce and found their own settlement!
+  if (role === 'displaced' || !home || (role === 'independent' && (npc.energy < 0.42 || npc.rzx.limbic.threat > 0.68))) {
     const candidate = state.hubs
       .filter((h) => h.id !== npc.homeHubId && (civ.hubLifecycle[h.id]?.status ?? 'active') === 'active')
-      .filter((h) => h.factionId === npc.factionId || (h.stores.grain ?? 0) >= 8)
-      .sort((a, b) => dist2(a.pos, npc.pos) - dist2(b.pos, npc.pos))[0];
+      .filter((h) => {
+        if (role === 'displaced' && (h.factionId === npc.factionId || dist2(h.pos, npc.pos) <= 36)) return true;
+        const cCrowd = evaluateHubOvercrowding(state, h);
+        return !cCrowd.overcrowded && (h.factionId === npc.factionId || h.isEmergent || (h.stores.grain ?? 0) >= 8);
+      })
+      .sort((a, b) => {
+        const aCrowd = evaluateHubOvercrowding(state, a).overcrowded ? 1 : 0;
+        const bCrowd = evaluateHubOvercrowding(state, b).overcrowded ? 1 : 0;
+        if (aCrowd !== bCrowd && dist2(a.pos, npc.pos) > 36 && dist2(b.pos, npc.pos) > 36) return aCrowd - bCrowd;
+        return dist2(a.pos, npc.pos) - dist2(b.pos, npc.pos);
+      })[0];
     if (candidate) {
-      npc.targetPos = { ...candidate.pos };
+      requestNpcDirective(state, npc, {
+        proposerModule: 'civilization:displacedJoin',
+        actionKind: 'migrate',
+        intentCategory: 'explore',
+        targetId: candidate.id,
+        targetPos: { ...candidate.pos },
+        priority: 0.78,
+        expectedOutcome: 0.76,
+        risk: 0.16,
+        reasonRu: `поиск убежища в «${candidate.name}»`,
+        forceOnCrisisReflex: true,
+      });
       if (dist2(npc.pos, candidate.pos) <= 32) {
         const fromId = npc.homeHubId;
         const wasAbandoned = (civ.hubLifecycle[candidate.id]?.status ?? 'active') === 'abandoned';
@@ -972,29 +1023,58 @@ export function evaluateIndividualMigration(state: WorldState, npc: Subject): Mi
     }
     return null;
   }
+  if (role === 'independent' || role === 'settler') return null;
 
-  // Affiliated NPC evaluates leaving through RZX motivation (stress/threat/hunger/distrust/overcrowding)
+  // Preserve minimal core of 4 living residents in small hubs unless starving/under acute threat
+  const hubAlive = state.subjects.filter((s) => s.alive && s.homeHubId === home.id && !s.expeditionId).length;
   const crowd = evaluateHubOvercrowding(state, home);
   const threat = npc.rzx.limbic.threat;
   const hunger = sp === 'undead' ? 0 : 1 - npc.energy;
   const distrust = 1 - (npc.loyalty ?? 0.7);
+  const inSchism = (state.schismGroups ?? []).some(
+    (g) => g.hubId === home.id && g.status !== 'resolved' && g.memberIds.includes(npc.id),
+  );
+  const crowdPressure = crowd.overcrowded ? 0.24 + Math.min(0.24, Math.max(0, crowd.ratio - 1.1) * 0.14) : 0;
+  const prospectAmbition = npc.rzx.limbic.opportunity * 0.14 + npc.rzx.prefrontal.horizon * 0.08;
   const leaveScore =
-    threat * 0.34 +
-    hunger * 0.3 +
-    distrust * 0.25 +
-    (crowd.overcrowded ? 0.28 : 0) +
-    (npc.rzx.limbic.valence < -0.35 ? 0.18 : 0);
+    threat * 0.28 +
+    hunger * 0.26 +
+    distrust * 0.28 +
+    crowdPressure +
+    (inSchism ? 0.24 : 0) +
+    (npc.rzx.limbic.valence < -0.25 ? 0.14 : 0) +
+    prospectAmbition;
 
-  if (leaveScore < 0.76) return null;
+  const totalAlive = state.subjects.filter((s) => s.alive).length;
+  const currentIndep = state.subjects.filter((s) => s.alive && civ.demographicRoles[s.id] === 'independent').length;
+  if (hubAlive <= 5 && threat < 0.7 && hunger < 0.65) return null;
+  if (leaveScore < 0.66) return null;
+  if (currentIndep >= Math.max(8, Math.floor(totalAlive * 0.16)) && threat < 0.7 && hunger < 0.65) return null;
 
-  const alt = state.hubs
-    .filter((h) => h.id !== home.id && (civ.hubLifecycle[h.id]?.status ?? 'active') === 'active' && h.factionId === npc.factionId)
-    .filter((h) => (h.stores.grain ?? 0) > (home.stores.grain ?? 0))
-    .sort((a, b) => dist2(a.pos, npc.pos) - dist2(b.pos, npc.pos))[0];
+  // Check if there is a clearly less crowded friendly settlement to join, OR if NPC prefers independence
+  const prefersIndependence =
+    distrust >= 0.35 || inSchism || (crowd.overcrowded && npc.rzx.limbic.opportunity >= 0.45);
+  const alt = !prefersIndependence
+    ? state.hubs
+        .filter((h) => h.id !== home.id && (civ.hubLifecycle[h.id]?.status ?? 'active') === 'active' && h.factionId === npc.factionId)
+        .filter((h) => !evaluateHubOvercrowding(state, h).overcrowded && (h.stores.grain ?? 0) > (home.stores.grain ?? 0))
+        .sort((a, b) => dist2(a.pos, npc.pos) - dist2(b.pos, npc.pos))[0]
+    : undefined;
 
   if (alt) {
     civ.demographicRoles[npc.id] = 'settler';
-    npc.targetPos = { ...alt.pos };
+    requestNpcDirective(state, npc, {
+      proposerModule: 'civilization:individualMigration',
+      actionKind: 'migrate',
+      intentCategory: 'explore',
+      targetId: alt.id,
+      targetPos: { ...alt.pos },
+      priority: 0.8,
+      expectedOutcome: 0.74,
+      risk: 0.2,
+      reasonRu: `переселение в «${alt.name}»`,
+      forceOnCrisisReflex: true,
+    });
     civ.telemetry.migrationsLeave += 1;
     const ev: MigrationEvent = {
       tick: state.tick,
@@ -1017,16 +1097,44 @@ export function evaluateIndividualMigration(state: WorldState, npc: Subject): Mi
     return ev;
   }
 
+  // Pack real personal travel rations from home hub if physically nearby (zero free magic resources!)
+  if (dist2(npc.pos, home.pos) <= home.radius + 28) {
+    if (sp !== 'undead' && home.stores.grain >= 8 && npc.pack.grain < 3) {
+      const takeG = Math.min(3, Math.floor(home.stores.grain * 0.15));
+      if (takeG > 0) {
+        home.stores.grain -= takeG;
+        npc.pack.grain += takeG;
+      }
+    }
+    if (home.stores.timber >= 8 && npc.pack.timber < 3) {
+      const takeT = Math.min(3, Math.floor(home.stores.timber * 0.15));
+      if (takeT > 0) {
+        home.stores.timber -= takeT;
+        npc.pack.timber += takeT;
+      }
+    }
+  }
+
   civ.demographicRoles[npc.id] = 'independent';
   civ.telemetry.becameIndependent += 1;
+  civ.telemetry.migrationsLeave += 1;
   const ang = hashNum(`${state.tick}:${npc.id}:indep`) * Math.PI * 2;
-  npc.targetPos = { x: npc.pos.x + Math.cos(ang) * 75, z: npc.pos.z + Math.sin(ang) * 75 };
+  requestNpcDirective(state, npc, {
+    proposerModule: 'civilization:becomeIndependent',
+    actionKind: 'observe',
+    intentCategory: 'explore',
+    targetPos: { x: npc.pos.x + Math.cos(ang) * 70, z: npc.pos.z + Math.sin(ang) * 70 },
+    priority: 0.78,
+    expectedOutcome: 0.68,
+    risk: 0.26,
+    reasonRu: crowd.overcrowded ? 'выход в автономию из-за перенаселения' : 'выход в автономию по RZX-мотиву',
+  });
   const ev: MigrationEvent = {
     tick: state.tick,
     npcId: npc.id,
     fromHubId: home.id,
     kind: 'independent',
-    reasonRu: `выход в автономию (score=${leaveScore.toFixed(2)})`,
+    reasonRu: `выход в автономию (score=${leaveScore.toFixed(2)}, over=${crowd.overcrowded})`,
   };
   civ.migrationEvents.push(ev);
   return ev;
@@ -1040,15 +1148,22 @@ export function startOrganicSettlementFounding(
   founders: Subject[],
   targetPos: Vec2,
   reasonRu: string,
+  options: { isIndependentGroup?: boolean } = {},
 ): FoundingEffort | null {
-  const living = founders.filter((f) => f.alive);
+  const living = founders.filter((f) => f.alive && !f.expeditionId && !f.pilotingTransportId);
   if (living.length < 2) return null;
   const civ = ensureCivilizationState(state);
-  const leader = living[0];
+  // Elect most influential / highest-horizon founder as organic group leader
+  const sorted = [...living].sort(
+    (a, b) =>
+      ((b.influence ?? 0) + b.rzx.prefrontal.horizon * 0.4) -
+      ((a.influence ?? 0) + a.rzx.prefrontal.horizon * 0.4),
+  );
+  const leader = sorted[0];
   const sp: SpeciesId = leader.species ?? leader.biology?.species ?? 'human';
 
   // Anti-spam check: ensure minimum spacing from existing active hubs & ongoing efforts
-  const tooCloseHub = state.hubs.some((h) => dist2(h.pos, targetPos) < 68);
+  const tooCloseHub = state.hubs.some((h) => h.lifecycleStatus !== 'ruins' && dist2(h.pos, targetPos) < 68);
   const tooCloseEffort = civ.foundingEfforts.some(
     (e) => e.stage !== 'established' && e.stage !== 'abandoned' && dist2(e.targetPos, targetPos) < 68,
   );
@@ -1057,18 +1172,31 @@ export function startOrganicSettlementFounding(
   const eff: FoundingEffort = {
     id: `found-${state.nextId++}`,
     leaderId: leader.id,
-    memberIds: living.map((f) => f.id),
-    factionId: leader.factionId ?? 'faction-player',
+    memberIds: sorted.map((f) => f.id),
+    factionId: options.isIndependentGroup ? `faction-indep-${state.nextId++}` : (leader.factionId ?? 'faction-player'),
     species: sp,
     targetPos: { ...targetPos },
-    stage: 'traveling',
-    progress: 0.1,
+    stage: options.isIndependentGroup ? 'gathering' : 'traveling',
+    progress: 0.08,
     startedTick: state.tick,
     reasonRu,
+    isIndependentGroup: Boolean(options.isIndependentGroup),
   };
-  for (const f of living) {
+  for (const f of sorted) {
     civ.demographicRoles[f.id] = 'settler';
-    f.targetPos = { ...targetPos };
+    requestNpcDirective(state, f, {
+      proposerModule: 'civilization:organicFounding',
+      actionKind: 'observe',
+      intentCategory: 'build',
+      targetId: eff.id,
+      targetPos: { ...targetPos },
+      priority: 0.82,
+      expectedOutcome: 0.75,
+      risk: 0.22,
+      reasonRu: `основание общины: ${reasonRu}`,
+      interruptible: false,
+      forceOnCrisisReflex: true,
+    });
   }
   civ.foundingEfforts.push(eff);
   pushCivTrace(civ, {
@@ -1076,14 +1204,99 @@ export function startOrganicSettlementFounding(
     domain: 'settlement',
     actorId: leader.id,
     stimulus: reasonRu,
-    decision: `основание новой общины (${living.length} уч.)`,
-    outcome: 'этап: traveling (без мгновенных зданий)',
+    decision: `основание новой общины (${sorted.length} уч., независ=${Boolean(options.isIndependentGroup)})`,
+    outcome: `этап: ${eff.stage} (без мгновенных зданий)`,
   });
   return eff;
 }
 
+function findDryFrontierSite(state: WorldState, originPos: Vec2, seedStr: string, minRad = 85, maxRad = 210): Vec2 | null {
+  const baseAng = hashNum(seedStr) * Math.PI * 2;
+  const maxHalf = (state.activeMapHalf ?? 1400) * 0.92;
+  for (let i = 0; i < 16; i++) {
+    const ang = baseAng + i * 2.3999632;
+    const rad = minRad + ((i * 5 + Math.floor(hashNum(`${seedStr}:${i}`) * 11)) % 11) * ((maxRad - minRad) / 10);
+    const cand: Vec2 = {
+      x: Math.round(Math.max(-maxHalf, Math.min(maxHalf, originPos.x + Math.cos(ang) * rad))),
+      z: Math.round(Math.max(-maxHalf, Math.min(maxHalf, originPos.z + Math.sin(ang) * rad))),
+    };
+    const h = terrainHeightAt(cand.x, cand.z);
+    if (h < WATER_LEVEL + 1.2 || h > 19) continue;
+    if (distanceToRiver(cand.x, cand.z) - riverHalfWidth(cand.x) < 5.5) continue;
+    const nearHub = state.hubs.some((hb) => hb.lifecycleStatus !== 'ruins' && dist2(hb.pos, cand) < 78);
+    if (nearHub) continue;
+    return cand;
+  }
+  return null;
+}
+
+/**
+ * Independent & schism groups voluntarily coalesce, gather real starter supplies,
+ * select a dry frontier site, and launch an organic settlement founding effort —
+ * completely independent of existing settlement leaders or factions!
+ */
+export function stepIndependentGroupFormationAndFounding(state: WorldState): void {
+  const civ = ensureCivilizationState(state);
+  const activeEfforts = civ.foundingEfforts.filter((e) => e.stage !== 'established' && e.stage !== 'abandoned');
+  if (activeEfforts.length >= 4) return;
+
+  const busyIds = new Set<string>();
+  for (const e of activeEfforts) for (const mid of e.memberIds) busyIds.add(mid);
+
+  // Eligible independent/displaced/schism founders (must be alive, healthy enough, not on official expedition)
+  const schismMemberIds = new Set<string>();
+  for (const grp of state.schismGroups ?? []) {
+    if (grp.status !== 'resolved' && grp.memberIds.length >= 2) {
+      for (const mid of grp.memberIds) schismMemberIds.add(mid);
+    }
+  }
+  const pool = state.subjects.filter((s) => {
+    if (!s.alive || s.expeditionId || s.pilotingTransportId || busyIds.has(s.id)) return false;
+    if (s.energy < 0.36 || s.integrity < 0.45) return false;
+    const role = civ.demographicRoles[s.id];
+    return role === 'independent' || role === 'displaced' || schismMemberIds.has(s.id);
+  });
+  if (pool.length < 2) return;
+
+  // Group compatible nearby independent peers (physical proximity <= 140m, mutual non-hostility)
+  const used = new Set<string>();
+  for (const seedNpc of pool) {
+    if (used.has(seedNpc.id)) continue;
+    const seedSp = seedNpc.species ?? seedNpc.biology?.species ?? 'human';
+    const companions = pool
+      .filter((o) => {
+        if (o.id === seedNpc.id || used.has(o.id)) return false;
+        const oSp = o.species ?? o.biology?.species ?? 'human';
+        if (oSp !== seedSp && (seedSp === 'undead' || oSp === 'undead')) return false;
+        const trust = seedNpc.relations[o.id]?.trust ?? 0.45;
+        return dist2(seedNpc.pos, o.pos) <= 140 && trust >= 0.28;
+      })
+      .sort((a, b) => dist2(seedNpc.pos, a.pos) - dist2(seedNpc.pos, b.pos))
+      .slice(0, 3);
+    if (companions.length < 1) continue;
+
+    const group = [seedNpc, ...companions];
+    const site = findDryFrontierSite(state, seedNpc.pos, `${state.seed}:${seedNpc.id}:${state.tick}:indepSite`, 85, 220);
+    if (!site) continue;
+
+    civ.telemetry.independentFoundingAttempts = (civ.telemetry.independentFoundingAttempts ?? 0) + 1;
+    const eff = startOrganicSettlementFounding(
+      state,
+      group,
+      site,
+      schismMemberIds.has(seedNpc.id) ? 'раскольная группа ушла основать вольное поселение' : 'независимая группа переселенцев',
+      { isIndependentGroup: true },
+    );
+    if (eff) {
+      for (const m of group) used.add(m.id);
+      if (activeEfforts.length + 1 >= 6) break;
+    }
+  }
+}
+
 export function stepFoundingEfforts(state: WorldState): void {
   const civ = ensureCivilizationState(state);
+  const pe = ensurePhysicalEconomy(state);
   for (const eff of civ.foundingEfforts) {
     if (eff.stage === 'established' || eff.stage === 'abandoned') continue;
     const members = eff.memberIds.map((id) => state.subjects.find((s) => s.id === id && s.alive)).filter((x): x is Subject => Boolean(x));
@@ -1092,10 +1305,76 @@ export function stepFoundingEfforts(state: WorldState): void {
       eff.reasonRu = 'нет выживших основателей';
       continue;
     }
+
+    // Physical gathering stage: independent settlers gather ONLY real local resources (trees/hub stores) — ZERO magic conjuring!
+    if (eff.stage === 'gathering') {
+      const needTimber = eff.species === 'undead' ? 0 : 4;
+      const needGrain = eff.species === 'undead' ? 0 : 3;
+      let totalTimber = members.reduce((sum, m) => sum + m.pack.timber, 0);
+      let totalGrain = members.reduce((sum, m) => sum + m.pack.grain, 0);
+      for (const m of members.slice(0, 3)) {
+        if (totalTimber < needTimber) {
+          const nearbyTree = pe.trees.find((tr) => tr.state !== 'felled' && tr.woodStock >= 1.5 && dist2(tr.pos, m.pos) <= 260);
+          if (nearbyTree) {
+            const cut = Math.min(2, nearbyTree.woodStock);
+            nearbyTree.woodStock = Number((nearbyTree.woodStock - cut).toFixed(2));
+            if (nearbyTree.woodStock <= 0.1) nearbyTree.state = 'felled';
+            m.pack.timber = Number((m.pack.timber + cut).toFixed(2));
+            m.fatigue = clamp01(m.fatigue + 0.03);
+            totalTimber += cut;
+          } else {
+            const nearTimberHub = state.hubs.find((h) => h.stores.timber >= 4 && dist2(h.pos, m.pos) <= h.radius + 48);
+            if (nearTimberHub) {
+              const take = Math.min(2, Math.floor(nearTimberHub.stores.timber * 0.2));
+              if (take > 0) {
+                nearTimberHub.stores.timber -= take;
+                m.pack.timber = Number((m.pack.timber + take).toFixed(2));
+                totalTimber += take;
+              }
+            }
+          }
+        }
+        if (totalGrain < needGrain) {
+          const nearGrainHub = state.hubs.find((h) => h.stores.grain >= 6 && dist2(h.pos, m.pos) <= h.radius + 48);
+          if (nearGrainHub) {
+            const take = Math.min(2, Math.floor(nearGrainHub.stores.grain * 0.15));
+            if (take > 0) {
+              nearGrainHub.stores.grain -= take;
+              m.pack.grain = Number((m.pack.grain + take).toFixed(2));
+              totalGrain += take;
+            }
+          }
+        }
+      }
+      eff.progress = clamp01(eff.progress + 0.08);
+      if (totalTimber >= needTimber && totalGrain >= needGrain) {
+        eff.stage = 'traveling';
+        eff.progress = 0.22;
+        for (const m of members) {
+          updateActiveExecutionTarget(m, { ...eff.targetPos }, eff.id);
+        }
+      } else if (state.tick - eff.startedTick >= 48) {
+        if (eff.species === 'undead' || (totalTimber >= 2 && totalGrain >= 1)) {
+          eff.stage = 'traveling';
+          eff.progress = 0.22;
+          for (const m of members) {
+            updateActiveExecutionTarget(m, { ...eff.targetPos }, eff.id);
+          }
+        } else {
+          eff.stage = 'abandoned';
+          eff.reasonRu = 'не удалось собрать реальные древесину и припасы для основания поселения';
+          for (const m of members) {
+            if (civ.demographicRoles[m.id] === 'settler') civ.demographicRoles[m.id] = 'independent';
+          }
+        }
+      }
+      continue;
+    }
+
     const arrived = members.filter((m) => dist2(m.pos, eff.targetPos) <= 28);
     if (eff.stage === 'traveling') {
       for (const m of members) {
-        if (dist2(m.pos, eff.targetPos) > 20) m.targetPos = { ...eff.targetPos };
+        if (dist2(m.pos, eff.targetPos) > 20) updateActiveExecutionTarget(m, { ...eff.targetPos }, eff.id);
       }
       if (arrived.length > 0) {
         eff.stage = 'securing_supplies';
@@ -1121,45 +1400,128 @@ export function stepFoundingEfforts(state: WorldState): void {
       const carryGrain = Number(members.reduce((s, m) => s + m.pack.grain, 0).toFixed(1));
       const carryTimber = Number(members.reduce((s, m) => s + m.pack.timber, 0).toFixed(1));
       const carryWater = Number(members.reduce((s, m) => s + m.pack.water, 0).toFixed(1));
+      const leaderObj = members.find((m) => m.id === eff.leaderId) ?? members[0];
+
+      // Independent groups form their own autonomous faction & political leadership!
+      let finalFactionId = eff.factionId;
+      if (eff.isIndependentGroup) {
+        const existingFac = state.factions.find((f) => f.id === finalFactionId);
+        if (!existingFac) {
+          const diplomacy: Record<string, DiplomaticStance> = {};
+          for (const f of state.factions) {
+            diplomacy[f.id] = 'neutral';
+            if (!f.diplomacy) f.diplomacy = {};
+            f.diplomacy[finalFactionId] = 'neutral';
+          }
+          state.factions.push({
+            id: finalFactionId,
+            name: eff.species === 'orc' ? `Вольная орда ${state.hubs.length + 1}` : eff.species === 'elf' ? `Вольный круг ${state.hubs.length + 1}` : `Вольная община ${state.hubs.length + 1}`,
+            color: eff.species === 'orc' ? '#b85c28' : eff.species === 'elf' ? '#3a9b7e' : '#7b8fa8',
+            control: 'autonomous',
+            capitalHubId: hubId,
+            leaderId: leaderObj.id,
+            hubIds: [hubId],
+            memberIds: members.map((m) => m.id),
+            aggression: eff.species === 'orc' ? 0.55 : eff.species === 'undead' ? 0.5 : 0.28,
+            cohesion: 0.72,
+            loyaltyToPlayer: 0.35,
+            grainHeld: carryGrain,
+            kills: 0,
+            formedTick: state.tick,
+            motto: eff.reasonRu || 'Вольное поселение новых земель',
+            diplomacy,
+            primarySpecies: eff.species,
+          });
+        }
+      }
+
       const newHub: SettlementHub = {
         id: hubId,
-        name: eff.species === 'orc' ? `Стоянка ${state.hubs.length + 1}` : eff.species === 'elf' ? `Роща ${state.hubs.length + 1}` : `Поселок ${state.hubs.length + 1}`,
+        name: eff.species === 'orc' ? `Стоянка ${state.hubs.length + 1}` : eff.species === 'elf' ? `Роща ${state.hubs.length + 1}` : `Слобода ${state.hubs.length + 1}`,
         kind: 'outpost',
         pos: { ...eff.targetPos },
         radius: 14,
-        stores: { grain: Math.max(0, carryGrain), timber: Math.max(0, carryTimber), stone: 0, water: Math.max(0, carryWater), tools: 0 },
-        productionRate: {},
-        shelterLevel: 0.15,
-        beaconLit: false,
-        beaconFuel: 0.2,
-        constructionProgress: 0.2,
+        stores: { grain: Math.max(0, carryGrain), timber: Math.max(0, carryTimber), stone: 0, water: Math.max(4, carryWater), tools: 0 },
+        productionRate: { grain: 0.1, timber: 0.12, water: 0.15 },
+        shelterLevel: 0.24,
+        beaconLit: eff.species !== 'undead',
+        beaconFuel: 0.35,
+        constructionProgress: 0.25,
         scaffoldingActive: false,
-        description: `Основано ${members.length} переселенцами без мгновенных построек.`,
+        description: `Основано ${members.length} ${eff.isIndependentGroup ? 'независимыми переселенцами' : 'переселенцами'} без мгновенных построек.`,
         isEmergent: true,
         foundedTick: state.tick,
-        factionId: eff.factionId,
+        factionId: finalFactionId,
         foundingSpecies: eff.species,
+        leaderId: leaderObj.id,
         lifecycleStatus: 'founded',
       };
       state.hubs.push(newHub);
+      leaderObj.influence = Math.max(leaderObj.influence ?? 0, 0.55);
       for (const m of members) {
         m.homeHubId = hubId;
+        m.factionId = finalFactionId;
+        m.loyalty = Math.max(0.65, m.loyalty ?? 0.65);
         m.pack.grain = 0;
         m.pack.timber = 0;
         m.pack.water = 0;
         civ.demographicRoles[m.id] = 'affiliated';
       }
+      // Invite up to 2 nearby independent/displaced peers within 150m to migrate to the newborn settlement
+      const nearbyInvitees = state.subjects
+        .filter(
+          (s) =>
+            s.alive &&
+            !s.expeditionId &&
+            !eff.memberIds.includes(s.id) &&
+            (civ.demographicRoles[s.id] === 'independent' || civ.demographicRoles[s.id] === 'displaced') &&
+            dist2(s.pos, newHub.pos) <= 150,
+        )
+        .slice(0, 2);
+      for (const inv of nearbyInvitees) {
+        requestNpcDirective(state, inv, {
+          proposerModule: 'civilization:newSettlementInvite',
+          actionKind: 'migrate',
+          intentCategory: 'explore',
+          targetId: hubId,
+          targetPos: { ...newHub.pos },
+          priority: 0.76,
+          expectedOutcome: 0.74,
+          risk: 0.16,
+          reasonRu: `приглашение в новую общину «${newHub.name}»`,
+        });
+      }
+
+      // Register newborn settlement into politics, economy & storages immediately
+      const pa = ensurePoliticsAndArmiesState(state);
+      ensureSettlementEconomy(state);
+      ensurePhysicalEconomy(state);
+      const newPs = pa.settlements[hubId];
+      if (newPs) {
+        newPs.leaderId = leaderObj.id;
+        for (const other of state.hubs) {
+          if (other.id !== hubId && dist2(other.pos, newHub.pos) <= 220) {
+            if (!newPs.knownHubIds.includes(other.id)) newPs.knownHubIds.push(other.id);
+            const oPs = pa.settlements[other.id];
+            if (oPs && !oPs.knownHubIds.includes(hubId)) oPs.knownHubIds.push(hubId);
+          }
+        }
+      }
+
       civ.hubLifecycle[hubId] = { status: 'active', emptyTicks: 0, peakPop: members.length };
       eff.hubId = hubId;
       eff.stage = 'established';
       eff.progress = 1;
       civ.telemetry.settlementsFounded += 1;
+      if (eff.isIndependentGroup) {
+        civ.telemetry.independentSettlementsFounded = (civ.telemetry.independentSettlementsFounded ?? 0) + 1;
+      }
       pushCivTrace(civ, {
         tick: state.tick,
         domain: 'settlement',
-        actorId: eff.leaderId,
+        actorId: leaderObj.id,
         stimulus: 'завершены этапы основания',
-        decision: `создана община «${newHub.name}»`,
+        decision: `создана ${eff.isIndependentGroup ? 'независимая ' : ''}община «${newHub.name}» (лидер: ${leaderObj.name})`,
         outcome: `жителей=${members.length}, перенесено зерна=${carryGrain}, дерева=${carryTimber}`,
       });
     }
@@ -1167,7 +1529,7 @@ export function stepFoundingEfforts(state: WorldState): void {
 }
 
 // ============================================================================
-// PHASE C: AUTONOMOUS EXPEDITIONS & LOSS-OF-CONTACT RESILIENCE
+// PHASE C: AUTONOMOUS EXPEDITIONS, RZX CONSENT & LOSS-OF-CONTACT RESILIENCE
 // ============================================================================
 
 export type ExpeditionCreatorFn = (
@@ -1176,17 +1538,80 @@ export type ExpeditionCreatorFn = (
   targetPos: Vec2,
   name: string,
   missionType: ExpeditionMissionType,
-  options?: { actor?: 'player' | 'ai'; reason?: string; minMembers?: number },
+  options?: {
+    actor?: 'player' | 'ai';
+    reason?: string;
+    minMembers?: number;
+    preferredMemberIds?: string[];
+    outFailure?: { reason: string };
+  },
 ) => Expedition | null;
+
+/**
+ * Genuine RZX participant consent evaluation for an expedition invitation.
+ * Returns { accepted, reason } based on real overcrowding, ambition, trust in organizer,
+ * fear/threat, fatigue, and home attachment — never decorative!
+ */
+export function evaluateExpeditionParticipantConsent(
+  initiator: Subject,
+  candidate: Subject,
+  missionType: ExpeditionMissionType,
+  crowd: { overcrowded: boolean; ratio: number },
+  hubHungry: boolean,
+): { accepted: boolean; score: number; refusalReason?: string } {
+  if (candidate.energy < 0.42 || candidate.integrity < 0.55) {
+    return { accepted: false, score: 0, refusalReason: 'low_energy_or_wounded' };
+  }
+  const trustInInit = candidate.relations[initiator.id]?.trust ?? 0.5;
+  const initAuthority = Math.min(0.25, (initiator.influence ?? 0.25) * 0.35);
+  const crowdDrive = crowd.overcrowded ? 0.22 + Math.min(0.22, Math.max(0, crowd.ratio - 1.1) * 0.14) : 0;
+  const hungerDrive = hubHungry ? 0.16 : 0;
+  const rzxDrive =
+    candidate.rzx.limbic.opportunity * 0.24 +
+    candidate.rzx.prefrontal.horizon * 0.16 +
+    (missionType === 'recon' ? 0.12 : 0);
+  const loyaltySupport = (candidate.loyalty ?? 0.65) * 0.16;
+
+  const fearPenalty = candidate.rzx.limbic.threat * (missionType === 'colonization' ? 0.36 : 0.28);
+  const fatiguePenalty = candidate.fatigue * 0.25;
+  const distrustPenalty = Math.max(0, 0.45 - trustInInit) * 0.45;
+  const comfortAttachment = !crowd.overcrowded && !hubHungry ? 0.14 : 0;
+
+  const score = Number(
+    (trustInInit * 0.28 + initAuthority + crowdDrive + hungerDrive + rzxDrive + loyaltySupport - fearPenalty - fatiguePenalty - distrustPenalty - comfortAttachment).toFixed(3),
+  );
+  const threshold = missionType === 'colonization' ? 0.42 : 0.36;
+  if (score >= threshold) return { accepted: true, score };
+
+  // Record specific, meaningful refusal cause so next attempts can adapt!
+  if (fearPenalty >= 0.2) return { accepted: false, score, refusalReason: 'refused_high_fear' };
+  if (distrustPenalty >= 0.1) return { accepted: false, score, refusalReason: 'refused_low_trust' };
+  if (fatiguePenalty >= 0.15) return { accepted: false, score, refusalReason: 'refused_fatigue' };
+  return { accepted: false, score, refusalReason: 'refused_home_attachment' };
+}
 
 export function stepAutonomousExpeditionsCycle(
   state: WorldState,
   createExpFn: ExpeditionCreatorFn,
 ): void {
   const civ = ensureCivilizationState(state);
-  const reject = (reason: string) => {
+  const refusalMemHolder = state as unknown as {
+    __hubExpRefusalMem?: Record<string, { lastReason: string; lastTick: number; count: number }>;
+  };
+  refusalMemHolder.__hubExpRefusalMem ??= {};
+  const refusalMem = refusalMemHolder.__hubExpRefusalMem;
+
+  const reject = (reason: string, hubId?: string) => {
     civ.telemetry.autonomousExpeditionsRefused += 1;
     civ.telemetry.expeditionRejectionReasons[reason] = (civ.telemetry.expeditionRejectionReasons[reason] ?? 0) + 1;
+    if (hubId) {
+      const prev = refusalMem[hubId];
+      refusalMem[hubId] = {
+        lastReason: reason,
+        lastTick: state.tick,
+        count: prev && prev.lastReason === reason ? prev.count + 1 : 1,
+      };
+    }
   };
 
   // Loss-of-contact resilience: far expeditions with broken origin hub detach autonomously instead of dying
@@ -1197,7 +1622,7 @@ export function stepAutonomousExpeditionsCycle(
     if (originDead && (exp.distance ?? 0) > 180) {
       const members = exp.memberIds.map((id) => state.subjects.find((s) => s.id === id && s.alive)).filter((x): x is Subject => Boolean(x));
       if (members.length >= 2) {
-        startOrganicSettlementFounding(state, members, exp.targetPos, 'потеря связи с исходным поселением — автономный лагерь');
+        startOrganicSettlementFounding(state, members, exp.targetPos, 'потеря связи с исходным поселением — автономный лагерь', { isIndependentGroup: true });
         civ.telemetry.expeditionsAutonomousDetach += 1;
       }
       exp.status = 'completed';
@@ -1211,59 +1636,125 @@ export function stepAutonomousExpeditionsCycle(
     if (residents.length < 5) continue;
 
     const crowd = evaluateHubOvercrowding(state, hub);
-    const activeFromHub = (state.expeditions ?? []).filter((e) => e.originHubId === hub.id && e.status === 'traveling').length;
+    const activeFromHub = (state.expeditions ?? []).filter((e) => e.originHubId === hub.id && (e.status === 'traveling' || e.status === 'building')).length;
     if (activeFromHub >= 2) continue;
 
-    const hungry = (hub.stores.grain ?? 0) < residents.length * 1.4;
-    const rich = (hub.stores.grain ?? 0) >= residents.length * 2.5;
-    const shouldPropose = crowd.overcrowded || hungry || rich || (state.tick % 90 === 0);
+    const sp = hub.foundingSpecies ?? 'human';
+    const hungry = sp !== 'undead' && (hub.stores.grain ?? 0) < residents.length * 1.4;
+    const rich = sp === 'undead' || (hub.stores.grain ?? 0) >= residents.length * 2.0;
+    const paSett = (state.politicsAndArmies as { settlements?: Record<string, { knownHubIds?: string[] }> } | undefined)?.settlements;
+    const knownCount = paSett?.[hub.id]?.knownHubIds?.length ?? 1;
+    const needsRecon = knownCount < Math.min(state.hubs.length, 4);
+    const shouldPropose = crowd.overcrowded || hungry || needsRecon || rich || state.tick % 60 === 0;
     if (!shouldPropose) continue;
 
-    civ.telemetry.autonomousExpeditionsProposed += 1;
-    const fit = residents.filter((r) => r.energy >= 0.48 && r.integrity >= 0.55);
-    if (fit.length < 3) {
-      reject('low_energy_or_wounded');
-      continue;
-    }
-    if ((hub.stores.grain ?? 0) < 6) {
-      reject('insufficient_food');
-      continue;
-    }
-    // Leave minimal sedentary core (at least 3 workers stay!)
-    if (residents.length - 2 < 3) {
-      reject('core_needed');
+    // Adaptive backoff after recent resource or budget refusal (avoid blind refusal spam!)
+    const prevRef = refusalMem[hub.id];
+    if (prevRef && state.tick - prevRef.lastTick < 18 && (prevRef.lastReason === 'insufficient_timber' || prevRef.lastReason === 'insufficient_food' || prevRef.lastReason === 'budget_full')) {
       continue;
     }
 
-    const missionType: ExpeditionMissionType = crowd.overcrowded
+    // Decide mission type causally — adapting if prior colonization attempt was refused due to fear or missing timber!
+    let missionType: ExpeditionMissionType = crowd.overcrowded
       ? 'colonization'
-      : hungry
-        ? 'hunting'
-        : rich
-          ? 'recon'
-          : 'supply';
-    const ang = hashNum(`${state.seed}:${hub.id}:${state.tick}:exp`) * Math.PI * 2;
-    const radius = missionType === 'recon' ? 190 : missionType === 'colonization' ? 130 : 95;
-    const targetPos: Vec2 = {
-      x: hub.pos.x + Math.cos(ang) * radius,
-      z: hub.pos.z + Math.sin(ang) * radius,
-    };
-    const created = createExpFn(state, hub.id, targetPos, `${missionType === 'recon' ? 'Разведка' : missionType === 'colonization' ? 'Переселенцы' : 'Охота'} из ${hub.name}`, missionType, {
-      actor: 'ai',
-      reason: crowd.overcrowded ? 'перенаселение поселения' : hungry ? 'поиск продовольствия' : 'автономная разведка окрестностей',
-    });
+      : needsRecon
+        ? 'recon'
+        : hungry
+          ? 'hunting'
+          : rich
+            ? 'recon'
+            : 'supply';
+    if (missionType === 'colonization') {
+      if (sp !== 'undead' && (hub.stores.timber ?? 0) < 10) {
+        // Real adaptation: if overcrowded but timber isn't stockpiled yet, scout nearby timber/sites instead of failing blindly!
+        missionType = needsRecon ? 'recon' : 'hunting';
+      } else if (prevRef && prevRef.lastReason === 'refused_high_fear' && state.tick - prevRef.lastTick < 48) {
+        // Real adaptation to fear refusal: send a lower-risk recon scout first to explore safely!
+        missionType = 'recon';
+      }
+    }
+
+    civ.telemetry.autonomousExpeditionsProposed += 1;
+    if (sp !== 'undead' && (hub.stores.grain ?? 0) < (missionType === 'colonization' ? 10 : 5)) {
+      reject('insufficient_food', hub.id);
+      continue;
+    }
+    if (residents.length - 2 < 3) {
+      reject('core_needed', hub.id);
+      continue;
+    }
+
+    // Pick organizer: if previous attempt failed from low trust, pick highest-influence/trusted resident instead of default leader!
+    const organizer =
+      (prevRef?.lastReason === 'refused_low_trust'
+        ? [...residents].sort((a, b) => (b.influence ?? 0) - (a.influence ?? 0))[0]
+        : residents.find((r) => r.id === hub.leaderId)) ??
+      [...residents].sort((a, b) => ((b.influence ?? 0) + b.rzx.prefrontal.horizon * 0.3) - ((a.influence ?? 0) + a.rzx.prefrontal.horizon * 0.3))[0];
+
+    // Real RZX consent evaluation among eligible hub residents!
+    const willing: Subject[] = [];
+    const localRefusals: Record<string, number> = {};
+    for (const cand of residents) {
+      if (cand.id === organizer.id && missionType === 'colonization') continue; // keep hub leader home while sending settlers unless tiny group
+      const res = evaluateExpeditionParticipantConsent(organizer, cand, missionType, crowd, hungry);
+      if (res.accepted) {
+        willing.push(cand);
+        civ.telemetry.consentAcceptances = (civ.telemetry.consentAcceptances ?? 0) + 1;
+      } else if (res.refusalReason) {
+        localRefusals[res.refusalReason] = (localRefusals[res.refusalReason] ?? 0) + 1;
+        civ.telemetry.consentRefusals = (civ.telemetry.consentRefusals ?? 0) + 1;
+      }
+    }
+    const minNeeded = missionType === 'colonization' ? 2 : 1;
+    if (willing.length < minNeeded) {
+      // Attribute refusal to the dominant real NPC refusal reason!
+      const topReason = Object.entries(localRefusals).sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'too_few_volunteers';
+      reject(topReason, hub.id);
+      continue;
+    }
+
+    const partyIds = willing.slice(0, missionType === 'colonization' ? 3 : 2).map((s) => s.id);
+    const minR = missionType === 'recon' ? 160 : missionType === 'colonization' ? 105 : 85;
+    const maxR = missionType === 'recon' ? 340 : missionType === 'colonization' ? 240 : 170;
+    const targetPos = findDryFrontierSite(state, hub.pos, `${state.seed}:${hub.id}:${state.tick}:${missionType}`, minR, maxR);
+    if (!targetPos) {
+      reject('no_suitable_site', hub.id);
+      continue;
+    }
+
+    const outFailure = { reason: '' };
+    const created = createExpFn(
+      state,
+      hub.id,
+      targetPos,
+      `${missionType === 'recon' ? 'Разведка' : missionType === 'colonization' ? 'Переселенцы' : 'Охота'} из ${hub.name}`,
+      missionType,
+      {
+        actor: 'ai',
+        preferredMemberIds: partyIds,
+        outFailure,
+        reason: crowd.overcrowded
+          ? 'перенаселение поселения'
+          : needsRecon
+            ? 'разведка неизвестных окрестностей'
+            : hungry
+              ? 'поиск продовольствия'
+              : 'автономная разведка окрестностей',
+      },
+    );
     if (created) {
+      delete refusalMem[hub.id];
       civ.telemetry.autonomousExpeditionsLaunched += 1;
       pushCivTrace(civ, {
         tick: state.tick,
         domain: 'expedition',
         actorId: created.initiatorId,
         stimulus: created.reason ?? missionType,
-        decision: `сформирована экспедиция [${missionType}]`,
+        decision: `сформирована экспедиция [${missionType}] (согласны: ${partyIds.length})`,
         outcome: `участников=${created.memberIds.length}, дальность=${created.distance}м`,
       });
     } else {
-      reject('proposal_rejected_by_validator');
+      reject(outFailure.reason || 'proposal_rejected_by_validator', hub.id);
     }
   }
 }
@@ -1333,7 +1824,7 @@ export function stepSettlementLifecycleAndInfra(state: WorldState): void {
     const d = dist2(npc.pos, task.targetPos);
     if (d > 22) {
       task.status = 'traveling';
-      npc.targetPos = { ...task.targetPos };
+      updateActiveExecutionTarget(npc, { ...task.targetPos }, task.projectId);
       continue;
     }
     task.status = 'working';
@@ -1383,7 +1874,18 @@ export function stepSettlementLifecycleAndInfra(state: WorldState): void {
       workTicks: 0,
       reasonRu: canRepair ? 'восстановление повреждённого здания' : 'разборка невыгодной руины на материалы',
     });
-    worker.targetPos = { ...proj.location };
+    requestNpcDirective(state, worker, {
+      proposerModule: 'civilization:infraTask',
+      actionKind: 'build',
+      intentCategory: 'build',
+      targetId: bs.projectId,
+      targetPos: { ...proj.location },
+      priority: 0.72,
+      expectedOutcome: 0.78,
+      risk: 0.14,
+      reasonRu: canRepair ? 'ремонт здания' : 'разборка руины',
+      forceOnCrisisReflex: true,
+    });
     if (kind === 'repair') civ.telemetry.infraRepairsAssigned += 1;
     else civ.telemetry.infraDismantlesAssigned += 1;
   }
@@ -1433,7 +1935,19 @@ export function dispatchPhysicalRelayChain(
     status: 'traveling',
     reasonRu: 'в пути к адресату',
   };
-  chosen.targetPos = { ...recipient.pos };
+  requestNpcDirective(state, chosen, {
+    proposerModule: 'civilization:relayChain',
+    actionKind: 'deliver',
+    intentCategory: 'logistics',
+    targetId: recipient.id,
+    targetPos: { ...recipient.pos },
+    priority: 0.84,
+    expectedOutcome: 0.78,
+    risk: 0.16,
+    reasonRu: 'эстафетная доставка сообщения',
+    interruptible: false,
+    forceOnCrisisReflex: true,
+  });
   civ.relayMessages.push(msg);
   civ.telemetry.relayMessagesSent += 1;
   return msg;
@@ -1464,7 +1978,7 @@ export function stepPhysicalRelayChains(state: WorldState): void {
       civ.telemetry.relayMessagesRefused += 1;
       continue;
     }
-    carrier.targetPos = { ...target.pos };
+    updateActiveExecutionTarget(carrier, { ...target.pos }, target.id);
     if (dist2(carrier.pos, target.pos) <= 22) {
       // Chance of distortion increases with distance/stress
       if (carrier.rzx.limbic.arousal > 0.65 && !msg.distorted) {
@@ -1670,7 +2184,18 @@ export function stepHealthRecoveryAndTreatments(state: WorldState, dt: number): 
       continue;
     }
     if (patient.id !== healer.id && dist2(patient.pos, healer.pos) > 18) {
-      healer.targetPos = { ...patient.pos };
+      requestNpcDirective(state, healer, {
+        proposerModule: 'civilization:treatment',
+        actionKind: 'converse',
+        intentCategory: 'rescue',
+        targetId: patient.id,
+        targetPos: { ...patient.pos },
+        priority: 0.84,
+        expectedOutcome: 0.82,
+        risk: 0.14,
+        reasonRu: `лечение ${patient.name}`,
+        forceOnCrisisReflex: true,
+      });
       tc.status = 'preparing';
       continue;
     }
@@ -1731,10 +2256,35 @@ export function stepCivilizationReconstruction(
 
   // Sampled individual migration evaluation (keep high performance at large scale)
   const living = state.subjects.filter((s) => s.alive);
-  const sampleCount = Math.min(living.length, 16);
+  const sampleCount = Math.min(living.length, 20);
   const offset = living.length > 0 ? (state.tick * 7) % living.length : 0;
   for (let i = 0; i < sampleCount; i++) {
     evaluateIndividualMigration(state, living[(offset + i) % living.length]);
+  }
+  // Independent & schism groups organically coalesce, gather starter supplies, and found settlements!
+  stepIndependentGroupFormationAndFounding(state);
+
+  // Active age-gated cultural/skill meme transmission between nearby hub peers
+  if (state.tick % 12 === 0 && living.length >= 2) {
+    const teacherSample = Math.min(living.length, 6);
+    for (let i = 0; i < teacherSample; i++) {
+      const teacher = living[(offset + i * 3) % living.length];
+      const learner = living.find(
+        (o) => o.id !== teacher.id && o.homeHubId === teacher.homeHubId && dist2(o.pos, teacher.pos) <= 18,
+      );
+      if (!learner) continue;
+      let bestSkill = 'forage';
+      let bestVal = 0;
+      for (const [k, v] of Object.entries(teacher.experience)) {
+        if ((v ?? 0) > bestVal) {
+          bestVal = v ?? 0;
+          bestSkill = k;
+        }
+      }
+      if (bestVal > 0.12) {
+        transmitCulturalMemeWithAge(state, teacher, learner, bestSkill, 'co_work');
+      }
+    }
   }
 }
 

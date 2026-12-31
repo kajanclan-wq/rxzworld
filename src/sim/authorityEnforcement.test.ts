@@ -9,7 +9,12 @@ import {
   revokeAuthority,
   stepGuardInstitution,
 } from './governance';
-import { ensureSubjectiveModel, evaluateLeaderPoliticalOptions } from './predictiveCognition';
+import {
+  ensureSubjectiveModel,
+  estimatePerceivedGuardEnforcementRisk,
+  evaluateLeaderPoliticalOptions,
+  syncSubjectiveWorldModel,
+} from './predictiveCognition';
 import {
   ensurePoliticsAndArmiesState,
   establishVassalage,
@@ -23,10 +28,23 @@ import type { GuardArrestRecord, WorldState } from './types';
 
 function makeBaseWorld(seed = 20261230): WorldState {
   const w = createInitialWorld(seed);
-  // Ensure clean deterministic starting tick
+  // Align elapsedSeconds with starting tick so stepWorld immediately advances simulation ticks
   w.tick = 10;
+  w.elapsedSeconds = 10 / 1.8;
   w.governance.lastGuardTick = 0;
   return w;
+}
+
+function advanceSimTicks(w: WorldState, deltaTicks: number): void {
+  const target = w.tick + deltaTicks;
+  const prevSpeed = w.ablation.timeSpeed;
+  w.ablation.timeSpeed = 4;
+  let guard = 0;
+  while (w.tick < target && guard < deltaTicks * 4) {
+    stepWorld(w, 0.1);
+    guard++;
+  }
+  w.ablation.timeSpeed = prevSpeed;
 }
 
 function testADelegationAndPersistence() {
@@ -343,7 +361,17 @@ function testCSocialReactionAndIsolation() {
   assert.equal(distantNpc.memories.length, distantMemBefore);
   assert.equal(JSON.stringify(distantNpc.relations[leader.id] ?? null), distantRelBefore);
 
-  console.log('Test C (Social Reaction & Isolation): PASS');
+  // Subjective guard presence perception: nearby observer perceives higher enforcement risk than distant uninformed NPC
+  guard.isGuard = true;
+  syncSubjectiveWorldModel(w, neutralObs);
+  syncSubjectiveWorldModel(w, distantNpc);
+  const riskNear = estimatePerceivedGuardEnforcementRisk(w, neutralObs, hub.id);
+  const riskFar = estimatePerceivedGuardEnforcementRisk(w, distantNpc, hub.id);
+  assert.ok(riskNear.sightedGuards >= 1, 'Nearby observer must record direct guard sighting');
+  assert.equal(riskFar.sightedGuards, 0, 'Distant NPC must not hallucinate unseen guard');
+  assert.ok(riskNear.perceivedRisk > riskFar.perceivedRisk + 0.15, `Expected near risk (${riskNear.perceivedRisk}) > far (${riskFar.perceivedRisk})`);
+
+  console.log(`Test C (Social Reaction, Isolation & Guard Perception): PASS [nearRisk=${riskNear.perceivedRisk}, farRisk=${riskFar.perceivedRisk}]`);
 }
 
 function testDFormalVsActualControl() {
@@ -580,7 +608,11 @@ function testGBoundedPoliticalForecasting() {
   console.log(`Test G (Bounded Political Forecasting): PASS [A=${fA.best.option}, B=${fB.best.option}]`);
 }
 
-function runAblation(name: string, flags: { authorityDelegationEnabled: boolean; guardPhysicalChainEnabled: boolean; punishmentSocialReactionEnabled: boolean }, seed = 8808) {
+function runAblation(
+  name: string,
+  flags: { authorityDelegationEnabled: boolean; guardPhysicalChainEnabled: boolean; punishmentSocialReactionEnabled: boolean },
+  seed = 8808,
+) {
   const w = makeBaseWorld(seed);
   w.ablation.authorityDelegationEnabled = flags.authorityDelegationEnabled;
   w.ablation.guardPhysicalChainEnabled = flags.guardPhysicalChainEnabled;
@@ -589,15 +621,30 @@ function runAblation(name: string, flags: { authorityDelegationEnabled: boolean;
   // Seed repeatable enforcement pressure across hubs
   for (const hub of w.hubs.slice(0, 2)) {
     const res = w.subjects.filter((s) => s.alive && s.homeHubId === hub.id);
-    if (res.length < 4) continue;
+    if (res.length < 6) continue;
     hub.leaderId = res[0].id;
+    res[0].detainedUntilTick = undefined;
     res[1].isGuard = true;
-    res[1].loyalty = 0.85;
+    res[1].silhouette = 'guard';
+    res[1].loyalty = 0.92;
+    res[1].disobedienceScore = 0.04;
+    res[1].energy = 0.95;
+    res[1].integrity = 0.95;
     res[1].pos = { x: hub.pos.x + 2, z: hub.pos.z };
+
     res[2].isGuard = true;
-    res[2].loyalty = 0.2;
-    res[2].disobedienceScore = 0.85;
+    res[2].silhouette = 'guard';
+    res[2].loyalty = 0.1;
+    res[2].disobedienceScore = 0.92;
+    res[2].energy = 0.9;
+    res[2].integrity = 0.9;
     res[2].pos = { x: hub.pos.x + 4, z: hub.pos.z };
+    res[2].relations[res[0].id] = {
+      targetId: res[0].id, familiarity: 0.7, trust: 0.12, reliance: 0.1, wariness: 0.75,
+      obligation: 0, sharedEvents: 1, lastInteractionTick: w.tick,
+      legitimacyBelief: 0.15, resentment: 0.88,
+    };
+
     delegateAuthority(w, {
       grantorId: res[0].id,
       granteeId: res[1].id,
@@ -617,28 +664,27 @@ function runAblation(name: string, flags: { authorityDelegationEnabled: boolean;
       startedTick: w.tick,
       severity: 0.65,
     });
-    res[3].pos = { x: hub.pos.x + 22, z: hub.pos.z };
-    res[3].aggression = 0.65;
-    res[3].disobedienceScore = 0.7;
-    if (res[4]) {
-      w.governance.arrests.push({
-        id: `abl-dis-${w.nextId++}`,
-        hubId: hub.id,
-        decreeId: 'dec-abl-2',
-        suspectId: res[4].id,
-        guardId: res[2].id,
-        reason: 'тест нелояльного стражника',
-        status: 'reported',
-        startedTick: w.tick,
-        severity: 0.5,
-      });
-      res[4].pos = { x: hub.pos.x + 12, z: hub.pos.z + 4 };
-    }
+    res[3].pos = { x: hub.pos.x + 18, z: hub.pos.z };
+    res[3].aggression = 0.7;
+    res[3].disobedienceScore = 0.78;
+    res[3].integrity = 0.95;
+
+    w.governance.arrests.push({
+      id: `abl-dis-${w.nextId++}`,
+      hubId: hub.id,
+      decreeId: 'dec-abl-2',
+      suspectId: res[4].id,
+      guardId: res[2].id,
+      reason: 'тест нелояльного стражника',
+      status: 'reported',
+      startedTick: w.tick,
+      severity: 0.55,
+    });
+    res[4].pos = { x: hub.pos.x + 12, z: hub.pos.z + 4 };
+    res[5].pos = { x: hub.pos.x + 8, z: hub.pos.z + 2 };
   }
 
-  for (let i = 0; i < 80; i++) {
-    stepWorld(w, 0.25);
-  }
+  advanceSimTicks(w, 100);
 
   const arrests = w.governance.arrests;
   const activeOffices = (w.publicOffices ?? []).filter((o) => o.active).length;
@@ -649,6 +695,7 @@ function runAblation(name: string, flags: { authorityDelegationEnabled: boolean;
   const snap = computeSettlementAuthoritySnapshot(w, w.hubs[0].id);
   return {
     name,
+    ticks: w.tick,
     activeOffices,
     detentions,
     refusalsOrLeaks,
@@ -662,7 +709,145 @@ function runAblation(name: string, flags: { authorityDelegationEnabled: boolean;
   };
 }
 
+function runLongTermScenarios() {
+  const rows: Array<{
+    scenario: string;
+    trust: number;
+    legit: number;
+    fear: number;
+    resent: number;
+    comp: number;
+    readiness: number;
+    note: string;
+  }> = [];
+
+  // 1. Voluntary rule
+  {
+    const w = makeBaseWorld(9001);
+    const hub = w.hubs[0];
+    const res = w.subjects.filter((s) => s.alive && s.homeHubId === hub.id);
+    hub.leaderId = res[0].id;
+    for (const r of res.slice(1)) {
+      r.relations[res[0].id] = {
+        targetId: res[0].id, familiarity: 0.8, trust: 0.82, reliance: 0.7, wariness: 0.08,
+        obligation: 0.1, sharedEvents: 4, lastInteractionTick: w.tick,
+        legitimacyBelief: 0.85, fearOfAuthority: 0.1, resentment: 0.06, compliance: 0.82,
+      };
+    }
+    advanceSimTicks(w, 60);
+    const s = computeSettlementAuthoritySnapshot(w, hub.id);
+    rows.push({ scenario: '1. Voluntary rule', trust: s.localSupportAvg, legit: s.localLegitimacyAvg, fear: s.localFearAvg, resent: s.localResentmentAvg, comp: s.localComplianceAvg, readiness: s.enforcementReadiness, note: 'высокое доверие без принуждения' });
+  }
+
+  // 2. Coercive rule (strong guard, moderate enforcement)
+  {
+    const w = makeBaseWorld(9002);
+    const hub = w.hubs[0];
+    const res = w.subjects.filter((s) => s.alive && s.homeHubId === hub.id);
+    hub.leaderId = res[0].id;
+    res[1].isGuard = true; res[1].loyalty = 0.92; res[1].pos = { x: hub.pos.x + 2, z: hub.pos.z };
+    res[2].isGuard = true; res[2].loyalty = 0.88; res[2].pos = { x: hub.pos.x + 3, z: hub.pos.z };
+    delegateAuthority(w, { grantorId: res[0].id, granteeId: res[1].id, hubId: hub.id, title: 'Начальник стражи', authorityScope: 'militia', allowedActions: ['patrol', 'detain', 'escort'] });
+    propagateGuardEventToObservers(w, { hubId: hub.id, pos: hub.pos, guardId: res[1].id, suspectId: res[3].id, kind: 'detention', severity: 0.55, summaryRu: 'Плановое задержание' });
+    advanceSimTicks(w, 60);
+    const s = computeSettlementAuthoritySnapshot(w, hub.id);
+    rows.push({ scenario: '2. Coercive rule', trust: s.localSupportAvg, legit: s.localLegitimacyAvg, fear: s.localFearAvg, resent: s.localResentmentAvg, comp: s.localComplianceAvg, readiness: s.enforcementReadiness, note: `свободно стражи=${s.availableGuardsCount}` });
+  }
+
+  // 3. Excessive punishment (repeated harsh/corrupt crackdowns)
+  {
+    const w = makeBaseWorld(9003);
+    const hub = w.hubs[0];
+    const res = w.subjects.filter((s) => s.alive && s.homeHubId === hub.id);
+    hub.leaderId = res[0].id;
+    res[1].isGuard = true; res[1].loyalty = 0.85;
+    for (const r of res.slice(2, 7)) {
+      r.pos = { x: hub.pos.x + 4, z: hub.pos.z + 2 };
+      r.relations[res[2].id] = { targetId: res[2].id, familiarity: 0.8, trust: 0.8, reliance: 0.5, wariness: 0.1, obligation: 0, sharedEvents: 3, lastInteractionTick: w.tick };
+    }
+    for (let k = 0; k < 3; k++) {
+      w.tick += 5;
+      propagateGuardEventToObservers(w, { hubId: hub.id, pos: hub.pos, guardId: res[1].id, suspectId: res[2].id, kind: 'punishment', severity: 0.95, summaryRu: 'Жёсткое показательное наказание', corrupted: true });
+    }
+    const s = computeSettlementAuthoritySnapshot(w, hub.id);
+    assert.ok(s.localResentmentAvg > 0.2, 'Excessive punishment must accumulate resentment');
+    assert.ok(s.localFearAvg > 0.2, 'Excessive punishment must raise fear');
+    rows.push({ scenario: '3. Excessive punish', trust: s.localSupportAvg, legit: s.localLegitimacyAvg, fear: s.localFearAvg, resent: s.localResentmentAvg, comp: s.localComplianceAvg, readiness: s.enforcementReadiness, note: 'страх и обида растут, легитимность падает' });
+  }
+
+  // 4. Guard shortage
+  {
+    const w = makeBaseWorld(9004);
+    const hub = w.hubs[0];
+    const res = w.subjects.filter((s) => s.alive && s.homeHubId === hub.id);
+    hub.leaderId = res[0].id;
+    for (const r of res) r.isGuard = false;
+    const s = computeSettlementAuthoritySnapshot(w, hub.id);
+    assert.equal(s.availableGuardsCount, 0);
+    rows.push({ scenario: '4. Guard shortage', trust: s.localSupportAvg, legit: s.localLegitimacyAvg, fear: s.localFearAvg, resent: s.localResentmentAvg, comp: s.localComplianceAvg, readiness: s.enforcementReadiness, note: 'нет физического принуждения' });
+  }
+
+  // 5. Disloyal guard captain
+  {
+    const w = makeBaseWorld(9005);
+    const hub = w.hubs[0];
+    const res = w.subjects.filter((s) => s.alive && s.homeHubId === hub.id);
+    hub.leaderId = res[0].id;
+    res[1].isGuard = true; res[1].loyalty = 0.08; res[1].disobedienceScore = 0.9;
+    propagateGuardEventToObservers(w, { hubId: hub.id, pos: hub.pos, guardId: res[1].id, suspectId: res[2].id, kind: 'bribe', severity: 0.6, summaryRu: 'Начальник стражи взял взятку', corrupted: true });
+    const s = computeSettlementAuthoritySnapshot(w, hub.id);
+    rows.push({ scenario: '5. Disloyal captain', trust: s.localSupportAvg, legit: s.localLegitimacyAvg, fear: s.localFearAvg, resent: s.localResentmentAvg, comp: s.localComplianceAvg, readiness: s.enforcementReadiness, note: 'коррупция снижает легитимность и страх' });
+  }
+
+  // 6. Vassal secession
+  {
+    const w = makeBaseWorld(9006);
+    const pa = ensurePoliticsAndArmiesState(w);
+    establishVassalage(w, pa, w.hubs[1].id, w.hubs[0].id, 'вассалитет');
+    secedeFromSuzerainWithComms(w, w.hubs[1].id, 'курс на автономию');
+    const s = computeSettlementAuthoritySnapshot(w, w.hubs[1].id);
+    rows.push({ scenario: '6. Vassal secession', trust: s.localSupportAvg, legit: s.localLegitimacyAvg, fear: s.localFearAvg, resent: s.localResentmentAvg, comp: s.localComplianceAvg, readiness: s.enforcementReadiness, note: `сюзерен=${pa.settlements[w.hubs[1].id].immediateSuzerainId ?? 'нет'}` });
+  }
+
+  // 7. Military resubmission
+  {
+    const w = makeBaseWorld(9007);
+    const pa = ensurePoliticsAndArmiesState(w);
+    const suz = w.hubs[0];
+    const vas = w.hubs[1];
+    const suzL = w.subjects.find((s) => s.alive && s.homeHubId === suz.id)!;
+    suz.leaderId = suzL.id;
+    establishVassalage(w, pa, vas.id, suz.id, 'вассалитет');
+    secedeFromSuzerainWithComms(w, vas.id, 'мятеж');
+    const suzRes = w.subjects.filter((s) => s.alive && s.homeHubId === suz.id);
+    for (const r of suzRes) { r.energy = 0.95; r.integrity = 0.95; r.detainedUntilTick = undefined; }
+    for (const r of w.subjects.filter((s) => s.homeHubId === vas.id)) r.isGuard = false;
+    const iv = launchMilitaryIntervention(w, suz.id, vas.id, 'силовое возвращение').intervention!;
+    const army = pa.armies.find((a) => a.id === iv.armyId)!;
+    for (const r of suzRes) { if (army.memberIds.length < 10 && !army.memberIds.includes(r.id)) army.memberIds.push(r.id); }
+    army.pos = { x: vas.pos.x + 4, z: vas.pos.z + 4 };
+    stepMilitaryInterventions(w, pa);
+    const vasRes = w.subjects.filter((s) => s.alive && s.homeHubId === vas.id);
+    const avgF = vasRes.reduce((a, r) => a + (r.relations[suzL.id]?.fearOfAuthority ?? 0), 0) / Math.max(1, vasRes.length);
+    const avgR = vasRes.reduce((a, r) => a + (r.relations[suzL.id]?.resentment ?? 0), 0) / Math.max(1, vasRes.length);
+    const avgT = vasRes.reduce((a, r) => a + (r.relations[suzL.id]?.trust ?? 0), 0) / Math.max(1, vasRes.length);
+    const avgL = vasRes.reduce((a, r) => a + (r.relations[suzL.id]?.legitimacyBelief ?? 0), 0) / Math.max(1, vasRes.length);
+    const avgC = vasRes.reduce((a, r) => a + (r.relations[suzL.id]?.compliance ?? 0), 0) / Math.max(1, vasRes.length);
+    rows.push({ scenario: '7. Forced resub.', trust: Number(avgT.toFixed(2)), legit: Number(avgL.toFixed(2)), fear: Number(avgF.toFixed(2)), resent: Number(avgR.toFixed(2)), comp: Number(avgC.toFixed(2)), readiness: 0, note: `итог=${iv.status}, цена принуждения` });
+  }
+
+  console.log('\nTest H1 (7 Long-Term Comparative Scenarios):');
+  console.log('Scenario            | Trust | Legit | Fear | Resent | Comp | Ready | Note');
+  for (const r of rows) {
+    console.log(
+      `${r.scenario.padEnd(19)} | ${r.trust.toFixed(2).padStart(5)} | ${r.legit.toFixed(2).padStart(5)} | ${r.fear.toFixed(2).padStart(4)} | ${r.resent.toFixed(2).padStart(6)} | ${r.comp.toFixed(2).padStart(4)} | ${r.readiness.toFixed(2).padStart(5)} | ${r.note}`,
+    );
+  }
+}
+
 function testHDeterminismAndAblation() {
+  runLongTermScenarios();
+
   const configs = [
     { name: 'baseline', flags: { authorityDelegationEnabled: false, guardPhysicalChainEnabled: false, punishmentSocialReactionEnabled: false } },
     { name: 'delegation_only', flags: { authorityDelegationEnabled: true, guardPhysicalChainEnabled: false, punishmentSocialReactionEnabled: false } },
@@ -671,7 +856,9 @@ function testHDeterminismAndAblation() {
     { name: 'full', flags: { authorityDelegationEnabled: true, guardPhysicalChainEnabled: true, punishmentSocialReactionEnabled: true } },
   ];
 
+  const t0 = performance.now();
   const results = configs.map((c) => runAblation(c.name, c.flags, 8808));
+  const elapsedMs = Math.round(performance.now() - t0);
   const fullRepeat = runAblation('full_repeat', configs[4].flags, 8808);
   assert.deepEqual(
     { ...results[4], name: 'check' },
@@ -681,15 +868,17 @@ function testHDeterminismAndAblation() {
   assert.equal(results[0].activeOffices, 0, 'Baseline must disable delegation');
   assert.ok(results[4].activeOffices >= 1, 'Full must enable delegation');
   assert.equal(results[0].observersTotal, 0, 'Baseline must disable social punishment reaction');
+  assert.ok(results[4].observersTotal > 0, 'Full must produce real localized observers');
+  assert.ok(results[4].refusalsOrLeaks > 0 || results[4].forceEvents > 0, 'Full must show physical guard chain outcomes');
 
-  console.log('\nTest H (5-Way Ablation Table, seed=8808, 80 ticks):');
-  console.log('Variant                 | Offices | Det | Ref/Leak | Force | Obs | Trust | Legit | Fear | Resent | Comp');
+  console.log(`\nTest H2 (5-Way Ablation Table, seed=8808, +100 sim ticks, total=${elapsedMs}ms):`);
+  console.log('Variant                 | Ticks | Offices | Det | Ref/Leak | Force | Obs | Trust | Legit | Fear | Resent | Comp');
   for (const r of results) {
     console.log(
-      `${r.name.padEnd(23)} | ${String(r.activeOffices).padStart(7)} | ${String(r.detentions).padStart(3)} | ${String(r.refusalsOrLeaks).padStart(8)} | ${String(r.forceEvents).padStart(5)} | ${String(r.observersTotal).padStart(3)} | ${r.avgTrust.toFixed(2).padStart(5)} | ${r.avgLegit.toFixed(2).padStart(5)} | ${r.avgFear.toFixed(2).padStart(4)} | ${r.avgResent.toFixed(2).padStart(6)} | ${r.avgComp.toFixed(2).padStart(4)}`,
+      `${r.name.padEnd(23)} | ${String(r.ticks).padStart(5)} | ${String(r.activeOffices).padStart(7)} | ${String(r.detentions).padStart(3)} | ${String(r.refusalsOrLeaks).padStart(8)} | ${String(r.forceEvents).padStart(5)} | ${String(r.observersTotal).padStart(3)} | ${r.avgTrust.toFixed(2).padStart(5)} | ${r.avgLegit.toFixed(2).padStart(5)} | ${r.avgFear.toFixed(2).padStart(4)} | ${r.avgResent.toFixed(2).padStart(6)} | ${r.avgComp.toFixed(2).padStart(4)}`,
     );
   }
-  console.log('Test H (Determinism & 5-Way Ablation): PASS');
+  console.log('Test H (Long-Term Scenarios, Determinism & 5-Way Ablation): PASS');
 }
 
 testADelegationAndPersistence();

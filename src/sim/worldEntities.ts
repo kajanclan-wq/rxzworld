@@ -83,7 +83,7 @@ function getEffectiveSpecies(state: WorldState, subj?: Subject, hub?: Settlement
   return fac?.primarySpecies ?? 'human';
 }
 
-function inferActorAuthority(state: WorldState, actor: Subject): CardAuthorityLevel {
+export function inferActorAuthority(state: WorldState, actor: Subject): CardAuthorityLevel {
   const isRuler = state.factions.some((f) => f.leaderId === actor.id);
   if (isRuler) return 'ruler';
   const isHubLeader = state.hubs.some((h) => h.leaderId === actor.id);

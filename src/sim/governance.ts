@@ -22,6 +22,7 @@ import {
   type DecreeTargetScope,
   type DecreeTransmission,
   type DelegatedActionKind,
+  type ExpeditionMissionType,
   type GovernanceState,
   type GuardArrestRecord,
   type NpcActionCardDefinition,
@@ -31,23 +32,45 @@ import {
   type RzxState,
   type SettlementHub,
   type Subject,
+  type Vec2,
   type WorldState,
 } from './types';
 import { DECREE_CARDS, getDecreeCardById } from './decreeCards';
-import { getNpcActionCardById, NPC_ACTION_CARDS, seedActionRepertoire } from './actionCards';
+import {
+  getNpcActionCardById,
+  isCommunicationCardId,
+  isPoliticsAndArmiesCardId,
+  mapActionCardToIntent,
+  NPC_ACTION_CARDS,
+  seedActionRepertoire,
+} from './actionCards';
+import {
+  applyCardEmotionalConsequences,
+  evaluateHesolCardEmotionalDrive,
+} from './hesolEmotions';
 import { executePhysicalResourceCard } from './physicalEconomyCards';
 import { executeSettlementEconomyCard } from './settlementEconomyCards';
 import { executeSurvivalCard } from './survivalAndCombat';
 import { executeWorldAutonomyCard } from './worldAutonomyRework';
+import { executePoliticsAndArmiesCard } from './politicsAndArmies';
+import { executeCommunicationCard } from './relationalCommunication';
 import { boostNpcActivePhysicalTask, isPhysicalEconomyEnabled, spendPhysicalResource } from './physicalEconomy';
 import { applyFeedbackLoop, createInitialRzxState, hashString, mutateRumorText } from './rzx';
+import {
+  commitExecutionFeedback,
+  encodeMemory,
+  ingestCognitiveSignal,
+  recordMemeApplication,
+  requestNpcDirective,
+  updateActiveExecutionTarget,
+} from './brainCore';
 import {
   applyCardPsychologicalBridge,
   computeBridgeCardNecessityDelta,
   computePeakAwareTokenScore,
   getActiveCoEvolutionProfile,
 } from './rzxCoEvolution';
-import { evaluateCardCandidatesPredictively } from './predictiveCognition';
+import { evaluateCardCandidatesPredictively, getLatestPredictiveAdjustments } from './predictiveCognition';
 import {
   advanceCorpseConversion,
   isActionCardAvailableForSubject,
@@ -67,6 +90,7 @@ import {
   checkBoosterCardRequirements,
   executeBoosterCardAction,
   huntPreyHerd,
+  inferActorAuthority,
 } from './worldEntities';
 import {
   applyLeaderPolicyDecreeEffect,
@@ -88,6 +112,11 @@ import {
   evaluateClaimThroughSocialBuffer,
   registerFearImprint,
 } from './socialEpistemicsJustice';
+import {
+  ensurePerCardMetric,
+  getCardDiagnostics,
+  recordCausalTrace,
+} from './cardPipelineDiagnostics';
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 
@@ -214,6 +243,8 @@ export function seedInitialGuardsAndKnowledge(state: WorldState): void {
           s.observedTendency || s.silhouette,
           state.seed,
           s.species ?? 'human',
+          getActiveCoEvolutionProfile(state).repertoireTargetCount,
+          inferActorAuthority(state, s),
         );
       }
 
@@ -1972,7 +2003,21 @@ export function propagateGuardEventToObservers(
         relToLeader.legitimacyBelief = clamp01((relToLeader.legitimacyBelief ?? 0.55) - 0.14);
         relToLeader.fearOfAuthority = clamp01((relToLeader.fearOfAuthority ?? 0.15) + 0.14 * event.severity);
       }
-      obs.rzx.limbic.valence = Math.max(-1, obs.rzx.limbic.valence - 0.12);
+      ingestCognitiveSignal(
+        obs,
+        {
+          kind: 'ConflictObserved',
+          sourceId: event.guardId,
+          sourceModule: 'governance',
+          intensity: clamp01(0.35 + event.severity * 0.4),
+          confidence: 0.9,
+          valenceHint: -0.25,
+          threatHint: 0.12 * event.severity,
+          contextTag: `observer-resent:${event.kind}`,
+          tick: state.tick,
+        },
+        state.ablation?.rzxLimbicEnabled !== false,
+      );
       stance = 'resent';
     } else if (supporterOfRuler && !event.corrupted) {
       // Supporter of ruler endorses lawful enforcement!
@@ -1996,19 +2041,23 @@ export function propagateGuardEventToObservers(
       registerFearImprint(state, obs.id, event.guardId, `guard:${state.tick}`, event.guardId, clamp01(0.22 + event.severity * 0.35), 'behavioral');
       stance = 'cautious';
     }
-    obs.memories.push({
-      id: `mem-enf-${state.nextId++}`,
-      tick: state.tick,
-      channel: 'episodic',
-      summary: `${event.summaryRu} [реакция: ${stance}]`,
-      sourceId: event.guardId,
-      confidence: 0.9,
-      emotionalCharge: stance === 'resent' ? -0.3 : stance === 'support' ? 0.18 : -0.1,
-      salience: 0.65,
-      hopCount: 0,
-      mutated: false,
-    });
-    if (obs.memories.length > 24) obs.memories.shift();
+    encodeMemory(
+      obs,
+      {
+        id: `mem-enf-${state.nextId++}`,
+        tick: state.tick,
+        channel: 'episodic',
+        summary: `${event.summaryRu} [реакция: ${stance}]`,
+        sourceId: event.guardId,
+        confidence: 0.9,
+        emotionalCharge: stance === 'resent' ? -0.3 : stance === 'support' ? 0.18 : -0.1,
+        salience: 0.65,
+        hopCount: 0,
+        mutated: false,
+        location: { ...event.pos },
+      },
+      state.ablation?.memoryEnabled !== false,
+    );
     reactions.push({ npcId: obs.id, stance });
   }
   return { observerIds, reactions };
@@ -2120,18 +2169,23 @@ export function stepGuardInstitution(state: WorldState): void {
         arrest.failureReason = 'нелояльный стражник предупредил подозреваемого вместо задержания';
         arrest.resolvedTick = state.tick;
         suspect.disobedienceScore = clamp01((suspect.disobedienceScore ?? 0) + 0.05);
-        suspect.memories.push({
-          id: `mem-leak-${state.nextId++}`,
-          tick: state.tick,
-          channel: 'rumor',
-          summary: `${guard.name} тайно предупредил о готовящемся задержании`,
-          sourceId: guard.id,
-          confidence: 0.85,
-          emotionalCharge: -0.15,
-          salience: 0.75,
-          hopCount: 0,
-          mutated: false,
-        });
+        encodeMemory(
+          suspect,
+          {
+            id: `mem-leak-${state.nextId++}`,
+            tick: state.tick,
+            channel: 'rumor',
+            summary: `${guard.name} тайно предупредил о готовящемся задержании`,
+            sourceId: guard.id,
+            confidence: 0.85,
+            emotionalCharge: -0.15,
+            salience: 0.75,
+            hopCount: 0,
+            mutated: false,
+            location: { ...guard.pos },
+          },
+          state.ablation?.memoryEnabled !== false,
+        );
         propagateGuardEventToObservers(state, {
           hubId: arrest.hubId,
           pos: guard.pos,
@@ -2162,7 +2216,23 @@ export function stepGuardInstitution(state: WorldState): void {
         continue;
       }
       arrest.status = 'approaching';
-      guard.targetPos = { ...suspect.pos };
+      requestNpcDirective(state, guard, {
+        proposerModule: 'governance',
+        actionKind: 'patrol',
+        intentCategory: 'arrest',
+        goal: `Задержание: ${suspect.name}`,
+        targetId: suspect.id,
+        targetPos: { ...suspect.pos },
+        urgency: 0.76,
+        priority: 0.8,
+        risk: 0.35,
+        confidence: 0.8,
+        expectedOutcome: 0.72,
+        interruptible: true,
+        motivationBasis: `arrest:${arrest.id}`,
+        origin: 'mandate',
+        forceOnCrisisReflex: true,
+      });
       continue;
     }
 
@@ -2182,7 +2252,7 @@ export function stepGuardInstitution(state: WorldState): void {
         const step = Math.min(d, 5.5 * speedScale);
         guard.pos.x += (dx / d) * step;
         guard.pos.z += (dz / d) * step;
-        guard.targetPos = { ...suspect.pos };
+        updateActiveExecutionTarget(guard, suspect.pos, undefined, state.tick);
         if (state.tick - arrest.startedTick > 90) {
           arrest.status = 'escaped';
           arrest.failureReason = 'подозреваемый ушёл из зоны досягаемости стражи';
@@ -2361,7 +2431,20 @@ export function stepGuardInstitution(state: WorldState): void {
       if (dec) dec.violationsCount++;
       state.governance.totalViolations++;
       sub.disobedienceScore = clamp01((sub.disobedienceScore ?? 0) + 0.08);
-      sub.rzx.limbic.threat = clamp01(sub.rzx.limbic.threat + 0.06);
+      ingestCognitiveSignal(
+        sub,
+        {
+          kind: 'DecreeReceived',
+          sourceId: guard.id,
+          sourceModule: 'governance',
+          intensity: 0.42,
+          confidence: 0.9,
+          threatHint: 0.14,
+          contextTag: `violation:${violationDecreeId}`,
+          tick: state.tick,
+        },
+        state.ablation?.rzxLimbicEnabled !== false,
+      );
       raiseHubFriction(state, hub.id, 0.015);
 
       const guardCorruptBias = clamp01((guard.disobedienceScore ?? 0) * 0.65 - guard.rzx.limbic.valence * 0.25);
@@ -2431,7 +2514,23 @@ export function stepGuardInstitution(state: WorldState): void {
             status: 'reported',
             severity: 0.55,
           });
-          guard.targetPos = { ...sub.pos };
+          requestNpcDirective(state, guard, {
+            proposerModule: 'governance',
+            actionKind: 'patrol',
+            intentCategory: 'arrest',
+            goal: `Доложить и проследить за ${sub.name}`,
+            targetId: sub.id,
+            targetPos: { ...sub.pos },
+            urgency: 0.72,
+            priority: 0.76,
+            risk: 0.3,
+            confidence: 0.8,
+            expectedOutcome: 0.74,
+            interruptible: true,
+            motivationBasis: `report-violation:${violationDecreeId}`,
+            origin: 'mandate',
+            forceOnCrisisReflex: true,
+          });
           pushGovCausal(state, 'conflict', `Стражник ${guard.name} доложил о нарушении ${sub.name}: ${reason}.`, sub.pos, [guard.id, sub.id], 'Обнаружение → доклад → распоряжение');
         } else {
           const obsRes = propagateGuardEventToObservers(state, {
@@ -2484,7 +2583,7 @@ export function classifyNpcSituation(
   const activeSkirmish = (state.skirmishes ?? []).some((sk) => sk.endsTick > state.tick && dist2(sk.location, actor.pos) <= 450);
   if (activeSkirmish) return 'threat';
   if ((actorSpecies === 'undead' || actor.isGuard) && (hasCorpse || hasKnownBf)) return 'battlefield';
-  if (actor.energy < 0.36 || (actorSpecies !== 'undead' && hub.stores.grain < 14)) return 'hunger';
+  if (actor.energy < 0.36 || actor.hydration < 0.36 || (actorSpecies !== 'undead' && hub.stores.grain < 14)) return 'hunger';
   if (hub.stores.timber < 8 || hub.stores.stone < 6 || hub.stores.grain < 24) return 'scarcity';
   const hasMixed = state.subjects.some(
     (o) =>
@@ -2497,6 +2596,294 @@ export function classifyNpcSituation(
   return 'calm';
 }
 
+// ---------------------------------------------------------------------------
+// Pre-indexed O(1) contextual candidate pools (built once at module load).
+// Never dumps all 672 cards into one NPC — surfaces at most 10 bounded,
+// situationally justified cards alongside the actor's personal repertoire.
+// ---------------------------------------------------------------------------
+const CONTEXT_POOLS = (() => {
+  const survivalFood: NpcActionCardDefinition[] = [];
+  const survivalWater: NpcActionCardDefinition[] = [];
+  const survivalRest: NpcActionCardDefinition[] = [];
+  const economy: NpcActionCardDefinition[] = [];
+  const comm: NpcActionCardDefinition[] = [];
+  const threat: NpcActionCardDefinition[] = [];
+  const corpse: NpcActionCardDefinition[] = [];
+  const politics: NpcActionCardDefinition[] = [];
+  const army: NpcActionCardDefinition[] = [];
+  const unusual: NpcActionCardDefinition[] = [];
+  const leisure: NpcActionCardDefinition[] = [];
+  const social: NpcActionCardDefinition[] = [];
+  const conflict: NpcActionCardDefinition[] = [];
+  const byMemePrefix = new Map<string, NpcActionCardDefinition[]>();
+
+  const addMemeIndex = (key: string, card: NpcActionCardDefinition) => {
+    const norm = key.toLowerCase().trim();
+    if (norm.length < 3) return;
+    const pref = norm.slice(0, 5);
+    const list = byMemePrefix.get(pref) ?? [];
+    if (list.length < 18) {
+      list.push(card);
+      byMemePrefix.set(pref, list);
+    }
+  };
+
+  for (const c of NPC_ACTION_CARDS) {
+    const id = c.id;
+    if (
+      c.worldEffect === 'hunting-prey' ||
+      c.corpseAction === 'eat' ||
+      (c.worldEffect === 'survival-autonomy' &&
+        (id.includes('food') || id.includes('forage') || id.includes('eat') || id.includes('ration') || id.includes('hunt') || id.includes('supplies')))
+    ) {
+      survivalFood.push(c);
+    }
+    if (c.worldEffect === 'survival-autonomy' && (id.includes('water') || id.includes('drink') || id.includes('canteen') || id.includes('well'))) {
+      survivalWater.push(c);
+    }
+    if (
+      c.worldEffect === 'rest-recover' ||
+      (c.worldEffect === 'survival-autonomy' && (id.includes('rest') || id.includes('sleep') || id.includes('camp') || id.includes('warm') || id.includes('shelter') || id.includes('fire')))
+    ) {
+      survivalRest.push(c);
+    }
+    if (c.worldEffect === 'physical-resource' || c.worldEffect === 'settlement-economy' || c.worldEffect === 'craft-boost') {
+      economy.push(c);
+    }
+    if (isCommunicationCardId(id)) {
+      comm.push(c);
+    }
+    if (c.worldEffect === 'world-autonomy' || c.worldEffect === 'species-hostility' || c.worldEffect === 'battlefield-challenge' || c.missionType === 'patrol') {
+      threat.push(c);
+    }
+    if (c.corpseAction || c.undeadFormTarget || c.missionType === 'corpse_recovery') {
+      corpse.push(c);
+    }
+    if (isPoliticsAndArmiesCardId(id)) {
+      if (id.startsWith('arm_')) army.push(c);
+      else politics.push(c);
+    }
+    if (c.category === 'absurd' || c.category === 'memes') {
+      unusual.push(c);
+    }
+    if (c.category === 'leisure') {
+      leisure.push(c);
+    }
+    if (c.category === 'social') {
+      social.push(c);
+    }
+    if (c.category === 'sabotage' || c.category === 'competition' || c.category === 'risk') {
+      conflict.push(c);
+    }
+    addMemeIndex(c.memeTag, c);
+    for (const tag of c.combinableTags) addMemeIndex(tag, c);
+  }
+
+  return {
+    survivalFood,
+    survivalWater,
+    survivalRest,
+    economy,
+    comm,
+    threat,
+    corpse,
+    politics,
+    army,
+    unusual,
+    leisure,
+    social,
+    conflict,
+    byMemePrefix,
+  };
+})();
+
+const AUTHORITY_RANK: Record<string, number> = {
+  any: 0,
+  organizer: 1,
+  commander: 2,
+  hub_leader: 3,
+  ruler: 4,
+};
+
+function cardMatchesActorAuthority(card: NpcActionCardDefinition, actorAuth: string): boolean {
+  const req = card.authorityReq ?? 'any';
+  if (req === 'any') return true;
+  if (actorAuth === 'ruler') return true;
+  if (actorAuth === 'hub_leader') return req !== 'ruler';
+  if (actorAuth === 'commander') return req === 'commander' || req === 'organizer';
+  if (actorAuth === 'organizer') return req === 'organizer';
+  return (AUTHORITY_RANK[actorAuth] ?? 0) >= (AUTHORITY_RANK[req] ?? 0);
+}
+
+function pickBoundedFromPool(
+  pool: NpcActionCardDefinition[],
+  actor: Subject,
+  actorAuth: string,
+  seed: number,
+  tick: number,
+  count: number,
+  seen: Set<string>,
+  out: NpcActionCardDefinition[],
+  maxExtra: number,
+  extraAdded: { n: number },
+): void {
+  if (pool.length === 0 || extraAdded.n >= maxExtra) return;
+  const start = hashString(`${actor.id}:${seed}:${Math.floor(tick / 6)}:${pool.length}`) % pool.length;
+  let picked = 0;
+  for (let i = 0; i < pool.length && picked < count && extraAdded.n < maxExtra; i++) {
+    const c = pool[(start + i * 7) % pool.length];
+    if (seen.has(c.id)) continue;
+    if (!isActionCardAvailableForSubject(c, actor)) continue;
+    if (!cardMatchesActorAuthority(c, actorAuth)) continue;
+    seen.add(c.id);
+    out.push(c);
+    picked++;
+    extraAdded.n++;
+  }
+}
+
+/**
+ * Combines the actor's personal repertoire with at most 10 bounded,
+ * contextually justified cards (physiology, scarcity, nearby partner,
+ * threat/battlefield, authority office, personal learned memes, or
+ * translogical/creative impulses). Zero global 672-card scans!
+ */
+export function buildContextualCardCandidates(
+  state: WorldState,
+  actor: Subject,
+  hub: SettlementHub,
+  situation: CardSituationType,
+  hasNearbyPartner: boolean,
+): { candidates: NpcActionCardDefinition[]; fromRepertoireIds: Set<string> } {
+  const fromRepertoireIds = new Set<string>();
+  const seen = new Set<string>();
+  const candidates: NpcActionCardDefinition[] = [];
+  const actorAuth = inferActorAuthority(state, actor);
+
+  for (const id of actor.actionCardRepertoire ?? []) {
+    if (seen.has(id)) continue;
+    const c = getNpcActionCardById(id);
+    if (!c) continue;
+    seen.add(id);
+    fromRepertoireIds.add(id);
+    candidates.push(c);
+  }
+
+  const MAX_EXTRA = 12;
+  const extraAdded = { n: 0 };
+
+  // 1. Personal acquired/practiced memes get first priority to surface into practice
+  if (state.ablation.rzxMemesEnabled !== false) {
+    const rc = state.relationalComm as
+      | { actors?: Record<string, { memes?: Record<string, { tag: string; state: string; domain: string; strength: number }> }> }
+      | undefined;
+    const actorMemesObj = rc?.actors?.[actor.id]?.memes;
+    const actorMemes = actorMemesObj ? Object.values(actorMemesObj) : [];
+    if (actorMemes.length > 0) {
+      for (const m of actorMemes) {
+        if (extraAdded.n >= 3) break;
+        if (m.state !== 'acquired' && m.state !== 'practiced' && m.state !== 'mastered') continue;
+        const pref = (m.tag || m.domain || '').toLowerCase().trim().slice(0, 5);
+        const matches = CONTEXT_POOLS.byMemePrefix.get(pref);
+        if (matches && matches.length > 0) {
+          pickBoundedFromPool(matches, actor, actorAuth, state.seed + 11, state.tick, 1, seen, candidates, MAX_EXTRA, extraAdded);
+        }
+      }
+    }
+  }
+
+  // 2. Physiological urgency (hunger, thirst, fatigue/cold)
+  if (actor.energy < 0.48 || hub.stores.grain < 18 || situation === 'hunger') {
+    pickBoundedFromPool(CONTEXT_POOLS.survivalFood, actor, actorAuth, state.seed + 17, state.tick, 2, seen, candidates, MAX_EXTRA, extraAdded);
+  }
+  if (actor.hydration < 0.5) {
+    pickBoundedFromPool(CONTEXT_POOLS.survivalWater, actor, actorAuth, state.seed + 23, state.tick, 1, seen, candidates, MAX_EXTRA, extraAdded);
+  }
+  if (actor.fatigue > 0.52 || actor.warmth < 0.42 || actor.energy < 0.4) {
+    pickBoundedFromPool(CONTEXT_POOLS.survivalRest, actor, actorAuth, state.seed + 29, state.tick, 1, seen, candidates, MAX_EXTRA, extraAdded);
+  }
+
+  // 3. Resource scarcity / settlement economy & planning horizon
+  if (
+    situation === 'scarcity' ||
+    hub.stores.timber < 14 ||
+    hub.stores.stone < 12 ||
+    (state.ablation.rzxPfcEnabled !== false && actor.rzx.prefrontal.horizon > 0.56)
+  ) {
+    pickBoundedFromPool(CONTEXT_POOLS.economy, actor, actorAuth, state.seed + 37, state.tick, 2, seen, candidates, MAX_EXTRA, extraAdded);
+  }
+
+  // 4. Local partner present -> real communication cards become contextually available
+  if (hasNearbyPartner) {
+    pickBoundedFromPool(CONTEXT_POOLS.comm, actor, actorAuth, state.seed + 43, state.tick, 2, seen, candidates, MAX_EXTRA, extraAdded);
+  }
+
+  // 5. Threat / battlefield / corpses
+  if (situation === 'threat' || actor.rzx.limbic.threat > 0.46 || (actor.rzx.limbicDetail?.physicalDanger ?? 0) > 0.35) {
+    pickBoundedFromPool(CONTEXT_POOLS.threat, actor, actorAuth, state.seed + 53, state.tick, 2, seen, candidates, MAX_EXTRA, extraAdded);
+  }
+  if (situation === 'battlefield') {
+    pickBoundedFromPool(CONTEXT_POOLS.corpse, actor, actorAuth, state.seed + 59, state.tick, 2, seen, candidates, MAX_EXTRA, extraAdded);
+  }
+
+  // 6. Authority role (only real leaders/organizers/commanders/rulers!)
+  if (actorAuth === 'hub_leader' || actorAuth === 'ruler' || actorAuth === 'organizer') {
+    pickBoundedFromPool(CONTEXT_POOLS.politics, actor, actorAuth, state.seed + 67, state.tick, 2, seen, candidates, MAX_EXTRA, extraAdded);
+  }
+  if (actorAuth === 'commander' || actorAuth === 'hub_leader' || actorAuth === 'ruler') {
+    pickBoundedFromPool(CONTEXT_POOLS.army, actor, actorAuth, state.seed + 71, state.tick, 1, seen, candidates, MAX_EXTRA, extraAdded);
+  }
+
+  // 7. Unusual / translogical / exploratory impulse
+  if (
+    actor.rzx.mode === 'translogical' ||
+    actor.rzx.mode === 'meta-token-overlap' ||
+    actor.rzx.mode === 'polyphonic-state' ||
+    actor.rzx.activeOperators.includes('GLITCH') ||
+    actor.rzx.activeOperators.includes('MUTATE') ||
+    actor.rzx.tokens['πολυεστιακη-ημιφωτιση'].activation > 0.62
+  ) {
+    pickBoundedFromPool(CONTEXT_POOLS.unusual, actor, actorAuth, state.seed + 79, state.tick, 1, seen, candidates, MAX_EXTRA, extraAdded);
+  }
+
+  // 8. HESOL emotional motivation surfacing (boredom, joy, playfulness, loneliness, love, resentment, rivalry — NO forced quotas!)
+  if (
+    state.ablation.hesolEnabled !== false &&
+    state.ablation.hesolCardInfluenceEnabled !== false &&
+    actor.rzx?.hesol &&
+    actor.energy >= 0.32 &&
+    actor.hydration >= 0.32
+  ) {
+    const hesol = actor.rzx.hesol;
+    const pp = hesol.psychophys;
+    const hasLeisureDrive =
+      hesol.states.some((e) => (e.kind === 'euphoria' || e.kind === 'belonging' || e.kind === 'sustained_safety' || e.kind === 'inspiration') && e.intensity >= 0.24) ||
+      hesol.reactions.some((r) => (r.kind === 'joy' || r.kind === 'amusement' || r.kind === 'delight' || r.kind === 'excitement' || r.kind === 'boredom') && r.intensity >= 0.24) ||
+      (actor.rzx.limbic.valence > 0.2 && pp.tension < 0.45 && hesol.tendencies.openness > 0.45);
+    if (hasLeisureDrive) {
+      pickBoundedFromPool(CONTEXT_POOLS.leisure, actor, actorAuth, state.seed + 83, state.tick, 2, seen, candidates, MAX_EXTRA, extraAdded);
+      if (hesol.tendencies.impulsivity > 0.5 || hesol.tendencies.riskTaking > 0.5 || hesol.reactions.some((r) => r.kind === 'boredom' && r.intensity >= 0.3)) {
+        pickBoundedFromPool(CONTEXT_POOLS.unusual, actor, actorAuth, state.seed + 89, state.tick, 1, seen, candidates, MAX_EXTRA, extraAdded);
+      }
+    }
+    const hasSocialDrive =
+      hasNearbyPartner &&
+      (hesol.states.some((e) => (e.kind === 'loneliness' || e.kind === 'belonging' || e.kind === 'infatuation' || e.kind === 'attachment' || e.kind === 'gratitude') && e.intensity >= 0.22) ||
+        pp.approach > 0.42);
+    if (hasSocialDrive) {
+      pickBoundedFromPool(CONTEXT_POOLS.social, actor, actorAuth, state.seed + 97, state.tick, 2, seen, candidates, MAX_EXTRA, extraAdded);
+    }
+    const hasConflictDrive =
+      hesol.states.some((e) => (e.kind === 'resentment' || e.kind === 'jealousy' || e.kind === 'envy' || e.kind === 'pride') && e.intensity >= 0.3) ||
+      hesol.reactions.some((r) => (r.kind === 'anger' || r.kind === 'annoyance' || r.kind === 'offense' || r.kind === 'contempt') && r.intensity >= 0.35);
+    if (hasConflictDrive) {
+      pickBoundedFromPool(CONTEXT_POOLS.conflict, actor, actorAuth, state.seed + 101, state.tick, 1, seen, candidates, MAX_EXTRA, extraAdded);
+    }
+  }
+
+  return { candidates, fromRepertoireIds };
+}
+
 export interface UnifiedCardScoreBreakdown {
   necessity: number;
   significance: number;
@@ -2507,9 +2894,11 @@ export interface UnifiedCardScoreBreakdown {
 
 /**
  * Unified, category-neutral 3-axis card evaluator shared by universal and faction-specific cards.
- * - necessity (0..1): real physical/situational urgency in the current world
- * - significance (0..1): RZX token resonance, mode, active memes, role & compatibility (NO bonus for category!)
- * - variety (0..1): cooldown freshness, recent repetition decay & bounded order-independent deterministic jitter
+ * Causally consumes ALL 16 cognitive brain subsystems (each cleanly gated by its ablation flag):
+ * LeftChannelPacket, RightChannelPacket, HemisphericSynthesis, Limbic/limbicDetail, PFC,
+ * active MetaSyntax, 8 ResonantTokens, 10 RZX Operators, 7 RZX Modes, DialecticField,
+ * Memory (outcome + episodic), Meme System (activeConcepts + relationalComm memes + cultural cards),
+ * Mirror, SharedIntent, Predictive Cognition, and FeedbackLoop-learned history.
  */
 export function evaluateUnifiedNpcCardScore(
   card: NpcActionCardDefinition,
@@ -2523,17 +2912,32 @@ export function evaluateUnifiedNpcCardScore(
   hostReason: string,
 ): UnifiedCardScoreBreakdown {
   const reasons: string[] = [];
+  const intentMap = mapActionCardToIntent(card);
+  const mappedAction = intentMap.actionKind;
+  const rzxActive = state.ablation.rzxEnabled !== false;
 
-  // 1. NECESSITY (0..1): driven strictly by actual current needs & world state
-  let necessity = 0.38;
+  // 1. NECESSITY (0..1): driven strictly by actual current physical/situational needs & world state
+  let necessity = 0.36;
   const lowEnergy = actor.energy < 0.42;
+  const lowHydration = actor.hydration < 0.44;
+  const highFatigue = actor.fatigue > 0.56;
   const foodLow = hub.stores.grain < 22;
   const matLow = hub.stores.timber < 10 || hub.stores.stone < 8;
   const isFoodCard =
     card.worldEffect === 'hunting-prey' ||
     card.corpseAction === 'eat' ||
     card.worldEffect === 'rest-recover' ||
-    card.energyCost < 0;
+    card.energyCost < 0 ||
+    (card.worldEffect === 'survival-autonomy' &&
+      (card.id.includes('food') ||
+        card.id.includes('forage') ||
+        card.id.includes('eat') ||
+        card.id.includes('ration') ||
+        card.id.includes('rest') ||
+        card.id.includes('sleep') ||
+        card.id.includes('water') ||
+        card.id.includes('drink') ||
+        card.id.includes('camp')));
   const isEverydayCard =
     card.category === 'craft' ||
     card.category === 'social' ||
@@ -2541,19 +2945,36 @@ export function evaluateUnifiedNpcCardScore(
     card.category === 'initiatives' ||
     card.category === 'memes' ||
     card.worldEffect === 'work-help' ||
-    card.worldEffect === 'craft-boost';
+    card.worldEffect === 'craft-boost' ||
+    card.worldEffect === 'physical-resource' ||
+    card.worldEffect === 'settlement-economy';
   const isCorpseCard = Boolean(card.corpseAction || card.undeadFormTarget || card.missionType === 'corpse_recovery');
-  const isMilitaryCard = Boolean(card.hostilityCode || card.worldEffect === 'battlefield-challenge' || card.missionType === 'patrol');
+  const isMilitaryCard = Boolean(
+    card.hostilityCode ||
+      card.worldEffect === 'battlefield-challenge' ||
+      card.missionType === 'patrol' ||
+      card.id.startsWith('arm_') ||
+      card.id.startsWith('cfl_'),
+  );
+  const isCommCard = isCommunicationCardId(card.id);
+  const isPoliticsCard = isPoliticsAndArmiesCardId(card.id);
 
-  if (lowEnergy || foodLow) {
+  if (lowEnergy || foodLow || lowHydration || highFatigue) {
     if (isFoodCard) {
       necessity += 0.44;
-      reasons.push('актуальная потребность в пище/отдыхе');
+      reasons.push('актуальная потребность в пище/воде/отдыхе');
     } else if (card.energyCost > 0.1) {
       necessity -= 0.18;
     }
   }
-  if (matLow && (card.category === 'craft' || card.worldEffect === 'work-help' || card.worldEffect === 'craft-boost')) {
+  if (
+    matLow &&
+    (card.category === 'craft' ||
+      card.worldEffect === 'work-help' ||
+      card.worldEffect === 'craft-boost' ||
+      card.worldEffect === 'physical-resource' ||
+      card.worldEffect === 'settlement-economy')
+  ) {
     necessity += 0.28;
     reasons.push('дефицит материалов в поселении');
   }
@@ -2561,7 +2982,7 @@ export function evaluateUnifiedNpcCardScore(
     necessity += 0.46;
     reasons.push('известные останки / поле боя');
   }
-  if (situation === 'threat' && isMilitaryCard) {
+  if (situation === 'threat' && (isMilitaryCard || card.worldEffect === 'world-autonomy')) {
     necessity += 0.42;
     reasons.push('активная угроза поблизости');
   } else if (situation === 'calm' && isMilitaryCard) {
@@ -2580,7 +3001,6 @@ export function evaluateUnifiedNpcCardScore(
     }
   }
   if (situation === 'mixed_tension' && card.hostilityCode && hostMult > 1.2) {
-    // Only perceived local inter-species friction raises necessity moderately (never wiping out all everyday life!)
     necessity += Math.min(0.28, (hostMult - 1.0) * 0.16);
     if (hostReason) reasons.push(hostReason);
   }
@@ -2590,93 +3010,366 @@ export function evaluateUnifiedNpcCardScore(
   } else if (dynMult < 1.0) {
     necessity -= Math.min(0.2, (1.0 - dynMult) * 0.25);
   }
-  if (actor.rzx.limbic.threat > 0.6 && (card.category === 'risk' || card.category === 'competition' || isMilitaryCard)) {
-    necessity += 0.16;
+
+  // Right-channel bodyUrgency, spatialThreatCue & 4-component spatial percept directly inform situational necessity
+  const rightEnabled = rzxActive && state.ablation.rzxRightChannelEnabled !== false;
+  const rp = rightEnabled ? actor.rzx.rightPacket : undefined;
+  if (rp && rp.enabled) {
+    if (rp.bodyUrgency > 0.45 && isFoodCard) {
+      necessity += (rp.bodyUrgency - 0.4) * 0.28;
+    }
+    if (rp.spatialThreatCue > 0.25 && (isMilitaryCard || card.worldEffect === 'world-autonomy' || card.category === 'risk')) {
+      const accessScale = 0.45 + 0.55 * (rp.dominantPerceptAccessibility ?? rp.contactFeasibility);
+      necessity += Math.max(0, rp.spatialThreatCue - 0.25) * 0.24 * accessScale;
+    }
+    if ((rp.perceptualAmbiguity ?? 0) > 0.2 && (mappedAction === 'observe' || card.id.includes('verify') || card.id.includes('ask') || card.id.includes('inspect'))) {
+      necessity += (rp.perceptualAmbiguity! - 0.18) * 0.22;
+    }
+    if ((rp.dominantPerceptRelevance ?? 0) > 0.35 && (rp.dominantPerceptAccessibility ?? 0) > 0.35 && (isCommCard || card.category === 'social' || mappedAction === 'trade-fair')) {
+      necessity += (rp.dominantPerceptRelevance! * rp.dominantPerceptAccessibility!) * 0.12;
+    }
+  }
+
+  // Limbic & limbicDetail urgency modulation
+  const limbicEnabled = rzxActive && state.ablation.rzxLimbicEnabled !== false;
+  let limbicShift = 0;
+  if (limbicEnabled) {
+    const lim = actor.rzx.limbic;
+    const ld = actor.rzx.limbicDetail;
+    const danger = Math.max(lim.threat, ld?.physicalDanger ?? 0, ld?.expectedThreat ?? 0);
+    if (danger > 0.5 && (card.category === 'risk' || card.category === 'competition' || isMilitaryCard || card.worldEffect === 'world-autonomy')) {
+      necessity += 0.16;
+      limbicShift += 0.06;
+    }
+    if ((ld?.socialTension ?? 0) > 0.35 && (isCommCard || card.category === 'social' || card.id.startsWith('cfl_') || isPoliticsCard)) {
+      limbicShift += (ld!.socialTension - 0.3) * 0.18;
+    }
+    if ((ld?.uncertaintyLoad ?? 0) > 0.42 && (mappedAction === 'observe' || card.id.includes('verify') || card.id.includes('ask') || card.id.includes('inspect'))) {
+      limbicShift += 0.09;
+    }
+    if (lim.opportunity > 0.52 && (card.category === 'craft' || card.category === 'initiatives' || card.worldEffect === 'settlement-economy')) {
+      limbicShift += (lim.opportunity - 0.5) * 0.16;
+    }
+    if (lim.valence > 0.2 && (card.category === 'leisure' || card.category === 'social' || card.category === 'absurd')) {
+      limbicShift += lim.valence * 0.09;
+    } else if (lim.valence < -0.25 && (card.category === 'sabotage' || card.category === 'competition' || card.id.startsWith('cfl_'))) {
+      limbicShift += Math.abs(lim.valence) * 0.08;
+    }
+    // High arousal can push impulsive/bold cards even against mild caution
+    if (lim.arousal > 0.68 && (card.risk > 0.35 || card.category === 'absurd' || card.category === 'risk')) {
+      limbicShift += (lim.arousal - 0.65) * 0.14;
+    }
+  }
+
+  // HESOL emotional drive modulation (many-to-many contextual profile — gated by hesolEnabled & hesolCardInfluenceEnabled!)
+  let hesolSignificanceShift = 0;
+  if (rzxActive && state.ablation.hesolEnabled !== false && state.ablation.hesolCardInfluenceEnabled !== false) {
+    const hesolDrive = evaluateHesolCardEmotionalDrive(state, actor, card);
+    necessity += hesolDrive.delta * 0.45;
+    hesolSignificanceShift = hesolDrive.delta * 0.72;
+    if (hesolDrive.reasonRu && Math.abs(hesolDrive.delta) >= 0.05) {
+      reasons.push(hesolDrive.reasonRu);
+    }
   }
   necessity = clamp01(necessity);
 
-  // 2. SIGNIFICANCE (0..1): RZX token resonance, operator affinity, DialecticField, Mirror, mode, active memes & role fit (ZERO category bonus!)
-  let tokScore = 0;
-  if (coEvo.peakAwareTokenScoring) {
-    tokScore = computePeakAwareTokenScore(actor.rzx, card);
-  } else {
-    for (const tok of RESONANT_TOKEN_IDS) {
-      tokScore += actor.rzx.tokens[tok].activation * card.rzxProfile.tokenAffinity[tok];
+  // 2. SIGNIFICANCE (0..1): Full 16-subsystem causal cognitive resonance (ZERO category bonus!)
+  // 2a. ResonantTokens (8 tokens)
+  const tokensEnabled = rzxActive && state.ablation.rzxTokensEnabled !== false;
+  let tokScore = 0.45;
+  if (tokensEnabled) {
+    if (coEvo.peakAwareTokenScoring) {
+      tokScore = computePeakAwareTokenScore(actor.rzx, card);
+    } else {
+      let sum = 0;
+      for (const tok of RESONANT_TOKEN_IDS) {
+        sum += actor.rzx.tokens[tok].activation * card.rzxProfile.tokenAffinity[tok];
+      }
+      tokScore = sum / RESONANT_TOKEN_IDS.length;
     }
-    tokScore /= RESONANT_TOKEN_IDS.length;
   }
-  const modeScore = card.rzxProfile.modeAffinity[actor.rzx.mode] ?? 0.35;
 
-  // Active RZX operator affinity
+  // 2b. RZX Modes (7 modes)
+  const modesEnabled = rzxActive && state.ablation.rzxModesEnabled !== false;
+  const modeScore = modesEnabled ? (card.rzxProfile.modeAffinity[actor.rzx.mode] ?? 0.35) : 0.45;
+
+  // 2c. RZX Operators (10 operators + semantic affinity)
+  const operatorsEnabled = rzxActive && state.ablation.rzxOperatorsEnabled !== false;
   let opScore = 0.45;
-  if (actor.rzx.activeOperators.length > 0) {
+  if (operatorsEnabled && actor.rzx.activeOperators.length > 0) {
     let opSum = 0;
     for (const op of actor.rzx.activeOperators) {
-      opSum += card.rzxProfile.operatorAffinity[op] ?? 0.3;
+      let aff = card.rzxProfile.operatorAffinity[op] ?? 0.3;
+      if ((op === 'GLITCH' || op === 'MUTATE' || op === 'FRACTALIZE' || op === 'NOISE') && (card.category === 'absurd' || card.category === 'memes' || card.category === 'risk')) {
+        aff += 0.12;
+      } else if ((op === 'RHYTHM' || op === 'FLOW' || op === 'SEED') && (card.category === 'craft' || card.worldEffect === 'settlement-economy' || card.category === 'initiatives')) {
+        aff += 0.1;
+      } else if ((op === 'RESONATE' || op === 'DEPTH') && (card.category === 'social' || isCommCard)) {
+        aff += 0.1;
+      }
+      opSum += clamp01(aff);
     }
     opScore = clamp01(opSum / actor.rzx.activeOperators.length);
   }
 
-  // DialecticField tension & coherence modulate risky vs stabilizing cards
-  const df = state.ablation.rzxDialecticsEnabled !== false ? actor.rzx.dialecticField : undefined;
-  let dialecticShift = 0;
-  if (df) {
-    if (df.conflictEnergy > 0.45 && card.disruption > 0.35) dialecticShift -= 0.06;
-    if (df.coherence > 0.55 && (card.category === 'social' || card.category === 'initiatives' || card.category === 'craft')) dialecticShift += 0.06;
-  }
-
-  // Mirror reads nearest known social estimate when assessing cooperative/hostile cards
-  let mirrorShift = 0;
-  if (state.ablation.rzxMirrorEnabled !== false) {
-    const mirrorVals = Object.values(actor.rzx.mirror);
-    if (mirrorVals.length > 0) {
-      const avgMirrorTrust = mirrorVals.reduce((acc, m) => acc + m.perceivedTrustworthiness, 0) / mirrorVals.length;
-      if (card.requiresPartner) mirrorShift += (avgMirrorTrust - 0.5) * 0.16;
-      if (isMilitaryCard && avgMirrorTrust < 0.36) mirrorShift += 0.08;
-      if (isMilitaryCard && avgMirrorTrust > 0.68) mirrorShift -= 0.06;
+  // 2d. Left Channel Packet (semantic coherence, norms, contradiction, preferredActionBias)
+  const leftEnabled = rzxActive && state.ablation.rzxLeftChannelEnabled !== false;
+  let leftShift = 0;
+  const lp = leftEnabled ? actor.rzx.leftPacket : undefined;
+  if (lp && lp.enabled) {
+    const leftActionBias = lp.preferredActionBias[mappedAction] ?? 0;
+    leftShift += leftActionBias * 0.22;
+    if (lp.normPressure > 0.48) {
+      if (card.category === 'initiatives' || card.worldEffect === 'settlement-economy' || isPoliticsCard) {
+        leftShift += (lp.normPressure - 0.45) * 0.14;
+      } else if (card.category === 'sabotage') {
+        leftShift -= (lp.normPressure - 0.45) * 0.14;
+      }
+    }
+    if (lp.contradictionSignal > 0.38 && (isCommCard || card.id.includes('verify') || card.id.includes('rumor') || card.category === 'memes')) {
+      leftShift += 0.08;
+    }
+    if (lp.semanticCoherence > 0.6 && (card.category === 'social' || isCommCard || isPoliticsCard)) {
+      leftShift += 0.04;
     }
   }
 
-  // PFC risk inhibition vs horizon
-  const pfcEnabled = state.ablation.rzxPfcEnabled !== false;
+  // 2e. Right Channel Packet (spatialClarity, motorReadiness, contactFeasibility, retreatFeasibility, preferredActionBias)
+  let rightShift = 0;
+  if (rp && rp.enabled) {
+    const rightActionBias = rp.preferredActionBias[mappedAction] ?? 0;
+    rightShift += rightActionBias * 0.22;
+    if (rp.spatialClarity < 0.42 && (card.risk > 0.4 || card.worldEffect === 'expedition-mission')) {
+      rightShift -= (0.45 - rp.spatialClarity) * 0.2;
+    }
+    if (rp.contactFeasibility > 0.55 && (card.requiresPartner || isCommCard || card.category === 'social')) {
+      rightShift += (rp.contactFeasibility - 0.5) * 0.14;
+    } else if (rp.contactFeasibility < 0.3 && card.requiresPartner) {
+      rightShift -= 0.08;
+    }
+    if (rp.motorReadiness > 0.6 && (card.worldEffect === 'physical-resource' || card.category === 'craft' || isMilitaryCard)) {
+      rightShift += 0.05;
+    }
+    if (rp.retreatFeasibility > 0.6 && (card.id.includes('flee') || card.id.includes('retreat') || card.id.includes('shelter'))) {
+      rightShift += 0.06;
+    }
+  }
+
+  // 2f. Interhemispheric Synthesis (left/right dominance & interhemisphericTension)
+  const synthEnabled = rzxActive && state.ablation.rzxSynthesisEnabled !== false;
+  let synthShift = 0;
+  const syn = synthEnabled ? actor.rzx.lastSynthesis : undefined;
+  if (syn) {
+    const isSymbolic = card.category === 'social' || card.category === 'memes' || isCommCard || isPoliticsCard || card.category === 'initiatives';
+    const isPhysical = card.worldEffect === 'physical-resource' || card.worldEffect === 'survival-autonomy' || card.category === 'craft' || isMilitaryCard;
+    if (isSymbolic) synthShift += (syn.leftWeight - 0.5) * 0.14;
+    if (isPhysical) synthShift += (syn.rightWeight - 0.5) * 0.14;
+    if (syn.interhemisphericTension > 0.45) {
+      if (isCommCard || card.category === 'social' || card.category === 'leisure' || mappedAction === 'observe') {
+        synthShift += 0.06;
+      } else if (card.category === 'sabotage' || card.risk > 0.55) {
+        synthShift -= 0.06;
+      }
+    }
+  }
+
+  // 2g. Active MetaSyntax link weights & concept nodes
+  const metaEnabled = rzxActive && state.ablation.rzxMetaSyntaxEnabled !== false;
+  let metaSyntaxShift = 0;
+  if (metaEnabled) {
+    const weights = actor.rzx.metaSyntaxLinkWeights;
+    if (weights) {
+      const actW = weights[`act:${mappedAction}`] ?? 0;
+      const cardW = weights[`card:${card.id}`] ?? 0;
+      metaSyntaxShift += Math.max(-0.14, Math.min(0.16, (actW - 0.4) * 0.18 + cardW * 0.15));
+    }
+    if (actor.rzx.metaSyntax && actor.rzx.metaSyntax.length > 0) {
+      const tagLow = card.memeTag.toLowerCase();
+      for (const node of actor.rzx.metaSyntax) {
+        const lbl = node.label.toLowerCase();
+        if (lbl.includes(card.category) || (tagLow.length >= 4 && lbl.includes(tagLow.slice(0, 4)))) {
+          metaSyntaxShift += Math.min(0.06, node.weight * 0.07);
+          break;
+        }
+      }
+    }
+  }
+
+  // 2h. DialecticField tension, coherence & echoes
+  const df = rzxActive && state.ablation.rzxDialecticsEnabled !== false ? actor.rzx.dialecticField : undefined;
+  let dialecticShift = 0;
+  if (df) {
+    if (df.conflictEnergy > 0.45 && card.disruption > 0.35) dialecticShift -= 0.07;
+    if (df.coherence > 0.55 && (card.category === 'social' || card.category === 'initiatives' || card.category === 'craft')) dialecticShift += 0.06;
+    if (df.echoIds.length > 0 && (isCommCard || isPoliticsCard || card.worldEffect === 'settlement-economy' || card.category === 'memes')) {
+      dialecticShift += Math.min(0.08, df.echoIds.length * 0.025);
+    }
+  }
+
+  // 2i. Mirror System (perceived trust & uncertainty)
+  let mirrorShift = 0;
+  if (rzxActive && state.ablation.rzxMirrorEnabled !== false) {
+    const mirrorVals = Object.values(actor.rzx.mirror);
+    if (mirrorVals.length > 0) {
+      let trustSum = 0;
+      let uncSum = 0;
+      for (const m of mirrorVals) {
+        trustSum += m.perceivedTrustworthiness;
+        uncSum += m.uncertainty;
+      }
+      const avgMirrorTrust = trustSum / mirrorVals.length;
+      const avgMirrorUnc = uncSum / mirrorVals.length;
+      if (card.requiresPartner || isCommCard) mirrorShift += (avgMirrorTrust - 0.5) * 0.16;
+      if (isMilitaryCard && avgMirrorTrust < 0.38) mirrorShift += 0.08;
+      if (isMilitaryCard && avgMirrorTrust > 0.68) mirrorShift -= 0.06;
+      if (avgMirrorUnc > 0.48 && (card.id.includes('verify') || card.id.includes('ask') || card.id.includes('probe') || mappedAction === 'observe')) {
+        mirrorShift += 0.08;
+      }
+    }
+  }
+
+  // 2j. PFC risk inhibition vs planning horizon & focus (soft modulation, never hard-banning impulsive acts!)
+  const pfcEnabled = rzxActive && state.ablation.rzxPfcEnabled !== false;
   const pfcRiskPenalty = pfcEnabled
-    ? Math.max(0, card.risk - 0.25) * actor.rzx.prefrontal.inhibition * 0.35
+    ? Math.max(0, card.risk - 0.25) * actor.rzx.prefrontal.inhibition * 0.28
     : 0;
-  const horizonBoost = pfcEnabled && card.worldEffect === 'settlement-economy'
-    ? actor.rzx.prefrontal.horizon * 0.12
+  const horizonBoost =
+    pfcEnabled &&
+    (card.worldEffect === 'settlement-economy' ||
+      card.worldEffect === 'physical-resource' ||
+      isPoliticsCard ||
+      card.category === 'initiatives')
+      ? actor.rzx.prefrontal.horizon * 0.13
+      : 0;
+  const focusBoost = pfcEnabled && actor.rzx.prefrontal.focus > 0.55 && intentMap.actionKind === actor.rzx.sharedIntent.actionKind
+    ? 0.05
     : 0;
 
-  // Learned outcome memory from prior FeedbackLoop results on this exact card
-  const learnedMem = state.ablation.memoryEnabled && actor.rzx.cardOutcomeMemory
-    ? actor.rzx.cardOutcomeMemory[card.id]
-    : undefined;
-  const outcomeShift = learnedMem && learnedMem.attempts > 0
-    ? ((learnedMem.successes - learnedMem.failures) / learnedMem.attempts) * 0.14
-    : 0;
+  // 2k. Memory (FeedbackLoop cardOutcomeMemory + recent episodic/rumor/social memories)
+  let outcomeShift = 0;
+  let episodicMemShift = 0;
+  if (state.ablation.memoryEnabled !== false) {
+    const learnedMem = actor.rzx.cardOutcomeMemory?.[card.id];
+    if (learnedMem && learnedMem.attempts > 0) {
+      outcomeShift = ((learnedMem.successes - learnedMem.failures) / learnedMem.attempts) * 0.15;
+    }
+    if (actor.memories && actor.memories.length > 0) {
+      const recentCount = Math.min(6, actor.memories.length);
+      let threatMem = 0;
+      let socialMem = 0;
+      let rumorMem = 0;
+      for (let mi = actor.memories.length - recentCount; mi < actor.memories.length; mi++) {
+        const mem = actor.memories[mi];
+        if (mem.emotionalCharge < -0.25) threatMem++;
+        if (mem.emotionalCharge > 0.2) socialMem++;
+        if (mem.channel === 'rumor') rumorMem++;
+      }
+      if (threatMem > 0 && (isMilitaryCard || card.worldEffect === 'world-autonomy' || card.category === 'risk')) {
+        episodicMemShift += Math.min(0.08, threatMem * 0.03);
+      }
+      if (socialMem > 0 && (card.category === 'social' || isCommCard || card.category === 'leisure')) {
+        episodicMemShift += Math.min(0.07, socialMem * 0.025);
+      }
+      if (rumorMem > 0 && (card.category === 'memes' || isCommCard || card.worldEffect === 'rumor-spread')) {
+        episodicMemShift += Math.min(0.08, rumorMem * 0.03);
+      }
+    }
+  }
 
+  // 2l. Meme System (leftChannel.activeConcepts + relationalComm acquired/practiced memes + cultural cards)
+  let memeShift = 0;
+  if (rzxActive && state.ablation.rzxMemesEnabled !== false) {
+    const conceptHit = actor.rzx.leftChannel.activeConcepts.some(
+      (c) => card.memeTag.includes(c.slice(0, 4)) || card.combinableTags.includes(c.toLowerCase()),
+    );
+    if (conceptHit) memeShift += 0.07;
+
+    const rc = state.relationalComm as
+      | { actors?: Record<string, { memes?: Record<string, { tag: string; state: string; domain: string; strength: number }> }> }
+      | undefined;
+    const actorMemesObj = rc?.actors?.[actor.id]?.memes;
+    const actorMemes = actorMemesObj ? Object.values(actorMemesObj) : [];
+    if (actorMemes.length > 0) {
+      const cardMemeLow = card.memeTag.toLowerCase();
+      const cardCatLow = card.category.toLowerCase();
+      for (const m of actorMemes) {
+        const tagLow = (m.tag || '').toLowerCase();
+        const domLow = (m.domain || '').toLowerCase();
+        const matches =
+          (tagLow.length >= 4 && cardMemeLow.includes(tagLow.slice(0, 4))) ||
+          (cardMemeLow.length >= 4 && tagLow.includes(cardMemeLow.slice(0, 4))) ||
+          tagLow === cardCatLow ||
+          domLow === cardCatLow ||
+          card.combinableTags.some((t) => tagLow.includes(t.toLowerCase()) || domLow.includes(t.toLowerCase()));
+        if (matches) {
+          // Acquired memes exert real practice pull so NPCs turn newly learned memes into lived actions!
+          if (m.state === 'acquired') memeShift += 0.16;
+          else if (m.state === 'practiced') memeShift += 0.11;
+          else if (m.state === 'mastered') memeShift += 0.06;
+          reasons.push(`практика мема «${m.tag}»`);
+          break;
+        }
+      }
+    }
+  }
+
+  // 2m. SharedIntent alignment (gentle coherence boost without suppressing parallel/opportunistic cards)
+  let sharedIntentShift = 0;
+  if (rzxActive && state.ablation.rzxSharedIntentEnabled !== false && actor.rzx.sharedIntent) {
+    if (actor.rzx.sharedIntent.actionKind === mappedAction) {
+      sharedIntentShift += 0.07;
+    }
+  }
+
+  // 2n. Predictive Cognition cached adjustments
+  let predictiveShift = 0;
+  const predAdj = getLatestPredictiveAdjustments(state, actor.id, 60);
+  if (predAdj?.adjustments) {
+    const delta = predAdj.adjustments[mappedAction] ?? 0;
+    predictiveShift = Math.max(-0.14, Math.min(0.14, delta * 0.35));
+  }
+
+  // Role & authority fit
   const roleText = (actor.observedTendency || actor.silhouette || '').toLowerCase();
-  let roleFit = 0.48;
-  if ((roleText.includes('кузн') || roleText.includes('плот') || roleText.includes('камн') || roleText.includes('мастер')) && card.category === 'craft') roleFit = 0.8;
-  else if ((roleText.includes('страж') || roleText.includes('воин')) && (card.category === 'competition' || card.category === 'risk' || card.missionType === 'patrol')) roleFit = 0.78;
-  else if ((roleText.includes('старост') || roleText.includes('лидер')) && (card.category === 'social' || card.category === 'initiatives')) roleFit = 0.78;
-  else if ((roleText.includes('гонц') || roleText.includes('развед')) && (card.category === 'memes' || card.category === 'risk')) roleFit = 0.75;
+  const actorAuth = inferActorAuthority(state, actor);
+  let roleFit = 0.46;
+  if ((roleText.includes('кузн') || roleText.includes('плот') || roleText.includes('камн') || roleText.includes('мастер')) && (card.category === 'craft' || card.worldEffect === 'settlement-economy' || card.worldEffect === 'physical-resource')) {
+    roleFit = 0.78;
+  } else if ((roleText.includes('страж') || roleText.includes('воин') || actor.isGuard) && (card.category === 'competition' || card.category === 'risk' || card.missionType === 'patrol' || card.id.startsWith('arm_') || card.id.startsWith('pat_'))) {
+    roleFit = 0.78;
+  } else if ((roleText.includes('старост') || roleText.includes('лидер') || actorAuth === 'hub_leader' || actorAuth === 'ruler') && (card.category === 'social' || card.category === 'initiatives' || isPoliticsCard)) {
+    roleFit = 0.8;
+  } else if ((roleText.includes('гонц') || roleText.includes('развед')) && (card.category === 'memes' || card.category === 'risk' || isCommCard)) {
+    roleFit = 0.76;
+  }
 
-  const memeHit = state.ablation.rzxMemesEnabled !== false && actor.rzx.leftChannel.activeConcepts.some((c) => card.memeTag.includes(c.slice(0, 4)) || card.combinableTags.includes(c.toLowerCase()));
   const significance = clamp01(
-    tokScore * 0.34 +
-      modeScore * 0.2 +
-      opScore * 0.18 +
-      roleFit * 0.16 +
-      (memeHit ? 0.08 : 0) +
+    tokScore * 0.28 +
+      modeScore * 0.16 +
+      opScore * 0.14 +
+      roleFit * 0.14 +
+      leftShift +
+      rightShift +
+      synthShift +
+      limbicShift +
+      metaSyntaxShift +
       dialecticShift +
       mirrorShift +
       horizonBoost +
-      outcomeShift -
+      focusBoost +
+      outcomeShift +
+      episodicMemShift +
+      memeShift +
+      sharedIntentShift +
+      predictiveShift +
+      hesolSignificanceShift -
       pfcRiskPenalty,
   );
   if (pfcRiskPenalty > 0.08) reasons.push('торможение риска PFC');
   if (outcomeShift > 0.06) reasons.push('удачный прошлый опыт');
   else if (outcomeShift < -0.06) reasons.push('неудачный прошлый опыт');
+  if (leftShift > 0.06) reasons.push('левое полушарие / нормы');
+  if (rightShift > 0.06) reasons.push('правое полушарие / аффорданс');
 
   // 3. VARIETY (0..1): anti-repetition decay + deterministic order-independent jitter
   const isRepeat = actor.lastActionCardId === card.id;
@@ -2701,15 +3394,28 @@ export function evaluateUnifiedNpcCardScore(
 
 /**
  * Autonomous NPC Action Card engine — residents execute cards from their
- * repertoire based on RZX resonance, check physical preconditions, form
- * compatible 2-card combos, spread memes, and physically affect the world.
+ * repertoire + bounded contextual candidates based on full 16-subsystem RZX
+ * resonance, check physical preconditions, arbitrate via brainCore SharedIntent,
+ * execute real domain handlers, spread memes, and close FeedbackLoop.
  */
-export function stepNpcActionCards(state: WorldState): void {
+export type GovernanceExpeditionLauncher = (
+  state: WorldState,
+  originHubId: string,
+  targetPos: Vec2,
+  name: string,
+  preferredMemberIds: string[],
+  missionType: ExpeditionMissionType,
+  reason: string,
+  targetHubId?: string,
+) => { id: string; name: string; memberIds: string[]; distance?: number } | null;
+
+export function stepNpcActionCards(state: WorldState, launchExpCb?: GovernanceExpeditionLauncher): void {
   if (state.ablation.decreeSystemEnabled === false) return;
   const lab = ensureFrequencyLabState(state);
   const cfg = lab.config;
   const tel = lab.telemetry;
   const subTiming = tel.lastSubsystems;
+  const diag = getCardDiagnostics(state);
 
   // Allow independent card scheduler cadence; keep legacy fallback pace when idle
   const minGlobalGate = Math.max(1, Math.min(6, cfg.cardEvalFrequency));
@@ -2719,13 +3425,22 @@ export function stepNpcActionCards(state: WorldState): void {
   const candidates = state.subjects.filter((s) => s.alive && !s.detainedUntilTick && !s.escortedByGuardId);
   if (candidates.length === 0) return;
 
-  const budget = Math.max(1, Math.min(cfg.cardDecisionBudget, candidates.length));
+  // Scale budget naturally with population so large worlds (250..1050+) don't starve NPCs
+  const popScaledBudget = Math.max(cfg.cardDecisionBudget, Math.ceil(candidates.length * 0.04));
+  const budget = Math.max(1, Math.min(popScaledBudget, candidates.length));
   const scanLimit = Math.min(candidates.length, Math.max(budget * 4, 16));
-  const offset = (state.tick * 7) % candidates.length;
+  // Fair deterministic round-robin across all hubs/species (avoids aliasing with minGlobalGate)
+  const evalCycle = Math.floor(state.tick / minGlobalGate);
+  const offset = (evalCycle * Math.max(budget, 5)) % candidates.length;
+  // Choose a stride coprime to candidates.length so every sweep touches all species/hubs evenly
+  let stride = Math.max(1, Math.floor(candidates.length / Math.max(2, budget)));
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  while (stride < candidates.length && gcd(stride, candidates.length) !== 1) stride++;
+  if (stride >= candidates.length) stride = 1;
   let executedThisTick = 0;
 
   for (let i = 0; i < scanLimit && executedThisTick < budget; i++) {
-    const actor = candidates[(offset + i) % candidates.length];
+    const actor = candidates[(offset + i * stride) % candidates.length];
     const cs = ensureSubjectCardScheduler(actor, state.seed, state.tick, cfg);
     const tEval0 = nowMs();
     const readiness = evaluateCardSchedulerReadiness(actor, state.tick, cfg);
@@ -2743,6 +3458,7 @@ export function stepNpcActionCards(state: WorldState): void {
         state.seed,
         actor.species ?? 'human',
         getActiveCoEvolutionProfile(state).repertoireTargetCount,
+        inferActorAuthority(state, actor),
       );
     }
     if (!actor.actionCooldowns) actor.actionCooldowns = {};
@@ -2753,16 +3469,75 @@ export function stepNpcActionCards(state: WorldState): void {
       continue;
     }
 
-    const rawCandidates = actor.actionCardRepertoire
-      .map((id) => getNpcActionCardById(id))
-      .filter((c): c is NpcActionCardDefinition => Boolean(c))
-      .filter((c) => isActionCardAvailableForSubject(c, actor))
-      .filter((c) => (actor.actionCooldowns?.[c.id] ?? 0) <= state.tick)
-      .filter((c) => !c.requiresCart || state.carts.some((cart) => dist2(cart.pos, actor.pos) < 160))
-      .filter((c) => !c.requiresPartner || state.subjects.some((other) => other.id !== actor.id && other.alive && other.homeHubId === hub.id))
-      .filter((c) => !c.requiresGuardAttention || state.subjects.some((g) => g.alive && g.isGuard && g.homeHubId === hub.id));
+    // Real local physical proximity check (no cross-map telepathy for partner cards!)
+    const nearbySubjects: Subject[] = [];
+    let hasNearbyGuard = false;
+    for (const o of state.subjects) {
+      if (o.id === actor.id || !o.alive) continue;
+      if (dist2(o.pos, actor.pos) <= 72) {
+        nearbySubjects.push(o);
+        if (o.isGuard) hasNearbyGuard = true;
+      } else if (o.isGuard && o.homeHubId === hub.id) {
+        hasNearbyGuard = true;
+      }
+    }
+    const hasNearbyPartner = nearbySubjects.length > 0;
+    const hasNearbyCart = state.carts.some((cart) => dist2(cart.pos, actor.pos) < 160);
 
     const situation = classifyNpcSituation(state, actor, hub);
+    const { candidates: poolCards, fromRepertoireIds } = buildContextualCardCandidates(
+      state,
+      actor,
+      hub,
+      situation,
+      hasNearbyPartner,
+    );
+
+    const rawCandidates: NpcActionCardDefinition[] = [];
+    for (const c of poolCards) {
+      const m = diag ? ensurePerCardMetric(diag, c.id, c.name, c.category, c.worldEffect) : undefined;
+      if (m) {
+        if (fromRepertoireIds.has(c.id)) m.inRepertoireCount++;
+        else m.contextualSurfacedCount++;
+      }
+      if (!isActionCardAvailableForSubject(c, actor)) {
+        if (m) {
+          m.rejectedCount++;
+          m.rejectedReasons['вид/фракция'] = (m.rejectedReasons['вид/фракция'] ?? 0) + 1;
+        }
+        continue;
+      }
+      if ((actor.actionCooldowns?.[c.id] ?? 0) > state.tick) {
+        if (m) {
+          m.rejectedCount++;
+          m.rejectedReasons['кулдаун'] = (m.rejectedReasons['кулдаун'] ?? 0) + 1;
+        }
+        continue;
+      }
+      if (c.requiresCart && !hasNearbyCart) {
+        if (m) {
+          m.rejectedCount++;
+          m.rejectedReasons['нет повозки рядом'] = (m.rejectedReasons['нет повозки рядом'] ?? 0) + 1;
+        }
+        continue;
+      }
+      if (c.requiresPartner && !hasNearbyPartner) {
+        if (m) {
+          m.rejectedCount++;
+          m.rejectedReasons['нет партнёра рядом'] = (m.rejectedReasons['нет партнёра рядом'] ?? 0) + 1;
+        }
+        continue;
+      }
+      if (c.requiresGuardAttention && !hasNearbyGuard) {
+        if (m) {
+          m.rejectedCount++;
+          m.rejectedReasons['нет стражи рядом'] = (m.rejectedReasons['нет стражи рядом'] ?? 0) + 1;
+        }
+        continue;
+      }
+      rawCandidates.push(c);
+    }
+
     const scoredCandidates: Array<{
       card: NpcActionCardDefinition;
       rzxScore: number;
@@ -2778,17 +3553,26 @@ export function stepNpcActionCards(state: WorldState): void {
     const excludedReasonsLocal: Record<string, number> = {};
 
     for (const c of rawCandidates) {
+      const m = diag ? ensurePerCardMetric(diag, c.id, c.name, c.category, c.worldEffect) : undefined;
       const isFac = Boolean(c.factionProfile || c.speciesReq);
       const req = checkBoosterCardRequirements(state, c, actor, hub);
       if (!req.ok) {
         rejectedUnavailableCount++;
         const rKey = req.reason || 'нет сущности/условия';
         excludedReasonsLocal[rKey] = (excludedReasonsLocal[rKey] ?? 0) + 1;
+        if (m) {
+          m.rejectedCount++;
+          m.rejectedReasons[rKey] = (m.rejectedReasons[rKey] ?? 0) + 1;
+        }
         continue;
       }
       if (c.isControlCard && !canAttemptUndeadControl(state, actor).ok) {
         rejectedUnavailableCount++;
         excludedReasonsLocal['ограничение контроля нежити'] = (excludedReasonsLocal['ограничение контроля нежити'] ?? 0) + 1;
+        if (m) {
+          m.rejectedCount++;
+          m.rejectedReasons['ограничение контроля нежити'] = (m.rejectedReasons['ограничение контроля нежити'] ?? 0) + 1;
+        }
         continue;
       }
       const res = computeDynamicCardResonanceMultiplier(c, actor, state);
@@ -2796,6 +3580,10 @@ export function stepNpcActionCards(state: WorldState): void {
         rejectedUnavailableCount++;
         const rKey = res.unavailableReason || res.reason || 'недоступно';
         excludedReasonsLocal[rKey] = (excludedReasonsLocal[rKey] ?? 0) + 1;
+        if (m) {
+          m.rejectedCount++;
+          m.rejectedReasons[rKey] = (m.rejectedReasons[rKey] ?? 0) + 1;
+        }
         continue;
       }
       if (isFac) availFaction++;
@@ -2813,6 +3601,14 @@ export function stepNpcActionCards(state: WorldState): void {
         hostBoost.mult,
         hostBoost.reason,
       );
+      if (m && diag) {
+        m.eligibleCount++;
+        m.evaluatedCount++;
+        diag.totalEvaluations++;
+        m.scoreSum += evalScore.finalWeight;
+        m.rzxSignificanceSum += evalScore.significance;
+        if (evalScore.significance >= 0.45) m.positiveRzxCount++;
+      }
       scoredCandidates.push({
         card: c,
         rzxScore: evalScore.significance,
@@ -2845,9 +3641,28 @@ export function stepNpcActionCards(state: WorldState): void {
       if (Math.abs(b.weight - a.weight) > 1e-6) return b.weight - a.weight;
       return hashString(`${a.card.id}:${state.tick}`) - hashString(`${b.card.id}:${state.tick}`);
     });
+
+    if (diag) {
+      for (let ci = 0; ci < Math.min(5, scoredCandidates.length); ci++) {
+        const cc = scoredCandidates[ci].card;
+        ensurePerCardMetric(diag, cc.id, cc.name, cc.category, cc.worldEffect).competedCount++;
+      }
+    }
+
     const chosen = scoredCandidates[0];
     const card = chosen.card;
     const eligible = scoredCandidates.map((sc) => sc.card);
+    const chosenDiag = diag ? ensurePerCardMetric(diag, card.id, card.name, card.category, card.worldEffect) : undefined;
+    if (chosenDiag && diag) {
+      chosenDiag.selectedCount++;
+      diag.totalSelections++;
+      if (actor.lastActionCardId === card.id) diag.totalRepeatSelections++;
+      diag.byCategorySelected[card.category] = (diag.byCategorySelected[card.category] ?? 0) + 1;
+      const spKey = actor.species ?? 'human';
+      diag.bySpeciesSelected[spKey] = (diag.bySpeciesSelected[spKey] ?? 0) + 1;
+      diag.byModeSelected[actor.rzx.mode] = (diag.byModeSelected[actor.rzx.mode] ?? 0) + 1;
+      diag.bySituationSelected[situation] = (diag.bySituationSelected[situation] ?? 0) + 1;
+    }
 
     ensureFactionEcologyState(state);
     if (state.cardStats) {
@@ -2905,6 +3720,44 @@ export function stepNpcActionCards(state: WorldState): void {
     subTiming.cardEvaluation += nowMs() - tEval0;
 
     const tExec0 = nowMs();
+    // Semantic intent mapping covering all 672 cards — routed through unified brainCore arbitration
+    const cardIntent = mapActionCardToIntent(card);
+    const mappedCardAction = cardIntent.actionKind;
+    const cardDirective = requestNpcDirective(state, actor, {
+      proposerModule: 'actionCards',
+      actionKind: mappedCardAction,
+      intentCategory: cardIntent.intentCategory,
+      goal: `Карточка действия: ${card.name}`,
+      targetHubId: hub.id,
+      cardId: card.id,
+      urgency: clamp01(chosen.necessity + (cardIntent.parallelCompatible ? 0.08 : 0)),
+      priority: clamp01(0.45 + chosen.significance * 0.45 + (cardIntent.parallelCompatible ? 0.08 : 0)),
+      risk: clamp01(card.risk),
+      confidence: clamp01(0.5 + chosen.weight * 0.25),
+      expectedOutcome: clamp01(0.55 + (1 - card.risk) * 0.25),
+      expectedDurationTicks: Math.max(4, Math.round(card.cooldownTicks * 0.3)),
+      interruptible: true,
+      motivationBasis: `action-card:${card.id}`,
+      origin: 'autonomous',
+    });
+    if (!cardDirective.accepted) {
+      if (chosenDiag) chosenDiag.intentDeferredCount++;
+      actor.actionCooldowns[card.id] = state.tick + Math.max(4, Math.round(card.cooldownTicks * 0.35));
+      const auditLog = state.cardAuditLog;
+      if (auditLog && auditLog.length > 0) {
+        for (let ai = 0; ai < Math.min(16, auditLog.length); ai++) {
+          if (auditLog[ai].tick === state.tick && auditLog[ai].subjectId === actor.id && auditLog[ai].cardId === card.id) {
+            auditLog[ai].outcome = 'refused';
+            auditLog[ai].feedback = `brain-deferred (${cardDirective.reason})`;
+            break;
+          }
+        }
+      }
+      subTiming.cardExecution += nowMs() - tExec0;
+      continue;
+    }
+    if (chosenDiag) chosenDiag.intentAcceptedCount++;
+
     const cdMult = Math.max(0.5, cfg.cardCooldownMultiplier);
     actor.actionCooldowns[card.id] = state.tick + Math.max(1, Math.round(card.cooldownTicks * cdMult));
     if (comboCard) actor.actionCooldowns[comboCard.id] = state.tick + Math.max(1, Math.round(comboCard.cooldownTicks * cdMult));
@@ -2937,269 +3790,489 @@ export function stepNpcActionCards(state: WorldState): void {
 
     let outcome: NpcActionEvent['outcome'] = 'completed';
     let targetId: string | undefined;
-    const neighbors = state.subjects.filter((o) => o.id !== actor.id && o.alive && o.homeHubId === hub.id && dist2(o.pos, actor.pos) < 55);
-    const partner = neighbors[0];
+    let execSummary = `${actor.name} выполнил «${comboCard ? `${card.name} + ${comboCard.name}` : card.name}»`;
+    const partner = nearbySubjects[0];
     if (partner) targetId = partner.id;
 
-    switch (card.worldEffect) {
-      case 'physical-resource': {
-        const res = executePhysicalResourceCard(state, card, actor, hub);
-        outcome = res.outcome;
-        break;
-      }
-      case 'settlement-economy': {
-        const res = executeSettlementEconomyCard(state, card, actor, hub);
-        outcome = res.outcome;
-        break;
-      }
-      case 'survival-autonomy': {
-        const res = executeSurvivalCard(state, actor, hub, card.id);
-        outcome = res.ok ? 'completed' : 'blocked';
-        break;
-      }
-      case 'world-autonomy': {
-        const res = executeWorldAutonomyCard(state, actor, hub, card.id);
-        outcome = res.ok ? 'completed' : 'blocked';
-        break;
-      }
-      case 'craft-boost':
-        if (isPhysicalEconomyEnabled(state)) {
-          if (spendPhysicalResource(state, hub, 'timber', 1.5) && spendPhysicalResource(state, hub, 'stone', 0.8)) {
-            hub.stores.tools = (hub.stores.tools ?? 0) + 1;
+    // Real execution dispatch: dedicated domain executors first (zero silent no-ops!)
+    if (isPoliticsAndArmiesCardId(card.id)) {
+      const pRes = executePoliticsAndArmiesCard(state, card, actor, hub, partner);
+      outcome = pRes.outcome;
+      execSummary = pRes.summary;
+      if (pRes.targetId) targetId = pRes.targetId;
+    } else if (isCommunicationCardId(card.id)) {
+      const cRes = executeCommunicationCard(state, card, actor, hub, partner);
+      outcome = cRes.outcome;
+      execSummary = cRes.summary;
+      if (cRes.targetId) targetId = cRes.targetId;
+    } else {
+      switch (card.worldEffect) {
+        case 'physical-resource': {
+          const res = executePhysicalResourceCard(state, card, actor, hub);
+          outcome = res.outcome;
+          execSummary = res.note;
+          break;
+        }
+        case 'settlement-economy': {
+          const res = executeSettlementEconomyCard(state, card, actor, hub);
+          outcome = res.outcome;
+          execSummary = res.note;
+          break;
+        }
+        case 'survival-autonomy': {
+          const res = executeSurvivalCard(state, actor, hub, card.id);
+          outcome = res.ok ? 'completed' : 'blocked';
+          execSummary = res.summary;
+          break;
+        }
+        case 'world-autonomy': {
+          const res = executeWorldAutonomyCard(state, actor, hub, card.id);
+          outcome = res.ok ? 'completed' : 'blocked';
+          execSummary = res.summary;
+          break;
+        }
+        case 'craft-boost':
+          if (isPhysicalEconomyEnabled(state)) {
+            if (spendPhysicalResource(state, hub, 'timber', 1.5) && spendPhysicalResource(state, hub, 'stone', 0.8)) {
+              hub.stores.tools = (hub.stores.tools ?? 0) + 1;
+              state.toolsCraftedCount++;
+            } else {
+              outcome = 'blocked';
+            }
+          } else {
+            hub.stores.tools = (hub.stores.tools ?? 0) + (comboCard ? 2 : 1);
             state.toolsCraftedCount++;
+          }
+          break;
+        case 'work-help':
+          if (isPhysicalEconomyEnabled(state)) {
+            const ok = boostNpcActivePhysicalTask(state, actor, hub, comboCard ? 0.42 : 0.25);
+            if (!ok) outcome = 'blocked';
+          } else {
+            hub.stores.grain += comboCard ? 1.8 : 1.0;
+          }
+          if (partner) partner.energy = clamp01(partner.energy + 0.06);
+          break;
+        case 'rest-recover':
+          actor.energy = clamp01(actor.energy + 0.12);
+          actor.fatigue = clamp01(actor.fatigue - 0.12);
+          break;
+        case 'social-gather':
+          ingestCognitiveSignal(
+            actor,
+            {
+              kind: 'PositiveInteractionExperienced',
+              sourceId: partner?.id ?? hub.id,
+              sourceModule: 'governance',
+              intensity: 0.35,
+              confidence: 0.85,
+              valenceHint: 0.14,
+              opportunityHint: 0.1,
+              contextTag: `card:${card.id}`,
+              tick: state.tick,
+            },
+            state.ablation?.rzxLimbicEnabled !== false,
+          );
+          raiseHubFriction(state, hub.id, -0.02);
+          break;
+        case 'absurd-stunt':
+        case 'absurd-procession':
+          ingestCognitiveSignal(
+            actor,
+            {
+              kind: 'PositiveInteractionExperienced',
+              sourceId: partner?.id ?? hub.id,
+              sourceModule: 'governance',
+              intensity: 0.4,
+              confidence: 0.85,
+              valenceHint: 0.16,
+              arousalHint: 0.12,
+              contextTag: `card:${card.id}`,
+              tick: state.tick,
+            },
+            state.ablation?.rzxLimbicEnabled !== false,
+          );
+          if (partner) {
+            ingestCognitiveSignal(
+              partner,
+              {
+                kind: 'PositiveInteractionExperienced',
+                sourceId: actor.id,
+                sourceModule: 'governance',
+                intensity: 0.32,
+                confidence: 0.8,
+                arousalHint: 0.16,
+                contextTag: `observed-card:${card.id}`,
+                tick: state.tick,
+              },
+              state.ablation?.rzxLimbicEnabled !== false,
+            );
+          }
+          break;
+        case 'cart-prank': {
+          const cart = state.carts.find((c) => dist2(c.pos, actor.pos) <= 24);
+          if (cart) {
+            cart.pos.x += (detRand(state.tick + hashString(actor.id)) - 0.5) * 14;
+            cart.pos.z += (detRand(state.tick * 1.7 + hashString(actor.id)) - 0.5) * 14;
+            targetId = cart.id;
           } else {
             outcome = 'blocked';
           }
-        } else {
-          hub.stores.tools = (hub.stores.tools ?? 0) + (comboCard ? 2 : 1);
-          state.toolsCraftedCount++;
+          break;
         }
-        break;
-      case 'work-help':
-        if (isPhysicalEconomyEnabled(state)) {
-          const ok = boostNpcActivePhysicalTask(state, actor, hub, comboCard ? 0.42 : 0.25);
-          if (!ok) outcome = 'blocked';
-        } else {
-          hub.stores.grain += comboCard ? 1.8 : 1.0;
+        case 'tool-hide':
+          if ((hub.stores.tools ?? 0) > 0.25) {
+            hub.stores.tools = Math.max(0, (hub.stores.tools ?? 0) - 0.5);
+            raiseHubFriction(state, hub.id, 0.02);
+          } else {
+            outcome = 'blocked';
+          }
+          break;
+        case 'road-obstacle': {
+          const road = state.roads.find((r) => r.fromHubId === hub.id || r.toHubId === hub.id);
+          if (road) {
+            road.wear = clamp01(road.wear + 0.07);
+            if (road.wear >= 0.96) road.blocked = true;
+            targetId = road.id;
+          } else {
+            outcome = 'blocked';
+          }
+          break;
         }
-        if (partner) partner.energy = clamp01(partner.energy + 0.06);
-        break;
-      case 'rest-recover':
-        actor.energy = clamp01(actor.energy + 0.12);
-        actor.fatigue = clamp01(actor.fatigue - 0.12);
-        break;
-      case 'social-gather':
-        actor.rzx.limbic.valence = Math.min(1, actor.rzx.limbic.valence + 0.06);
-        raiseHubFriction(state, hub.id, -0.02);
-        break;
-      case 'absurd-stunt':
-      case 'absurd-procession':
-        actor.rzx.limbic.valence = Math.min(1, actor.rzx.limbic.valence + 0.08);
-        if (partner) partner.rzx.limbic.arousal = clamp01(partner.rzx.limbic.arousal + 0.08);
-        break;
-      case 'cart-prank': {
-        const cart = state.carts.find((c) => dist2(c.pos, actor.pos) <= 24);
-        if (cart) {
-          cart.pos.x += (detRand(state.tick + hashString(actor.id)) - 0.5) * 14;
-          cart.pos.z += (detRand(state.tick * 1.7 + hashString(actor.id)) - 0.5) * 14;
-          targetId = cart.id;
-        } else {
-          outcome = 'blocked';
+        case 'noise-disrupt':
+          raiseHubFriction(state, hub.id, 0.02);
+          actor.disobedienceScore = clamp01((actor.disobedienceScore ?? 0) + 0.04);
+          break;
+        case 'rumor-spread':
+        case 'meme-tradition':
+          if (partner) {
+            encodeMemory(
+              partner,
+              {
+                id: `mem-card-${state.nextId++}`,
+                tick: state.tick,
+                channel: 'rumor',
+                summary: `${actor.name}: «${card.name}» (${card.memeTag})`,
+                sourceId: actor.id,
+                confidence: 0.62,
+                emotionalCharge: card.category === 'sabotage' ? -0.2 : 0.12,
+                salience: 0.55,
+                hopCount: 1,
+                mutated: true,
+                location: { ...actor.pos },
+              },
+              state.ablation?.memoryEnabled !== false,
+            );
+          } else {
+            outcome = 'partial';
+          }
+          break;
+        case 'faction-organize':
+          actor.influence = (actor.influence ?? 0) + 0.25;
+          break;
+        case 'challenge-leader':
+        case 'rival-poach':
+          raiseHubFriction(state, hub.id, 0.04);
+          actor.disobedienceScore = clamp01((actor.disobedienceScore ?? 0) + 0.09);
+          actor.influence = (actor.influence ?? 0) + 0.18;
+          ingestCognitiveSignal(
+            actor,
+            {
+              kind: 'ConflictObserved',
+              sourceId: hub.leaderId ?? hub.id,
+              sourceModule: 'governance',
+              intensity: 0.35,
+              confidence: 0.85,
+              threatHint: 0.12,
+              arousalHint: 0.14,
+              contextTag: `card:${card.id}`,
+              tick: state.tick,
+            },
+            state.ablation?.rzxLimbicEnabled !== false,
+          );
+          break;
+        case 'risk-injury':
+          actor.energy = clamp01(actor.energy - 0.08);
+          if (detRand(state.tick + hashString(actor.id)) < card.risk) outcome = 'backfired';
+          break;
+        case 'illegal-trade':
+          if (hub.stores.grain > 2) {
+            hub.stores.grain -= 0.4;
+            actor.influence = (actor.influence ?? 0) + 0.2;
+            actor.disobedienceScore = clamp01((actor.disobedienceScore ?? 0) + 0.07);
+          } else {
+            outcome = 'blocked';
+          }
+          break;
+        case 'personal-project':
+          if (hub.stores.timber > 1.5) {
+            hub.stores.timber -= 0.4;
+            actor.influence = (actor.influence ?? 0) + 0.16;
+          } else {
+            outcome = 'blocked';
+          }
+          break;
+        case 'corpse-action':
+        case 'cannibalism-action': {
+          const corpse = (state.corpses ?? []).find(
+            (c) =>
+              c.bodyState !== 'DESTROYED_REMAINS' &&
+              c.bodyState !== 'REANIMATED' &&
+              dist2(c.pos, actor.pos) <= 240,
+          );
+          if (corpse && card.corpseAction) {
+            const cRes = performCorpseAction(state, corpse.id, card.corpseAction, actor, hub.pos);
+            outcome = cRes.ok ? 'completed' : 'blocked';
+            execSummary = cRes.note;
+            targetId = corpse.id;
+          } else {
+            outcome = 'blocked';
+          }
+          break;
         }
-        break;
-      }
-      case 'tool-hide':
-        hub.stores.tools = Math.max(0, (hub.stores.tools ?? 0) - 0.5);
-        raiseHubFriction(state, hub.id, 0.02);
-        break;
-      case 'road-obstacle': {
-        const road = state.roads.find((r) => r.fromHubId === hub.id || r.toHubId === hub.id);
-        if (road) {
-          road.wear = clamp01(road.wear + 0.07);
-          if (road.wear >= 0.96) road.blocked = true;
-          targetId = road.id;
+        case 'necromancy-ritual': {
+          const corpse = (state.corpses ?? []).find(
+            (c) =>
+              c.bodyState !== 'DESTROYED_REMAINS' &&
+              c.bodyState !== 'REANIMATED' &&
+              c.bodyState !== 'BURIED' &&
+              dist2(c.pos, actor.pos) <= 260,
+          );
+          if (corpse) {
+            const rRes = attemptReanimation(state, corpse.id, actor, card.undeadFormTarget);
+            outcome = rRes.ok ? 'completed' : 'blocked';
+            targetId = corpse.id;
+          } else {
+            outcome = 'blocked';
+          }
+          break;
         }
-        break;
-      }
-      case 'noise-disrupt':
-        raiseHubFriction(state, hub.id, 0.02);
-        actor.disobedienceScore = clamp01((actor.disobedienceScore ?? 0) + 0.04);
-        break;
-      case 'rumor-spread':
-      case 'meme-tradition':
-        if (partner) {
-          partner.memories.push({
-            id: `mem-card-${state.nextId++}`,
-            tick: state.tick,
-            channel: 'rumor',
-            summary: `${actor.name}: «${card.name}» (${card.memeTag})`,
-            sourceId: actor.id,
-            confidence: 0.62,
-            emotionalCharge: card.category === 'sabotage' ? -0.2 : 0.12,
-            salience: 0.55,
-            hopCount: 1,
-            mutated: true,
-          });
-          if (partner.memories.length > 24) partner.memories.shift();
+        case 'hunting-prey': {
+          const herd = (state.preyHerds ?? []).find((h) => h.count > 0);
+          if (herd) {
+            const hRes = huntPreyHerd(state, herd, actor, hub);
+            outcome = hRes.meatGained > 0 ? 'completed' : 'partial';
+            targetId = herd.id;
+          } else {
+            outcome = 'blocked';
+          }
+          break;
         }
-        break;
-      case 'faction-organize':
-        actor.influence = (actor.influence ?? 0) + 0.25;
-        break;
-      case 'challenge-leader':
-      case 'rival-poach':
-        raiseHubFriction(state, hub.id, 0.04);
-        actor.disobedienceScore = clamp01((actor.disobedienceScore ?? 0) + 0.09);
-        actor.influence = (actor.influence ?? 0) + 0.18;
-        actor.rzx.limbic.threat = clamp01(actor.rzx.limbic.threat + 0.06);
-        break;
-      case 'risk-injury':
-        actor.energy = clamp01(actor.energy - 0.08);
-        if (detRand(state.tick + hashString(actor.id)) < card.risk) outcome = 'backfired';
-        break;
-      case 'illegal-trade':
-        if (hub.stores.grain > 2) {
-          hub.stores.grain -= 0.4;
-          actor.influence = (actor.influence ?? 0) + 0.2;
+        case 'camp-lifecycle': {
+          hub.campMobilityScore = clamp01((hub.campMobilityScore ?? 0) + 0.12);
+          hub.shelterLevel = clamp01(hub.shelterLevel + 0.04);
+          break;
         }
-        actor.disobedienceScore = clamp01((actor.disobedienceScore ?? 0) + 0.07);
-        break;
-      case 'personal-project':
-        if (hub.stores.timber > 1.5) {
-          hub.stores.timber -= 0.4;
-          actor.influence = (actor.influence ?? 0) + 0.16;
-        }
-        break;
-      case 'corpse-action':
-      case 'cannibalism-action': {
-        const corpse = (state.corpses ?? []).find(
-          (c) =>
-            c.bodyState !== 'DESTROYED_REMAINS' &&
-            c.bodyState !== 'REANIMATED' &&
-            dist2(c.pos, actor.pos) <= 240,
-        );
-        if (corpse && card.corpseAction) {
-          performCorpseAction(state, corpse.id, card.corpseAction, actor, hub.pos);
-        }
-        break;
-      }
-      case 'necromancy-ritual': {
-        const corpse = (state.corpses ?? []).find(
-          (c) =>
-            c.bodyState !== 'DESTROYED_REMAINS' &&
-            c.bodyState !== 'REANIMATED' &&
-            c.bodyState !== 'BURIED' &&
-            dist2(c.pos, actor.pos) <= 260,
-        );
-        if (corpse) {
-          const rRes = attemptReanimation(state, corpse.id, actor, card.undeadFormTarget);
-          outcome = rRes.ok ? 'completed' : 'blocked';
-        } else {
-          outcome = 'blocked';
-        }
-        break;
-      }
-      case 'hunting-prey': {
-        const herd = (state.preyHerds ?? []).find((h) => h.count > 0);
-        if (herd) {
-          huntPreyHerd(state, herd, actor, hub);
-        }
-        break;
-      }
-      case 'camp-lifecycle': {
-        hub.campMobilityScore = clamp01((hub.campMobilityScore ?? 0) + 0.12);
-        hub.shelterLevel = clamp01(hub.shelterLevel + 0.04);
-        break;
-      }
-      case 'custodial-action': {
-        const custHub = state.hubs.find((h) => h.custodialControl);
-        if (custHub?.custodialControl) {
-          custHub.custodialControl.lastContactTick = state.tick;
-          if (card.custodialAction === 'negotiation' || card.custodialAction === 'appoint_curator') {
-            custHub.custodialControl.compliance = clamp01(custHub.custodialControl.compliance + 0.09);
-            if (!custHub.custodialControl.curatorIds.includes(actor.id)) {
-              custHub.custodialControl.curatorIds.push(actor.id);
+        case 'custodial-action': {
+          const custHub = state.hubs.find((h) => h.custodialControl);
+          if (custHub?.custodialControl) {
+            custHub.custodialControl.lastContactTick = state.tick;
+            if (card.custodialAction === 'negotiation' || card.custodialAction === 'appoint_curator') {
+              custHub.custodialControl.compliance = clamp01(custHub.custodialControl.compliance + 0.09);
+              if (!custHub.custodialControl.curatorIds.includes(actor.id)) {
+                custHub.custodialControl.curatorIds.push(actor.id);
+              }
+            } else if (card.custodialAction === 'intervention' || card.custodialAction === 'recapture') {
+              custHub.custodialControl.compliance = clamp01(custHub.custodialControl.compliance + 0.14);
+            } else if (card.custodialAction === 'destruction') {
+              custHub.lifecycleStatus = 'destroyed';
+              custHub.siteType = 'ruins';
+              custHub.degradationLevel = 1;
             }
-          } else if (card.custodialAction === 'intervention' || card.custodialAction === 'recapture') {
-            custHub.custodialControl.compliance = clamp01(custHub.custodialControl.compliance + 0.14);
-          } else if (card.custodialAction === 'destruction') {
-            custHub.lifecycleStatus = 'destroyed';
-            custHub.siteType = 'ruins';
-            custHub.degradationLevel = 1;
+            targetId = custHub.id;
+          } else {
+            outcome = 'blocked';
           }
+          break;
         }
-        break;
-      }
-      case 'battlefield-challenge': {
-        const open = (state.battleChallenges ?? []).find((b) => b.status === 'proposed' || b.status === 'countered');
-        if (card.warAction === 'propose_site') {
-          const enemyHub = state.hubs.find((h) => h.factionId !== actor.factionId);
-          if (enemyHub) {
-            proposeBattleChallenge(state, hub.id, enemyHub.id, {
-              x: Math.round((hub.pos.x + enemyHub.pos.x) * 0.5),
-              z: Math.round((hub.pos.z + enemyHub.pos.z) * 0.5),
+        case 'battlefield-challenge': {
+          const open = (state.battleChallenges ?? []).find((b) => b.status === 'proposed' || b.status === 'countered');
+          if (card.warAction === 'propose_site') {
+            const enemyHub = state.hubs.find((h) => h.factionId !== actor.factionId);
+            if (enemyHub) {
+              proposeBattleChallenge(state, hub.id, enemyHub.id, {
+                x: Math.round((hub.pos.x + enemyHub.pos.x) * 0.5),
+                z: Math.round((hub.pos.z + enemyHub.pos.z) * 0.5),
+              });
+              targetId = enemyHub.id;
+            } else {
+              outcome = 'blocked';
+            }
+          } else if (open && card.warAction === 'accept_site') {
+            respondToBattleChallenge(state, open.id, 'accept');
+            targetId = open.id;
+          } else if (open && card.warAction === 'reject_site') {
+            respondToBattleChallenge(state, open.id, 'reject');
+            targetId = open.id;
+          } else if (open && card.warAction === 'counter_site') {
+            respondToBattleChallenge(state, open.id, 'counter', {
+              x: open.proposedPos.x + 80,
+              z: open.proposedPos.z - 60,
             });
+            targetId = open.id;
+          } else {
+            outcome = 'blocked';
           }
-        } else if (open && card.warAction === 'accept_site') {
-          respondToBattleChallenge(state, open.id, 'accept');
-        } else if (open && card.warAction === 'reject_site') {
-          respondToBattleChallenge(state, open.id, 'reject');
-        } else if (open && card.warAction === 'counter_site') {
-          respondToBattleChallenge(state, open.id, 'counter', {
-            x: open.proposedPos.x + 80,
-            z: open.proposedPos.z - 60,
-          });
+          break;
         }
-        break;
-      }
-      case 'territorial-action': {
-        if (card.requiresHostileHub) {
-          const target = state.hubs.find((h) => h.factionId !== actor.factionId && dist2(h.pos, actor.pos) <= 180);
-          if (target) {
-            resolveSettlementCaptureOrDestroy(state, target, actor.factionId ?? 'faction-player', actor.species ?? 'human', actor.id);
+        case 'territorial-action': {
+          if (card.requiresHostileHub) {
+            const target = state.hubs.find((h) => h.factionId !== actor.factionId && dist2(h.pos, actor.pos) <= 180);
+            if (target) {
+              resolveSettlementCaptureOrDestroy(state, target, actor.factionId ?? 'faction-player', actor.species ?? 'human', actor.id);
+              targetId = target.id;
+            } else {
+              outcome = 'blocked';
+            }
+          } else {
+            hub.shelterLevel = clamp01(hub.shelterLevel + 0.03);
           }
-        } else {
-          hub.shelterLevel = clamp01(hub.shelterLevel + 0.03);
+          break;
         }
-        break;
-      }
-      case 'war-operation': {
-        actor.aggression = clamp01((actor.aggression ?? 0.3) + 0.08);
-        actor.influence = (actor.influence ?? 0) + 0.08;
-        break;
-      }
-      case 'expedition-mission': {
-        actor.experience.explore = (actor.experience.explore ?? 0) + 0.08;
-        break;
-      }
-      case 'prisoner-action':
-      case 'caravan-action':
-      case 'office-action':
-      case 'workshop-action':
-      case 'fund-action':
-      case 'stash-action':
-      case 'trophy-action':
-      case 'bone-vault-action':
-      case 'watchtower-action':
-      case 'project-action':
-      case 'herd-action':
-      case 'rumor-action':
-      case 'obligation-action':
-      case 'challenge-action':
-      case 'raid-action': {
-        executeBoosterCardAction(state, card, actor, hub, partner);
-        break;
-      }
-      case 'species-hostility':
-      case 'undead-control': {
-        const res = executeSpeciesHostilityAction(state, card, actor, hub, partner);
-        outcome = res.outcome;
-        break;
+        case 'war-operation': {
+          actor.aggression = clamp01((actor.aggression ?? 0.3) + 0.08);
+          actor.influence = (actor.influence ?? 0) + 0.08;
+          break;
+        }
+        case 'expedition-mission': {
+          const mType: ExpeditionMissionType = card.missionType ?? 'recon';
+          if (actor.expeditionId || actor.pilotingTransportId) {
+            outcome = 'blocked';
+            break;
+          }
+          if (!launchExpCb) {
+            actor.experience.explore = (actor.experience.explore ?? 0) + 0.08;
+            break;
+          }
+          const sp = actor.species ?? actor.biology?.species ?? 'human';
+          const hubResidents = state.subjects.filter(
+            (s) => s.alive && s.homeHubId === hub.id && !s.expeditionId && !s.pilotingTransportId,
+          );
+          if (mType === 'colonization' && hubResidents.length < 4) {
+            outcome = 'blocked';
+            break;
+          }
+          if (mType === 'colonization' && sp !== 'undead' && (hub.stores.timber < 10 || hub.stores.grain < 12)) {
+            outcome = 'blocked';
+            break;
+          }
+
+          // Resolve real mission target coordinates (zero arbitrary teleport targets)
+          let targetPos: Vec2 | null = null;
+          let targetHubId: string | undefined;
+          if (mType === 'corpse_recovery') {
+            const bf = (state.battlefields ?? []).find((b) => dist2(b.pos, hub.pos) <= 550);
+            const c = (state.corpses ?? []).find(
+              (cr) => cr.bodyState !== 'DESTROYED_REMAINS' && cr.bodyState !== 'REANIMATED' && dist2(cr.pos, hub.pos) <= 450,
+            );
+            targetPos = bf ? { ...bf.pos } : c ? { ...c.pos } : null;
+          } else if (mType === 'diplomacy' || mType === 'supply') {
+            const paSett = (state.politicsAndArmies as { settlements?: Record<string, { knownHubIds?: string[] }> } | undefined)?.settlements;
+            const knownIds = paSett?.[hub.id]?.knownHubIds ?? [];
+            const other =
+              state.hubs.find((h) => h.id !== hub.id && knownIds.includes(h.id)) ??
+              state.hubs.find((h) => h.id !== hub.id && dist2(h.pos, hub.pos) <= 600);
+            if (other) {
+              targetPos = { ...other.pos };
+              targetHubId = other.id;
+            }
+          } else {
+            // Colonization / recon / patrol: probe 8 radial directions for unoccupied space
+            const baseAng = detRand(hashString(`${state.seed}:${actor.id}:${card.id}:${state.tick}`)) * Math.PI * 2;
+            const minHubSpacing = mType === 'colonization' ? (sp === 'elf' ? 120 : 85) : 45;
+            const rad = mType === 'colonization' ? 135 : mType === 'patrol' ? 85 : 210;
+            for (let k = 0; k < 8; k++) {
+              const a = baseAng + (k * Math.PI) / 4;
+              const cand = { x: Math.round(hub.pos.x + Math.cos(a) * rad), z: Math.round(hub.pos.z + Math.sin(a) * rad) };
+              const tooClose = state.hubs.some((h) => h.lifecycleStatus !== 'ruins' && dist2(h.pos, cand) < minHubSpacing);
+              if (!tooClose) {
+                targetPos = cand;
+                break;
+              }
+            }
+          }
+          if (!targetPos) {
+            outcome = 'blocked';
+            break;
+          }
+
+          // Gather willing companions via genuine RZX consent (trust + opportunity - fear - fatigue)
+          const maxExtra = mType === 'colonization' ? 2 : 1;
+          const keepCore = mType === 'colonization' ? 3 : 2;
+          const volunteers: string[] = [actor.id];
+          const maxRecruits = Math.max(0, Math.min(maxExtra, hubResidents.length - keepCore - 1));
+          if (maxRecruits > 0) {
+            const scored = hubResidents
+              .filter((r) => r.id !== actor.id && r.energy >= 0.42 && r.integrity >= 0.55)
+              .map((r) => {
+                const trustInActor = r.relations[actor.id]?.trust ?? 0.48;
+                const consent =
+                  trustInActor * 0.42 +
+                  r.rzx.limbic.opportunity * 0.25 +
+                  (hubResidents.length >= 8 ? 0.22 : 0) +
+                  (actor.influence ?? 0.2) * 0.18 -
+                  r.rzx.limbic.threat * 0.32 -
+                  r.fatigue * 0.22;
+                return { r, consent };
+              })
+              .filter((x) => x.consent >= 0.34)
+              .sort((a, b) => b.consent - a.consent);
+            for (const x of scored.slice(0, maxRecruits)) volunteers.push(x.r.id);
+          }
+          if (mType === 'colonization' && volunteers.length < 2) {
+            outcome = 'blocked';
+            break;
+          }
+
+          const launched = launchExpCb(
+            state,
+            hub.id,
+            targetPos,
+            `${card.name} (${hub.name})`,
+            volunteers,
+            mType,
+            `Карточка «${card.name}» (${actor.name})`,
+            targetHubId,
+          );
+          if (launched) {
+            actor.experience.explore = (actor.experience.explore ?? 0) + 0.12;
+            execSummary = `Экспедиция [${mType}] «${launched.name}» (${launched.memberIds.length} уч., ${launched.distance ?? 0}м)`;
+          } else {
+            outcome = 'blocked';
+          }
+          break;
+        }
+        case 'prisoner-action':
+        case 'caravan-action':
+        case 'office-action':
+        case 'workshop-action':
+        case 'fund-action':
+        case 'stash-action':
+        case 'trophy-action':
+        case 'bone-vault-action':
+        case 'watchtower-action':
+        case 'project-action':
+        case 'herd-action':
+        case 'rumor-action':
+        case 'obligation-action':
+        case 'challenge-action':
+        case 'raid-action': {
+          const bRes = executeBoosterCardAction(state, card, actor, hub, partner);
+          outcome = bRes.outcome;
+          execSummary = bRes.summary;
+          break;
+        }
+        case 'species-hostility':
+        case 'undead-control': {
+          const res = executeSpeciesHostilityAction(state, card, actor, hub, partner);
+          outcome = res.outcome;
+          break;
+        }
       }
     }
 
     // High-risk/scandalous actions draw real attention from local guards
-    if (card.requiresGuardAttention || card.risk >= 0.52) {
+    if (outcome !== 'blocked' && (card.requiresGuardAttention || card.risk >= 0.52)) {
       const guard = state.subjects.find((g) => g.alive && g.isGuard && g.homeHubId === hub.id && !g.detainedUntilTick);
       if (guard && detRand(hashString(actor.id) + state.tick * 0.41) > 0.62) {
         outcome = 'guard-intervened';
@@ -3218,34 +4291,43 @@ export function stepNpcActionCards(state: WorldState): void {
     }
 
     // Card acquisition by observation / meme contagion (§5.2)
-    if (partner) {
+    if (partner && outcome !== 'blocked') {
       if (!partner.actionCardRepertoire) partner.actionCardRepertoire = [];
       if (
         !partner.actionCardRepertoire.includes(card.id) &&
         partner.actionCardRepertoire.length < 48 &&
+        isActionCardAvailableForSubject(card, partner) &&
+        cardMatchesActorAuthority(card, inferActorAuthority(state, partner)) &&
         detRand(hashString(partner.id) + hashString(card.id) + state.tick * 0.17) > 0.64
       ) {
         partner.actionCardRepertoire.push(card.id);
         state.governance.learnedActionCardsCount = (state.governance.learnedActionCardsCount ?? 0) + 1;
-        partner.memories.push({
-          id: `mem-learn-${state.nextId++}`,
-          tick: state.tick,
-          channel: 'episodic',
-          summary: `Перенял повадку «${card.name}» от ${actor.name}`,
-          sourceId: actor.id,
-          confidence: 0.72,
-          emotionalCharge: 0.08,
-          salience: 0.5,
-          hopCount: 1,
-          mutated: false,
-        });
-        if (partner.memories.length > 24) partner.memories.shift();
+        encodeMemory(
+          partner,
+          {
+            id: `mem-learn-${state.nextId++}`,
+            tick: state.tick,
+            channel: 'episodic',
+            summary: `Перенял повадку «${card.name}» от ${actor.name}`,
+            sourceId: actor.id,
+            confidence: 0.72,
+            emotionalCharge: 0.08,
+            salience: 0.5,
+            hopCount: 1,
+            mutated: false,
+            location: { ...actor.pos },
+          },
+          state.ablation?.memoryEnabled !== false,
+        );
       }
     }
 
     if (!actor.rzx.leftChannel.activeConcepts.includes(card.memeTag)) {
       actor.rzx.leftChannel.activeConcepts = [card.memeTag, ...actor.rzx.leftChannel.activeConcepts.slice(0, 2)];
     }
+
+    // Real Meme practical application progression (bridges acquired -> practiced -> mastered!)
+    recordMemeApplication(state, actor, [card.memeTag, card.category, card.id, ...card.combinableTags], outcome === 'completed' || outcome === 'partial');
 
     actor.lastActionCardId = card.id;
     actor.lastActionCardTick = state.tick;
@@ -3260,10 +4342,20 @@ export function stepNpcActionCards(state: WorldState): void {
       if (grainPreDeducted > 0) hub.stores.grain = Math.max(hub.stores.grain, grainBefore);
     }
 
-    // Wire real FeedbackLoop + per-card learned outcome memory back into RZX!
+    // Wire real FeedbackLoop + per-card learned outcome memory back into RZX
     const expectedOutcome = clamp01(0.55 + (1 - card.risk) * 0.25);
     const actualOutcome =
-      outcome === 'completed' ? 0.78 : outcome === 'guard-intervened' ? 0.18 : outcome === 'blocked' ? 0.22 : 0.5;
+      outcome === 'completed'
+        ? 0.78
+        : outcome === 'partial'
+          ? 0.56
+          : outcome === 'backfired'
+            ? 0.16
+            : outcome === 'guard-intervened'
+              ? 0.18
+              : outcome === 'blocked'
+                ? 0.22
+                : 0.5;
     const rewardSignal = actualOutcome - expectedOutcome;
     const prevCardMem = actor.rzx.cardOutcomeMemory?.[card.id] ?? {
       attempts: 0,
@@ -3275,22 +4367,116 @@ export function stepNpcActionCards(state: WorldState): void {
     if (!actor.rzx.cardOutcomeMemory) actor.rzx.cardOutcomeMemory = {};
     actor.rzx.cardOutcomeMemory[card.id] = {
       attempts: prevCardMem.attempts + 1,
-      successes: prevCardMem.successes + (outcome === 'completed' ? 1 : 0),
-      failures: prevCardMem.failures + (outcome === 'blocked' || outcome === 'guard-intervened' ? 1 : 0),
+      successes: prevCardMem.successes + (outcome === 'completed' || outcome === 'partial' ? 1 : 0),
+      failures: prevCardMem.failures + (outcome === 'blocked' || outcome === 'guard-intervened' || outcome === 'backfired' ? 1 : 0),
       lastOutcome: outcome,
       lastTick: state.tick,
     };
     const feedbackNote = `карта «${card.name}» → ${outcome}`;
-    actor.rzx = applyFeedbackLoop(
-      actor.rzx,
-      state.tick,
-      expectedOutcome,
-      actualOutcome,
-      feedbackNote,
-      state.ablation.feedbackEnabled,
-    );
+    commitExecutionFeedback(state, actor, expectedOutcome, actualOutcome, feedbackNote, {
+      outcomeKind:
+        outcome === 'completed'
+          ? 'success'
+          : outcome === 'partial'
+            ? 'partial_success'
+            : outcome === 'backfired'
+              ? 'failure'
+              : outcome === 'guard-intervened'
+                ? 'intervened'
+                : outcome === 'blocked'
+                  ? 'blocked'
+                  : 'neutral',
+      selfCaused: outcome !== 'guard-intervened',
+      externalFactor: outcome === 'guard-intervened' ? 'guard_intervention' : undefined,
+      actionKind: mappedCardAction,
+      cardId: card.id,
+      targetId,
+    });
     // Semantic Card -> RZX Psychological Bridge Effect (expands reachable state space & records real transitions)
     actor.rzx = applyCardPsychologicalBridge(state, actor.id, actor.rzx, card, outcome);
+    // HESOL emotional & relational consequences (context-dependent, affects both actor & partner!)
+    if (state.ablation.hesolEnabled !== false) {
+      const targetPartner = targetId ? nearbySubjects.find((o) => o.id === targetId) : undefined;
+      const mappedOutcome: 'completed' | 'partial' | 'blocked' =
+        outcome === 'completed' ? 'completed' : outcome === 'partial' ? 'partial' : 'blocked';
+      applyCardEmotionalConsequences(state, actor, card, mappedOutcome, targetPartner);
+    }
+
+    if (chosenDiag && diag) {
+      chosenDiag.executedCount++;
+      diag.totalExecuted++;
+      if (outcome === 'completed') chosenDiag.completedCount++;
+      else if (outcome === 'partial') chosenDiag.partialCount++;
+      else if (outcome === 'blocked') chosenDiag.blockedCount++;
+      else if (outcome === 'backfired') chosenDiag.backfiredCount++;
+      else if (outcome === 'guard-intervened') chosenDiag.guardIntervenedCount++;
+      if (state.ablation.feedbackEnabled !== false) {
+        chosenDiag.feedbackCommittedCount++;
+        diag.totalFeedbackCommitted++;
+      }
+      if (diag.causalTraces.length < diag.maxTraces) {
+        let domTok: ResonantTokenId = RESONANT_TOKEN_IDS[0];
+        let domVal = -1;
+        for (const tk of RESONANT_TOKEN_IDS) {
+          if (actor.rzx.tokens[tk].activation > domVal) {
+            domVal = actor.rzx.tokens[tk].activation;
+            domTok = tk;
+          }
+        }
+        const rc = state.relationalComm as
+          | { actors?: Record<string, { memes?: Record<string, { tag: string; state: string }> }> }
+          | undefined;
+        const actorMemesObj = rc?.actors?.[actor.id]?.memes;
+        const activeMemes = [
+          ...actor.rzx.leftChannel.activeConcepts,
+          ...(actorMemesObj ? Object.values(actorMemesObj).map((mm) => `${mm.tag}:${mm.state}`) : []),
+        ].slice(0, 5);
+        recordCausalTrace(diag, {
+          tick: state.tick,
+          subjectId: actor.id,
+          subjectName: actor.name,
+          species: actor.species ?? 'human',
+          role: actor.observedTendency || actor.silhouette || 'житель',
+          situation,
+          perceivedSummary: `energy=${actor.energy.toFixed(2)} hydr=${actor.hydration.toFixed(2)} grain=${hub.stores.grain.toFixed(1)} nearby=${nearbySubjects.length}`,
+          memorySnippets: (actor.memories ?? []).slice(-3).map((mm) => mm.summary),
+          activeMemes,
+          limbicSummary: `thr=${actor.rzx.limbic.threat.toFixed(2)} opp=${actor.rzx.limbic.opportunity.toFixed(2)} val=${actor.rzx.limbic.valence.toFixed(2)} aro=${actor.rzx.limbic.arousal.toFixed(2)}`,
+          leftChannelSummary: actor.rzx.leftPacket
+            ? `coh=${actor.rzx.leftPacket.semanticCoherence.toFixed(2)} norm=${actor.rzx.leftPacket.normPressure.toFixed(2)} bias(${mappedCardAction})=${(actor.rzx.leftPacket.preferredActionBias[mappedCardAction] ?? 0).toFixed(2)}`
+            : 'disabled',
+          rightChannelSummary: actor.rzx.rightPacket
+            ? `clar=${actor.rzx.rightPacket.spatialClarity.toFixed(2)} body=${actor.rzx.rightPacket.bodyUrgency.toFixed(2)} motor=${actor.rzx.rightPacket.motorReadiness.toFixed(2)}`
+            : 'disabled',
+          synthesisSummary: actor.rzx.lastSynthesis
+            ? `L=${actor.rzx.lastSynthesis.leftWeight.toFixed(2)} R=${actor.rzx.lastSynthesis.rightWeight.toFixed(2)} tens=${actor.rzx.lastSynthesis.interhemisphericTension.toFixed(2)}`
+            : 'disabled',
+          rzxMode: actor.rzx.mode,
+          activeOperators: [...actor.rzx.activeOperators],
+          dominantToken: `${domTok}(${domVal.toFixed(2)})`,
+          metaSyntaxBias: Number((actor.rzx.metaSyntaxLinkWeights?.[`act:${mappedCardAction}`] ?? 0).toFixed(3)),
+          pfcSummary: `inh=${actor.rzx.prefrontal.inhibition.toFixed(2)} hor=${actor.rzx.prefrontal.horizon.toFixed(2)} foc=${actor.rzx.prefrontal.focus.toFixed(2)}`,
+          competingCards: scoredCandidates.slice(0, 4).map((sc) => ({
+            cardId: sc.card.id,
+            name: sc.card.name,
+            weight: Number(sc.weight.toFixed(3)),
+            significance: Number(sc.significance.toFixed(3)),
+            necessity: Number(sc.necessity.toFixed(3)),
+          })),
+          chosenCardId: card.id,
+          chosenCardName: card.name,
+          chosenWeight: Number(chosen.weight.toFixed(3)),
+          chosenReason: chosen.reason,
+          mappedActionKind: mappedCardAction,
+          intentAccepted: true,
+          intentReason: cardDirective.reason,
+          executionOutcome: outcome,
+          executionSummary: execSummary,
+          feedbackDelta: Number(rewardSignal.toFixed(3)),
+          feedbackNote,
+        });
+      }
+    }
 
     // Stamp real execution outcome & feedback onto the matching audit record (newest is at index 0 via unshift!)
     const auditLog = state.cardAuditLog;
@@ -3314,7 +4500,7 @@ export function stepNpcActionCards(state: WorldState): void {
       tick: state.tick,
       label: comboCard ? `${card.name} + ${comboCard.name}` : card.name,
       outcome,
-      summary: `${actor.name} выполнил «${comboCard ? `${card.name} + ${comboCard.name}` : card.name}»`,
+      summary: execSummary,
     });
     if (state.governance.npcActionLog.length > 90) state.governance.npcActionLog.shift();
     state.governance.totalNpcActions++;
@@ -3441,7 +4627,21 @@ export function stepInformalInfluence(state: WorldState): number {
       }
     } else {
       challenger.influence = Math.max(0.3, cInf * 0.72);
-      incumbent.rzx.limbic.threat = clamp01(incumbent.rzx.limbic.threat + 0.08);
+      ingestCognitiveSignal(
+        incumbent,
+        {
+          kind: 'ConflictObserved',
+          sourceId: challenger.id,
+          sourceModule: 'governance',
+          intensity: 0.45,
+          confidence: 0.9,
+          threatHint: 0.16,
+          arousalHint: 0.14,
+          contextTag: 'leadership-challenge',
+          tick: state.tick,
+        },
+        state.ablation?.rzxLimbicEnabled !== false,
+      );
       pushGovCausal(
         state,
         'conflict',
@@ -3458,7 +4658,11 @@ export function stepInformalInfluence(state: WorldState): number {
 /**
  * Main governance tick integrated into WorldState stepWorld().
  */
-export function stepGovernanceSystem(state: WorldState, dt: number): void {
+export function stepGovernanceSystem(
+  state: WorldState,
+  dt: number,
+  launchExpCb?: GovernanceExpeditionLauncher,
+): void {
   if (state.ablation.decreeSystemEnabled === false) return;
 
   for (const tx of state.governance.transmissions) {
@@ -3711,7 +4915,7 @@ export function stepGovernanceSystem(state: WorldState, dt: number): void {
   }
 
   stepGuardInstitution(state);
-  stepNpcActionCards(state);
+  stepNpcActionCards(state, launchExpCb);
 }
 
 /**

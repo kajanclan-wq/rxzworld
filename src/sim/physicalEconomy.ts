@@ -11,6 +11,7 @@
  */
 
 import { hashString } from './rzx';
+import { isFleeingIntent, isHostileIntent, updateActiveExecutionTarget } from './brainCore';
 import { distanceToRiver, PLAYABLE_WORLD_HALF, riverHalfWidth, terrainHeightAt, WATER_LEVEL } from './terrain';
 import { BIOME_PROFILES, classifyBiomeAt } from './worldEcology';
 import {
@@ -1355,6 +1356,28 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
     }
   }
 
+  const isNpcInterruptedFromLabor = (npc: Subject): boolean => {
+    if (!npc.alive) return true;
+    if (npc.detainedUntilTick && npc.detainedUntilTick > state.tick) return true;
+    if (npc.escortedByGuardId) return true;
+    if (isFleeingIntent(npc.rzx?.sharedIntent) || isHostileIntent(npc.rzx?.sharedIntent)) return true;
+    if ((npc.rzx?.limbic?.threat ?? 0) > 0.78) return true;
+    return false;
+  };
+
+  const stepNpcToward = (npc: Subject, target: Vec2, distNow: number, speedMult = 1.1): void => {
+    const spd = Math.max(4, npc.speed || 6) * dt * speedMult;
+    const step = Math.min(distNow, spd);
+    const nx = (target.x - npc.pos.x) / Math.max(0.001, distNow);
+    const nz = (target.z - npc.pos.z) / Math.max(0.001, distNow);
+    npc.pos.x += nx * step;
+    npc.pos.z += nz * step;
+    npc.vel.x = nx * (spd / Math.max(0.05, dt));
+    npc.vel.z = nz * (spd / Math.max(0.05, dt));
+    npc.heading = Math.atan2(nx, nz);
+    npc.gaitPhase += step * 2.8;
+  };
+
   // 2. Progress FarmWorkTasks (requires living assigned NPC!)
   for (const task of pe.farmTasks) {
     if (task.status !== 'in_progress' && task.status !== 'pending') continue;
@@ -1370,15 +1393,13 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
       pe.telemetry.tasksFailed += 1;
       continue;
     }
+    if (isNpcInterruptedFromLabor(npc)) continue;
     // Enforce real physical presence at the field (walk there if not yet arrived — NO remote farming!)
     const workPos = task.plotId ? field.plots.find((p) => p.id === task.plotId)?.pos ?? field.pos : field.pos;
     const dWork = dist2(npc.pos, workPos);
     if (dWork > 24) {
-      const spd = Math.max(4, npc.speed || 6) * dt * 1.1;
-      const step = Math.min(dWork, spd);
-      npc.pos.x += ((workPos.x - npc.pos.x) / dWork) * step;
-      npc.pos.z += ((workPos.z - npc.pos.z) / dWork) * step;
-      npc.targetPos = { ...workPos };
+      stepNpcToward(npc, workPos, dWork, 1.1);
+      updateActiveExecutionTarget(npc, { ...workPos }, field.id);
       continue;
     }
     task.progress = Math.min(1, task.progress + dt / Math.max(1, task.workRequired));
@@ -1422,14 +1443,12 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
       pe.telemetry.tasksFailed += 1;
       continue;
     }
+    if (isNpcInterruptedFromLabor(npc)) continue;
     // Enforce real physical presence at the plot (NO remote harvesting!)
     const dHarvest = dist2(npc.pos, plot.pos);
     if (dHarvest > 24) {
-      const spd = Math.max(4, npc.speed || 6) * dt * 1.1;
-      const step = Math.min(dHarvest, spd);
-      npc.pos.x += ((plot.pos.x - npc.pos.x) / dHarvest) * step;
-      npc.pos.z += ((plot.pos.z - npc.pos.z) / dHarvest) * step;
-      npc.targetPos = { ...plot.pos };
+      stepNpcToward(npc, plot.pos, dHarvest, 1.1);
+      updateActiveExecutionTarget(npc, { ...plot.pos }, plot.id);
       continue;
     }
     task.progress = Math.min(1, task.progress + dt / Math.max(1, task.workRequired));
@@ -1467,13 +1486,11 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
       pe.telemetry.tasksFailed += 1;
       continue;
     }
+    if (isNpcInterruptedFromLabor(npc)) continue;
     const dTree = dist2(npc.pos, tree.pos);
     if (dTree > 24) {
-      const spd = Math.max(4, npc.speed || 6) * dt * 1.1;
-      const step = Math.min(dTree, spd);
-      npc.pos.x += ((tree.pos.x - npc.pos.x) / dTree) * step;
-      npc.pos.z += ((tree.pos.z - npc.pos.z) / dTree) * step;
-      npc.targetPos = { ...tree.pos };
+      stepNpcToward(npc, tree.pos, dTree, 1.1);
+      updateActiveExecutionTarget(npc, { ...tree.pos }, tree.id);
       continue;
     }
     task.progress = Math.min(1, task.progress + dt / Math.max(1, task.workRequired));
@@ -1535,16 +1552,14 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
       pe.telemetry.tasksFailed += 1;
       continue;
     }
+    if (isNpcInterruptedFromLabor(npc)) continue;
     const targetRock = task.rockId ? pe.rocks.find((r) => r.id === task.rockId) : undefined;
     const stoneTarget = targetRock?.pos ?? task.targetPos;
     if (stoneTarget) {
       const dStone = dist2(npc.pos, stoneTarget);
       if (dStone > 24) {
-        const spd = Math.max(4, npc.speed || 6) * dt * 1.1;
-        const step = Math.min(dStone, spd);
-        npc.pos.x += ((stoneTarget.x - npc.pos.x) / dStone) * step;
-        npc.pos.z += ((stoneTarget.z - npc.pos.z) / dStone) * step;
-        npc.targetPos = { ...stoneTarget };
+        stepNpcToward(npc, stoneTarget, dStone, 1.1);
+        updateActiveExecutionTarget(npc, { ...stoneTarget }, task.rockId ?? task.quarryId);
         continue;
       }
     }
@@ -1570,11 +1585,8 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
     }
     const dRock = dist2(npc.pos, rock.pos);
     if (dRock > 24) {
-      const spd = Math.max(4, npc.speed || 6) * dt * 1.1;
-      const step = Math.min(dRock, spd);
-      npc.pos.x += ((rock.pos.x - npc.pos.x) / dRock) * step;
-      npc.pos.z += ((rock.pos.z - npc.pos.z) / dRock) * step;
-      npc.targetPos = { ...rock.pos };
+      stepNpcToward(npc, rock.pos, dRock, 1.1);
+      updateActiveExecutionTarget(npc, { ...rock.pos }, rock.id);
       continue;
     }
     rock.mineProgress = clamp01(task.progress);
@@ -1613,26 +1625,48 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
   }
 
   // 6. Progress physical ResourceTransferTasks -> SINGLE POINT where extracted resources enter hub.stores!
+  const coState = ensureCargoOwnershipState(state);
   for (const tr of pe.transfers) {
     if (tr.status !== 'in_transit') continue;
     const carrier = tr.carrierNpcId ? subjById.get(tr.carrierNpcId) : undefined;
-    // If assigned carrier died, NEVER teleport resource to hub — leave real DroppedCargo at last spot!
+    // If assigned carrier died, NEVER teleport resource to hub — leave real DroppedCargo ONCE at last spot!
     if (tr.carrierNpcId && !carrier) {
-      const deadSubj = state.subjects.find((s) => s.id === tr.carrierNpcId);
-      const dropPos = deadSubj ? deadSubj.pos : tr.currentPos;
+      const alreadyDropped = tr.lotId ? coState.droppedCargos.some((d) => d.lotId === tr.lotId) : false;
+      if (!alreadyDropped && tr.amount >= 0.05) {
+        const deadSubj = state.subjects.find((s) => s.id === tr.carrierNpcId);
+        const dropPos = deadSubj ? deadSubj.pos : tr.currentPos;
+        dropCargoToWorld(state, {
+          lotId: tr.lotId,
+          material: tr.material,
+          amount: tr.amount,
+          pos: { ...dropPos },
+          ownerId: tr.carrierNpcId,
+          ownerHubId: tr.hubId,
+          ownerFactionId: deadSubj?.factionId,
+          reason: 'перевозчик погиб или исчез по пути на склад',
+        });
+      }
+      tr.status = 'lost';
+      continue;
+    }
+    // If living carrier is interrupted (fleeing, detained, fighting), NEVER drag their coordinates — drop cargo cleanly!
+    if (carrier && isNpcInterruptedFromLabor(carrier)) {
       dropCargoToWorld(state, {
         lotId: tr.lotId,
+        carrier,
         material: tr.material,
         amount: tr.amount,
-        pos: { ...dropPos },
-        ownerId: tr.carrierNpcId,
+        pos: { ...carrier.pos },
+        ownerId: carrier.id,
         ownerHubId: tr.hubId,
-        ownerFactionId: deadSubj?.factionId,
-        reason: 'перевозчик погиб или исчез по пути на склад',
+        ownerFactionId: carrier.factionId,
+        reason: 'перевозка прервана угрозой или задержанием',
       });
       tr.status = 'lost';
       continue;
     }
+    const prevX = tr.currentPos.x;
+    const prevZ = tr.currentPos.z;
     const carryMult = carrier ? getCarrySpeedMultiplier(state, carrier) : 1.0;
     const totalDist = Math.max(1, dist2(tr.fromPos, tr.toPos));
     tr.travelTicks += 1;
@@ -1641,11 +1675,20 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
       x: Number((tr.fromPos.x + (tr.toPos.x - tr.fromPos.x) * tr.progress).toFixed(1)),
       z: Number((tr.fromPos.z + (tr.toPos.z - tr.fromPos.z) * tr.progress).toFixed(1)),
     };
-    // Physically couple carrier position to the carried cargo (NO ghost teleport delivery!)
+    // Physically couple carrier position, facing, velocity & gaitPhase to carried cargo (NO ghost slide!)
     if (carrier) {
+      const dx = tr.currentPos.x - prevX;
+      const dz = tr.currentPos.z - prevZ;
+      const moved = Math.hypot(dx, dz);
       carrier.pos.x = tr.currentPos.x;
       carrier.pos.z = tr.currentPos.z;
-      carrier.targetPos = { ...tr.toPos };
+      if (moved > 0.01) {
+        carrier.heading = Math.atan2(dx, dz);
+        carrier.vel.x = dx / Math.max(0.05, dt);
+        carrier.vel.z = dz / Math.max(0.05, dt);
+        carrier.gaitPhase += moved * 2.6;
+      }
+      updateActiveExecutionTarget(carrier, { ...tr.toPos }, tr.hubId);
     }
     if (tr.progress >= 1) {
       const hub = hubById.get(tr.hubId);
@@ -1660,7 +1703,20 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
       const cap = 180;
       const room = Math.max(0, cap - hub.stores[tr.material]);
       const delivered = Number(Math.min(room, tr.amount).toFixed(2));
+      const overflow = Number(Math.max(0, tr.amount - delivered).toFixed(2));
       hub.stores[tr.material] = Number((hub.stores[tr.material] + delivered).toFixed(2));
+      // Strict mass conservation: any overflow beyond warehouse cap stays physically outside as DroppedCargo!
+      if (overflow > 0.05) {
+        dropCargoToWorld(state, {
+          material: tr.material,
+          amount: overflow,
+          pos: { x: hub.pos.x + 2.4, z: hub.pos.z + 1.8 },
+          ownerId: carrier?.id,
+          ownerHubId: hub.id,
+          ownerFactionId: hub.factionId,
+          reason: `склад «${hub.name}» заполнен (излишек оставлен у порога)`,
+        });
+      }
       if (tr.lotId) {
         transitionResourceLot(state, tr.lotId, 'stored_in_hub', {
           actorId: carrier?.id,
@@ -1729,9 +1785,20 @@ export function stepPhysicalEconomy(state: WorldState, dt: number): void {
           idleReasons['усталость/отдых'] = (idleReasons['усталость/отдых'] ?? 0) + 1;
           continue;
         }
-        // Respect active combat/flee/diplomacy commitment — do NOT yank busy NPCs!
-        const curIntent: string | undefined = npc.rzx?.sharedIntent?.actionKind;
-        if (npc.carriedMessageIds.length > 0 || curIntent === 'flee' || curIntent === 'attack' || curIntent === 'escort-envoy' || curIntent === 'pilot-transport') {
+        // Respect active expedition, combat, flee, diplomacy, or non-interruptible plan — do NOT yank busy NPCs!
+        const curIntent = npc.rzx?.sharedIntent?.actionKind;
+        const lockedPlan =
+          npc.rzx?.activeExecutionPlan?.status === 'active' &&
+          npc.rzx.activeExecutionPlan.interruptible === false;
+        if (
+          npc.expeditionId ||
+          lockedPlan ||
+          npc.carriedMessageIds.length > 0 ||
+          isFleeingIntent(npc.rzx?.sharedIntent) ||
+          isHostileIntent(npc.rzx?.sharedIntent) ||
+          curIntent === 'escort-envoy' ||
+          curIntent === 'pilot-transport'
+        ) {
           busyCount++;
           continue;
         }
@@ -2187,7 +2254,7 @@ export function computeOccupationSnapshot(state: WorldState): OccupationSnapshot
     } else if (act === 'converse' || act === 'trade-fair' || act === 'escort-envoy' || act === 'observe') {
       b.social++;
       totals.social++;
-    } else if (act === 'attack' || act === 'raid' || act === 'flee' || act === 'patrol') {
+    } else if (isHostileIntent(s.rzx?.sharedIntent) || isFleeingIntent(s.rzx?.sharedIntent) || act === 'patrol') {
       b.conflicting++;
       totals.conflicting++;
     } else {

@@ -579,6 +579,7 @@ export interface SubjectRig {
   talkRing: THREE.Mesh;
   selectRing: THREE.Mesh;
   courierMarker: THREE.Mesh;
+  carriedCargoGroup: THREE.Group;
   lanternGlow?: THREE.Mesh;
 }
 
@@ -844,11 +845,43 @@ export function buildSubjectFigure(
   courierMarker.position.set(0, 2.35, 0);
   courierMarker.visible = false;
 
-  g.add(legL, legR, torso, head, armR, armL, talkRing, selectRing, courierMarker);
+  // Swappable carried physical cargo bundle held in NPC's hands when carrying real cargo (COH-10)
+  const carriedCargoGroup = new THREE.Group();
+  carriedCargoGroup.position.set(0, 0.98, 0.36);
+  carriedCargoGroup.visible = false;
+
+  const grainSack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.38, 0.34), mats.grain);
+  grainSack.name = 'cargo_grain';
+  grainSack.visible = false;
+
+  const flourSack = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.36, 0.32), mats.clothLinen);
+  flourSack.name = 'cargo_flour';
+  flourSack.visible = false;
+
+  const mealPot = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.28, 7), mats.shingle);
+  mealPot.name = 'cargo_cooked_meal';
+  mealPot.visible = false;
+
+  const timberLog = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.13, 0.92, 6), mats.wood);
+  timberLog.rotation.z = Math.PI / 2;
+  timberLog.name = 'cargo_timber';
+  timberLog.visible = false;
+
+  const stoneBlock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 0), mats.stone);
+  stoneBlock.name = 'cargo_stone';
+  stoneBlock.visible = false;
+
+  const waterJug = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.17, 0.36, 7), mats.water);
+  waterJug.name = 'cargo_water';
+  waterJug.visible = false;
+
+  carriedCargoGroup.add(grainSack, flourSack, mealPot, timberLog, stoneBlock, waterJug);
+
+  g.add(legL, legR, torso, head, armR, armL, talkRing, selectRing, courierMarker, carriedCargoGroup);
   g.add(createContactShadow(isOrc ? 0.86 : 0.68, mats.shadowDisc));
   addShadows(g);
 
-  return { group: g, legL, legR, armR, armL, torso, head, talkRing, selectRing, courierMarker, lanternGlow };
+  return { group: g, legL, legR, armR, armL, torso, head, talkRing, selectRing, courierMarker, carriedCargoGroup, lanternGlow };
 }
 
 /** Medieval timber windmill with rotating four-blade sails */

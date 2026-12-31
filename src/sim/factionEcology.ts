@@ -7,6 +7,7 @@
  */
 
 import { hashString, createInitialRzxState } from './rzx';
+import { requestNpcDirective } from './brainCore';
 import { getCalibratedExpeditionBaseRange } from './rzxPredictiveMotivation';
 import {
   type ActorKnowledgeStore,
@@ -70,16 +71,16 @@ export const ALL_MISSION_TYPES: ExpeditionMissionType[] = [
 ];
 
 export const DEFAULT_MISSION_BUDGETS: Record<ExpeditionMissionType, number> = {
-  colonization: 4,
-  recon: 5,
-  military: 4,
-  corpse_recovery: 5,
-  hunting: 5,
-  courier: 6,
-  patrol: 4,
-  diplomacy: 3,
-  supply: 4,
-  battlefield_challenge: 2,
+  colonization: 8,
+  recon: 10,
+  military: 6,
+  corpse_recovery: 6,
+  hunting: 7,
+  courier: 8,
+  patrol: 6,
+  diplomacy: 6,
+  supply: 6,
+  battlefield_challenge: 3,
 };
 
 /**
@@ -1423,7 +1424,18 @@ export function stepOrcCorpseAndPreyEcology(state: WorldState): OrcCorpseEcology
 
     const d = dist2(orc.pos, edible.pos);
     if (d > 14) {
-      orc.targetPos = { ...edible.pos };
+      requestNpcDirective(state, orc, {
+        proposerModule: 'factionEcology:orcForageCorpse',
+        actionKind: 'forage',
+        intentCategory: 'economic',
+        targetId: edible.id,
+        targetPos: { ...edible.pos },
+        priority: 0.8,
+        expectedOutcome: 0.78,
+        risk: 0.18,
+        reasonRu: 'добыча пищи на поле боя',
+        forceOnCrisisReflex: true,
+      });
       continue;
     }
 
@@ -1543,8 +1555,8 @@ export function evaluateSettlementEcologySupport(
           ? 'elf-settlement'
           : 'human-settlement';
 
-  // Physical non-overlap spacing always enforced; wider ecological spacing for autonomous expansion
-  const minSpacing = isAutonomous ? (species === 'elf' ? 140 : 95) : 28;
+  // Physical non-overlap spacing always enforced; calibrated ecological spacing for autonomous expansion
+  const minSpacing = isAutonomous ? (species === 'elf' ? 120 : 82) : 28;
   const tooClose = state.hubs.find(
     (h) => h.lifecycleStatus !== 'ruins' && dist2(h.pos, targetPos) < minSpacing,
   );
@@ -1556,11 +1568,11 @@ export function evaluateSettlementEcologySupport(
       (h) => h.factionId === origin.factionId && h.lifecycleStatus !== 'ruins' && h.lifecycleStatus !== 'destroyed',
     );
     const aliveFactionPop = state.subjects.filter((s) => s.alive && s.factionId === origin.factionId).length;
-    const minPopPerHub = species === 'elf' ? 7 : species === 'undead' ? 5 : species === 'orc' ? 5 : 4;
+    const minPopPerHub = species === 'elf' ? 5 : species === 'undead' ? 4 : species === 'orc' ? 4 : 3;
     if (aliveFactionPop < sameFactionHubs.length * minPopPerHub) {
       return { allowed: false, siteType, reason: 'Недостаточно населения для поддержания нового объекта' };
     }
-    if (species === 'elf' && sameFactionHubs.length >= 6) {
+    if (species === 'elf' && sameFactionHubs.length >= 7) {
       return { allowed: false, siteType, reason: 'Эльфы поддерживают немногочисленные мощные центры' };
     }
   }
@@ -1726,6 +1738,25 @@ export function computeDynamicCardResonanceMultiplier(
   if ((card.worldEffect === 'battlefield-challenge' || card.missionType === 'patrol') && hasActiveSkirmish) {
     mult *= 1.32;
     reasons.push('активная угроза');
+  }
+  // Situational expedition resonance driven purely by real overcrowding, low territorial intel, or external ties
+  if (card.worldEffect === 'expedition-mission' && hub && !subject.expeditionId) {
+    const hubPop = state.subjects.filter((s) => s.alive && s.homeHubId === hub.id).length;
+    const isLeader = hub.leaderId === subject.id || (subject.influence ?? 0) >= 0.45;
+    if (card.missionType === 'colonization' && hubPop >= 7 && (sp === 'undead' || (hub.stores.timber >= 10 && hub.stores.grain >= 12))) {
+      mult *= isLeader ? 1.55 : 1.38;
+      reasons.push('давление населения / готовность к освоению земель');
+    } else if (card.missionType === 'recon' && (isLeader || subject.silhouette === 'traveler' || subject.silhouette === 'courier')) {
+      const paSett = (state.politicsAndArmies as { settlements?: Record<string, { knownHubIds?: string[] }> } | undefined)?.settlements;
+      const paKnown = paSett?.[hub.id]?.knownHubIds?.length ?? 1;
+      if (paKnown < Math.min(state.hubs.length, 5)) {
+        mult *= 1.44;
+        reasons.push('неразведанные окрестности');
+      }
+    } else if ((card.missionType === 'diplomacy' || card.missionType === 'supply') && hub.stores.grain >= 16) {
+      mult *= 1.26;
+      reasons.push('внешние связи поселения');
+    }
   }
 
   return {

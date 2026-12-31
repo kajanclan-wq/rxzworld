@@ -495,12 +495,16 @@ export function ensureSubjectCardScheduler(subject: Subject, seed: number, tick:
     const maxD = Math.max(minI, cfg.maxCardSelectionDelay);
     subject.cardScheduler = {
       status: 'ready',
-      lastEvalTick: Math.max(0, tick - (phase % Math.max(1, cfg.cardEvalFrequency))),
-      lastSelectionTick: subject.lastActionCardTick ?? 0,
+      lastEvalTick: tick - Math.max(1, cfg.cardEvalFrequency) + (phase % Math.max(1, cfg.cardEvalFrequency)),
+      // Never lock fresh NPCs behind a full minCardSelectionInterval before their first card selection!
+      lastSelectionTick:
+        subject.lastActionCardTick !== undefined
+          ? subject.lastActionCardTick
+          : tick - minI + (phase % Math.max(1, Math.min(minI, 12))),
       // Mandatory selection timer starts staggered by phase and is NEVER reset by RZX updates
       mandatorySelectDueTick: tick + (phase % maxD),
       currentCardId: subject.lastActionCardId,
-      currentCardEndTick: tick + (phase % Math.max(4, minI)),
+      currentCardEndTick: subject.lastActionCardId ? tick + (phase % Math.max(4, minI)) : tick,
       interruptible: true,
       interruptedCount: 0,
       impossibleCount: 0,

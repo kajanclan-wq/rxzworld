@@ -16,18 +16,72 @@ import {
   type AsymmetricRelation,
   type MemoryTrace,
   type MirrorEstimate,
+  type NpcActionCardDefinition,
   type ResonantTokenId,
+  type SettlementHub,
   type SpeciesId,
   type Subject,
   type Vec2,
   type WorldState,
 } from './types';
 import { hashString } from './rzx';
+import {
+  commitExecutionFeedback,
+  encodeMemory,
+  ingestCognitiveSignal,
+  recordMemeApplication,
+  requestNpcDirective,
+} from './brainCore';
 import { getNpcActionCardById } from './actionCards';
 import {
   ensurePoliticsAndArmiesState,
   getOrCreateRelationEdge,
 } from './politicsAndArmies';
+import {
+  computeGazeAlignment,
+  computeNpcSensoryProfile,
+  evaluateLineOcclusion,
+  smoothSpatialDecay,
+} from './rzxPredictiveMotivation';
+import {
+  buildAcousticSpatialIndex,
+  computeCrowdAcousticField,
+  computeEffectiveVocalCeiling,
+  createInitialVoiceHabits,
+  evaluateAttentionGating,
+  evaluateNameCallMatch,
+  getKnownDisplayNameFor,
+  getOrCreatePersonRecord,
+  planAdaptiveSpeechVolume,
+  recognizePerson,
+  recordNameAcquisition,
+  type ActiveAcousticEvent,
+  type AdaptiveVoiceHabits,
+  type AdaptiveVolumePlan,
+  type AttentionGateResult,
+  type CrowdAcousticFieldSample,
+  type PendingResponseTracker,
+  type PersonRecognitionRecord,
+} from './ucolAcoustics';
+import { triggerEmotionalReaction } from './hesolEmotions';
+
+export type {
+  ActiveAcousticEvent,
+  AdaptiveVoiceHabits,
+  AdaptiveVolumePlan,
+  AttentionGateResult,
+  CrowdAcousticFieldSample,
+  PendingResponseTracker,
+  PersonRecognitionRecord,
+};
+export {
+  computeCrowdAcousticField,
+  computeEffectiveVocalCeiling,
+  evaluateAttentionGating,
+  evaluateNameCallMatch,
+  getKnownDisplayNameFor,
+  planAdaptiveSpeechVolume,
+};
 
 // === 1. Types ===
 
@@ -48,6 +102,8 @@ export type MessageCategory =
   | 'future_intent'
   | 'request_offer'
   | 'self_report_emotion'
+  | 'emotion_expression'
+  | 'social_acquaintance'
   | 'card_proposal'
   | 'meme_teaching'
   | 'trade_intel'
@@ -55,29 +111,77 @@ export type MessageCategory =
   | 'army_alert';
 
 export type SpeechActKind =
+  // Informational
   | 'tell'
-  | 'warn'
+  | 'inform'
+  | 'report'
+  | 'clarify'
   | 'explain'
+  | 'share_rumor'
+  // Social & Acquaintance
+  | 'greet'
+  | 'farewell'
+  | 'introduce_self'
+  | 'ask_name'
+  | 'give_name'
+  | 'repeat_name'
+  | 'clarify_name'
+  | 'greet_by_name'
+  | 'address_stranger'
+  | 'introduce_third_party'
+  | 'give_nickname'
+  | 'correct_misheard_name'
+  | 'thank'
+  | 'apologize'
+  | 'compliment'
+  | 'praise'
+  | 'joke'
+  | 'tease'
   | 'invite'
   | 'propose'
+  // Directive
   | 'ask'
+  | 'request'
+  | 'command'
+  | 'warn'
   | 'persuade'
-  | 'argue'
+  | 'forbid'
+  // Responsive
+  | 'agree'
   | 'refuse'
+  | 'question'
+  | 'repeat_request'
+  | 'acknowledge'
+  | 'interrupt'
+  // Emotional
+  | 'vent'
+  | 'reassure'
+  | 'comfort'
+  | 'boast'
+  | 'confess'
+  | 'lament'
+  // Conflict
+  | 'argue'
+  | 'accuse'
+  | 'insult'
+  | 'threaten'
+  | 'mock'
   | 'lie'
   | 'exaggerate'
   | 'withhold'
-  | 'boast'
-  | 'accuse'
-  | 'praise'
-  | 'share_rumor';
+  // Collective
+  | 'rally'
+  | 'announce'
+  | 'call_out'
+  | 'coordinate';
 
 export type KnowledgeOriginKind =
   | 'direct_observation'
   | 'secondhand_report'
   | 'rumor'
   | 'deduction'
-  | 'fabricated';
+  | 'fabricated'
+  | 'direct';
 
 export type EmotionTone =
   | 'neutral'
@@ -89,7 +193,10 @@ export type EmotionTone =
   | 'skeptical'
   | 'secretive'
   | 'triumphant'
-  | 'weary';
+  | 'weary'
+  | 'joyful'
+  | 'mocking'
+  | 'sad';
 
 export type ComprehensionStatus =
   | 'unheard'
@@ -129,6 +236,13 @@ export interface SemanticComponents {
   memeRuleRu?: string;
   memeRuleEn?: string;
   withheldKey?: string;
+  /** UCOL social identity & acquaintance components */
+  calledName?: string;
+  introducedName?: string;
+  introducedPersonId?: string;
+  nickname?: string;
+  replyToMessageId?: string;
+  intendedTargetIds?: string[];
 }
 
 export interface SemanticMessage {
@@ -160,6 +274,10 @@ export interface SemanticMessage {
   summaryEn: string;
   cardRefId?: string;
   memeRefId?: string;
+  intendedTargetIds?: string[];
+  calledName?: string;
+  loudnessMultiplier?: number;
+  adaptiveVolumeReason?: string;
 }
 
 export interface WorldEventRecord {
@@ -207,6 +325,14 @@ export interface ReportedInformation {
     planRevised: boolean;
     memoryUpdated: boolean;
   };
+  /** UCOL AOE reception metadata */
+  nameMatched?: boolean;
+  attentionScore?: number;
+  attended?: boolean;
+  recognizedSpeakerName?: string;
+  hesolReactionKind?: string;
+  crowdOverloaded?: boolean;
+  crowdNoise?: number;
 }
 
 export interface RumorChain {
@@ -273,6 +399,9 @@ export interface JointPlan {
   roles: Record<string, string>;
   status: 'proposed' | 'forming' | 'active' | 'cancelled' | 'completed';
   createdTick: number;
+  progress?: number; // 0..1 executable progress
+  completedTick?: number;
+  lastStepTick?: number;
 }
 
 export interface LieRecord {
@@ -350,6 +479,12 @@ export interface ActorCommState {
   talkativeness: number; // emergent trait 0.15..0.95
   deceptiveness: number; // emergent trait 0.05..0.85
   secrecy: number; // emergent trait 0.05..0.85
+  /** UCOL social recognition & identity records (subject.id != known social name!) */
+  knownPersons: Record<string, PersonRecognitionRecord>;
+  /** UCOL speaker hearing physiology & adaptive volume habits */
+  voiceHabits: AdaptiveVoiceHabits;
+  /** UCOL intended addressee vs observed response trackers */
+  pendingResponses: PendingResponseTracker[];
 }
 
 export interface ConversationGroup {
@@ -400,6 +535,15 @@ export interface CommunicationTelemetry {
   lastTickCpuMs: number;
   ttsCalls: number;
   ttsCacheHits: number;
+  /** UCOL extended spatial AOE, adaptive volume, acquaintance & crowd telemetry */
+  aoeOverloadEvents?: number;
+  adaptiveVolumeAdjustments?: number;
+  nameIntroductions?: number;
+  nameMishearings?: number;
+  nameCallMultiResponses?: number;
+  silenceRetries?: number;
+  gestureFallbacks?: number;
+  hesolSpeechReactions?: number;
 }
 
 export interface RelationalCommState {
@@ -414,6 +558,7 @@ export interface RelationalCommState {
   jointPlans: JointPlan[];
   groups: ConversationGroup[];
   actors: Record<string, ActorCommState>;
+  activeAcoustics: ActiveAcousticEvent[];
   telemetry: CommunicationTelemetry;
 }
 
@@ -426,6 +571,10 @@ export interface AcousticEvaluation {
   canHear: boolean;
   canSee: boolean;
   alertRadius: number;
+  crowdNoise?: number;
+  competingSpeakers?: number;
+  overloaded?: boolean;
+  effectiveLoudness?: number;
 }
 
 export interface BroadcastResult {
@@ -435,6 +584,8 @@ export interface BroadcastResult {
   reports: ReportedInformation[];
   rumorChain?: RumorChain;
   lieRecord?: LieRecord;
+  volumePlan?: AdaptiveVolumePlan;
+  matchedNameListenerIds?: string[];
 }
 
 export interface NpcInfoTrace {
@@ -601,6 +752,14 @@ function defaultTelemetry(): CommunicationTelemetry {
     lastTickCpuMs: 0,
     ttsCalls: 0,
     ttsCacheHits: 0,
+    aoeOverloadEvents: 0,
+    adaptiveVolumeAdjustments: 0,
+    nameIntroductions: 0,
+    nameMishearings: 0,
+    nameCallMultiResponses: 0,
+    silenceRetries: 0,
+    gestureFallbacks: 0,
+    hesolSpeechReactions: 0,
   };
 }
 
@@ -612,6 +771,14 @@ export function ensureRelationalCommState(state: WorldState): RelationalCommStat
   const existing = state.relationalComm as unknown as RelationalCommState | undefined;
   if (existing && typeof existing === 'object' && Array.isArray(existing.messages) && existing.actors) {
     if (!existing.telemetry) existing.telemetry = defaultTelemetry();
+    if (typeof existing.telemetry.aoeOverloadEvents !== 'number') existing.telemetry.aoeOverloadEvents = 0;
+    if (typeof existing.telemetry.adaptiveVolumeAdjustments !== 'number') existing.telemetry.adaptiveVolumeAdjustments = 0;
+    if (typeof existing.telemetry.nameIntroductions !== 'number') existing.telemetry.nameIntroductions = 0;
+    if (typeof existing.telemetry.nameMishearings !== 'number') existing.telemetry.nameMishearings = 0;
+    if (typeof existing.telemetry.nameCallMultiResponses !== 'number') existing.telemetry.nameCallMultiResponses = 0;
+    if (typeof existing.telemetry.silenceRetries !== 'number') existing.telemetry.silenceRetries = 0;
+    if (typeof existing.telemetry.gestureFallbacks !== 'number') existing.telemetry.gestureFallbacks = 0;
+    if (typeof existing.telemetry.hesolSpeechReactions !== 'number') existing.telemetry.hesolSpeechReactions = 0;
     if (!Array.isArray(existing.worldEvents)) existing.worldEvents = [];
     if (!Array.isArray(existing.reports)) existing.reports = [];
     if (!Array.isArray(existing.rumorChains)) existing.rumorChains = [];
@@ -619,11 +786,12 @@ export function ensureRelationalCommState(state: WorldState): RelationalCommStat
     if (!Array.isArray(existing.promises)) existing.promises = [];
     if (!Array.isArray(existing.jointPlans)) existing.jointPlans = [];
     if (!Array.isArray(existing.groups)) existing.groups = [];
+    if (!Array.isArray(existing.activeAcoustics)) existing.activeAcoustics = [];
     return existing;
   }
 
   const created: RelationalCommState = {
-    version: 1,
+    version: 2,
     nextId: 1,
     worldEvents: [],
     messages: [],
@@ -634,6 +802,7 @@ export function ensureRelationalCommState(state: WorldState): RelationalCommStat
     jointPlans: [],
     groups: [],
     actors: {},
+    activeAcoustics: [],
     telemetry: defaultTelemetry(),
   };
   state.relationalComm = created as unknown as Record<string, unknown>;
@@ -669,6 +838,9 @@ export function ensureActorCommState(rc: RelationalCommState, npc: Subject): Act
       talkativeness: clamp01(0.28 + extraversion * 0.45 - reticence * 0.25 + detRand(seed + 1) * 0.22),
       deceptiveness: clamp01(0.06 + drift * 0.22 + (npc.species === 'undead' ? 0.12 : 0) + detRand(seed + 2) * 0.18),
       secrecy: clamp01(0.15 + reticence * 0.45 + detRand(seed + 3) * 0.2),
+      knownPersons: {},
+      voiceHabits: createInitialVoiceHabits(npc),
+      pendingResponses: [],
     };
     // Seed 1 initial cultural meme per NPC based on species/role so memes can genuinely travel
     const seedMeme = CORE_MEMES[seed % CORE_MEMES.length];
@@ -682,6 +854,11 @@ export function ensureActorCommState(rc: RelationalCommState, npc: Subject): Act
       lastTick: 0,
     };
     rc.actors[npc.id] = actor;
+  } else {
+    // Normalize older serialized saves cleanly
+    if (!actor.knownPersons) actor.knownPersons = {};
+    if (!actor.voiceHabits) actor.voiceHabits = createInitialVoiceHabits(npc);
+    if (!Array.isArray(actor.pendingResponses)) actor.pendingResponses = [];
   }
   return actor;
 }
@@ -733,16 +910,15 @@ function syncCommRelationToSubject(subj: Subject, rel: NpcCommRelation, tick: nu
   subj.relations[rel.targetId] = existing;
 }
 
-function pushNpcMemory(npc: Subject, tick: number, trace: Omit<MemoryTrace, 'id' | 'tick'>): void {
-  const mem: MemoryTrace = {
-    id: `cmem-${tick}-${hashString(`${npc.id}:${trace.summary}:${npc.memories.length}`)}`,
-    tick,
-    ...trace,
-  };
-  npc.memories.push(mem);
-  if (npc.memories.length > 64) {
-    npc.memories.splice(0, npc.memories.length - 64);
-  }
+function pushNpcMemory(npc: Subject, tick: number, trace: Omit<MemoryTrace, 'id' | 'tick'>, memoryEnabled = true): void {
+  encodeMemory(
+    npc,
+    {
+      tick,
+      ...trace,
+    },
+    memoryEnabled,
+  );
 }
 
 // === 3. Objective World Event Recording (NEVER mutated by rumors/lies) ===
@@ -840,12 +1016,21 @@ export function observeActor(
 ): MirrorEstimate | null {
   if (!observer.alive || !target.alive || observer.id === target.id) return null;
   const dist = dist2(observer.pos, target.pos);
-  const visRange = getVisibilityRange(state, observer);
-  if (dist > visRange) return null;
+  const profile = computeNpcSensoryProfile(state, observer);
+  const occ = evaluateLineOcclusion(state, observer.pos, target.pos);
+  const gaze = computeGazeAlignment(observer, target.pos);
+  const visRange = Math.max(getVisibilityRange(state, observer), profile.visionRadius * 1.45);
+  const visualStrength = clamp01(
+    smoothSpatialDecay(dist, profile.visionRadius, profile.visionExponent) *
+      gaze *
+      (0.25 + 0.75 * profile.lightingFactor) *
+      (1 - occ.visionOcclusion * 0.94),
+  );
+  if (dist > visRange * 1.85 || visualStrength < 0.08) return null;
 
-  const isDarkOrFog = visRange < 24;
-  const noise = clamp01(dist / Math.max(1, visRange) + (isDarkOrFog ? 0.2 : 0));
-  const uncertainty = clamp01(0.18 + noise * 0.65);
+  const isDarkOrFog = profile.lightingFactor < 0.55;
+  const clarity = clamp01(visualStrength * (0.5 + 0.5 * profile.lightingFactor) * (1 - occ.visionOcclusion * 0.75));
+  const uncertainty = clamp01(0.14 + (1 - clarity) * 0.72 + (isDarkOrFog ? 0.1 : 0));
 
   // Strictly infer from EXTERNALLY observable cues only:
   const action = target.rzx.sharedIntent.actionKind;
@@ -853,17 +1038,19 @@ export function observeActor(
   const isSpeaking = target.talkPulse > 0.2;
   const inferredIntent = isSpeaking
     ? 'общается с кем-то рядом'
-    : hasCargo
-      ? `несёт груз (${action})`
-      : action === 'patrol'
-        ? 'держит дозор'
-        : action === 'build' || action === 'repair-road'
-          ? 'ведёт починку'
-          : action === 'forage'
-            ? 'собирает припасы'
-            : action === 'rest'
-              ? 'отдыхает'
-              : 'наблюдает / идёт к цели';
+    : action === 'withdraw'
+      ? 'отступает от опасности'
+      : hasCargo
+        ? `несёт груз (${action})`
+        : action === 'patrol'
+          ? 'держит дозор'
+          : action === 'build' || action === 'repair-road'
+            ? 'ведёт починку'
+            : action === 'forage'
+              ? 'собирает припасы'
+              : action === 'rest'
+                ? 'отдыхает'
+                : 'наблюдает / идёт к цели';
 
   // External valence inference can legitimately be WRONG (no peeking at target.rzx.limbic!)
   const seed = hashString(`${observer.id}:${target.id}:${Math.floor(state.tick / 12)}`);
@@ -900,7 +1087,14 @@ export function evaluateAcoustics(
   listener: Subject,
   style: SpeechStyle,
   ambientNoiseOverride?: number,
+  extraOpts?: {
+    loudnessMultiplier?: number;
+    acousticIndex?: Map<string, ActiveAcousticEvent[]>;
+  },
 ): AcousticEvaluation {
+  const rc = ensureRelationalCommState(state);
+  const lActor = ensureActorCommState(rc, listener);
+  const spActor = ensureActorCommState(rc, speaker);
   const spec = SPEECH_ACOUSTICS[style];
   const distance = dist2(speaker.pos, listener.pos);
   const weatherNoise =
@@ -909,44 +1103,60 @@ export function evaluateAcoustics(
         : state.weather === 'heavy-fog' ? 0.08
           : 0.04;
   const skirmishNearby = (state.skirmishes ?? []).some((sk) => dist2(sk.location, listener.pos) < 35) ? 0.26 : 0;
-  const noiseLevel = clamp01(ambientNoiseOverride ?? (weatherNoise + skirmishNearby));
 
-  // Wall / hub structure occlusion between speaker and listener (sound passes faintly around walls, sight is blocked!)
-  let occluded = false;
-  for (const hub of state.hubs) {
-    if (dist2(hub.pos, speaker.pos) < 4 || dist2(hub.pos, listener.pos) < 4) continue;
-    if (pointToSegmentDist(hub.pos, speaker.pos, listener.pos) < 3.6) {
-      occluded = true;
-      break;
-    }
-  }
-  // Check built autonomous structures if available
-  const aut = state.worldAutonomy as { buildings?: Array<{ pos?: Vec2; integrity?: number }> } | undefined;
-  if (!occluded && aut?.buildings) {
-    for (const b of aut.buildings) {
-      if (!b.pos || (b.integrity ?? 1) <= 0.15) continue;
-      if (dist2(b.pos, speaker.pos) < 1.5 || dist2(b.pos, listener.pos) < 1.5) continue;
-      if (pointToSegmentDist(b.pos, speaker.pos, listener.pos) < 1.8) {
-        occluded = true;
-        break;
-      }
-    }
-  }
+  // Dynamic crowd acoustic competition (non-linear cocktail-party masking!)
+  const crowdSample = computeCrowdAcousticField(
+    state,
+    rc.activeAcoustics,
+    listener.pos,
+    speaker.id,
+    extraOpts?.acousticIndex,
+  );
+  const envNoise = ambientNoiseOverride ?? (weatherNoise + skirmishNearby);
+  // Combine environmental noise + dynamic crowd speech noise non-linearly
+  const noiseLevel = clamp01(1 - (1 - clamp01(envNoise)) * (1 - crowdSample.crowdNoise * 0.85));
 
-  const visRange = getVisibilityRange(state, listener);
-  const canSee = !occluded && distance <= visRange;
+  // Unified terrain ridge + hub + building occlusion (walls/hills block sight strongly, sound bends/penetrates!)
+  const lineOcc = evaluateLineOcclusion(state, listener.pos, speaker.pos);
+  const occluded = lineOcc.visionOcclusion >= 0.45;
 
+  const profile = computeNpcSensoryProfile(state, listener);
+  const visRange = Math.max(getVisibilityRange(state, listener), profile.visionRadius * 1.35);
+  const canSee = !occluded && distance <= visRange && lineOcc.visionOcclusion < 0.55;
+
+  // Listener's individual physical hearing acuity (can be hard-of-hearing or sharp-eared!)
+  const ownAcuity = lActor.voiceHabits.ownHearingAcuity;
   const listenerHearing = clamp01(
-    (listener.species === 'elf' ? 1.15 : listener.species === 'orc' ? 0.96 : listener.species === 'undead' ? 0.85 : 1.0) *
-      (1 - (listener.fatigue ?? 0) * 0.28) *
+    ownAcuity *
+      (1 - (listener.fatigue ?? 0) * 0.26) *
       Math.max(0.45, listener.integrity ?? 1),
   );
-  const occlusionAtten = occluded ? (style === 'whisper' ? 0.22 : style === 'shout' || style === 'battle_cry' ? 0.68 : 0.48) : 1.0;
-  const effectiveRadius = Math.max(2, spec.radius * listenerHearing * occlusionAtten * (1 - noiseLevel * 0.35));
+  const occlusionAtten = occluded
+    ? Math.min(lineOcc.audioTransmission, style === 'whisper' ? 0.22 : style === 'shout' || style === 'battle_cry' ? 0.68 : 0.48)
+    : 1.0;
 
-  const distAtten = clamp01(1 - distance / Math.max(1, effectiveRadius));
-  const audibility = clamp01(distAtten * spec.loudness * occlusionAtten * (1 - noiseLevel * 0.4));
-  const canHear = distance <= effectiveRadius && audibility > 0.05;
+  // Speaker's physical vocal loudness ceiling (prevents infinite shouting over crowds!)
+  const vocalCeiling = computeEffectiveVocalCeiling(speaker, spActor.voiceHabits);
+  const effectiveLoudness = clamp01(
+    Math.min(vocalCeiling, spec.loudness * (extraOpts?.loudnessMultiplier ?? 1.0)),
+  );
+  const effectiveRadius = Math.max(
+    1.8,
+    spec.radius * (0.45 + 0.55 * (effectiveLoudness / Math.max(0.15, spec.loudness))) * listenerHearing * occlusionAtten * (1 - noiseLevel * 0.42),
+  );
+
+  // Continuous smooth acoustic attenuation (no abrupt cliff while preserving effectiveRadius audibility boundary)
+  const smoothAtten = smoothSpatialDecay(distance, Math.max(2, effectiveRadius * 0.62), profile.hearingExponent);
+  const linearBound = clamp01(1 - distance / Math.max(1, effectiveRadius * 1.08));
+  const overloadMask = crowdSample.overloaded ? 0.62 : 1.0;
+  const audibility = clamp01(
+    (smoothAtten * 0.6 + linearBound * 0.4) *
+      effectiveLoudness *
+      occlusionAtten *
+      (1 - noiseLevel * 0.48) *
+      overloadMask,
+  );
+  const canHear = distance <= effectiveRadius * 1.05 && audibility > 0.05;
 
   return {
     distance,
@@ -957,19 +1167,35 @@ export function evaluateAcoustics(
     canHear,
     canSee,
     alertRadius: spec.alertRadius,
+    crowdNoise: crowdSample.crowdNoise,
+    competingSpeakers: crowdSample.competingSpeakers,
+    overloaded: crowdSample.overloaded,
+    effectiveLoudness,
   };
 }
 
-// === 6. Language Realization (RU / EN, zero cloud LLM) ===
+// === 6. Procedural Language Realization (RU / EN, zero cloud LLM) ===
 
 export function realizeSemanticMessage(
   msg: SemanticMessage,
   speaker: Subject,
   lang: 'ru' | 'en' = 'ru',
 ): string {
+  const seed = hashString(`${speaker.id}:${msg.id}:${msg.speechAct}:${msg.createdTick}`);
+  const pick = <T,>(arr: T[]): T => arr[Math.floor(detRand(seed + arr.length * 13.7) * arr.length)];
+
   if (lang === 'en') {
     if (msg.summaryEn) return msg.summaryEn;
     const c = msg.components;
+    if (msg.speechAct === 'introduce_self' && c.introducedName) {
+      return pick([`I am ${c.introducedName}.`, `Call me ${c.introducedName}.`, `My name is ${c.introducedName}.`]);
+    }
+    if (msg.speechAct === 'ask_name') {
+      return pick(['What is your name?', 'Who are you called?', 'How should I address you?']);
+    }
+    if (msg.speechAct === 'call_out' && c.calledName) {
+      return pick([`Hey, ${c.calledName}!`, `${c.calledName}, over here!`]);
+    }
     if (msg.category === 'card_proposal' && c.cardName) {
       return `I intend to use "${c.cardName}". Will you join?`;
     }
@@ -979,21 +1205,60 @@ export function realizeSemanticMessage(
     if (msg.category === 'army_alert') {
       return `Alert! ${c.eventKind ?? 'enemy'} spotted nearby!`;
     }
-    return `Report (${msg.category}): ${msg.tags.join(', ')}`;
+    return `Report (${msg.category}): ${(msg.tags ?? []).join(', ')}`;
   }
 
-  const style = speaker.rzx.leftChannel.vocabStyle;
+  const vocab = speaker.rzx.leftChannel.vocabStyle;
+  const hesolEmo = speaker.rzx.hesol?.regulation.displayedEmotion ?? speaker.rzx.hesol?.dominantReaction;
   let text = msg.summaryRu;
+
+  // Procedural contextual phrasing by speechAct + HESOL emotion + vocabStyle + species
+  const c = msg.components;
+  if (!text || text.trim().length < 3) {
+    if (msg.speechAct === 'introduce_self' && c.introducedName) {
+      text = pick([
+        `Меня зовут ${c.introducedName}.`,
+        `Я — ${c.introducedName}, будем знакомы.`,
+        `Зови меня ${c.introducedName}.`,
+      ]);
+    } else if (msg.speechAct === 'ask_name') {
+      text = pick(['Как тебя звать?', 'Мы не знакомы — как твоё имя?', 'Назовись, путник.']);
+    } else if (msg.speechAct === 'call_out' && c.calledName) {
+      text = pick([`Эй, ${c.calledName}!`, `${c.calledName}, постой!`, `${c.calledName}, слышишь меня?`]);
+    } else if (msg.speechAct === 'greet_by_name' && c.calledName) {
+      text = pick([`Здравствуй, ${c.calledName}!`, `Рад встрече, ${c.calledName}.`, `Привет, ${c.calledName}!`]);
+    } else if (msg.speechAct === 'apologize') {
+      text = pick(['Прости меня, погорячился.', 'Виноват — не хотел обидеть.', 'Приношу извинения.']);
+    } else if (msg.speechAct === 'joke') {
+      text = pick(['Слыхал, как наш сторож сам себя испугался?', 'Без смеха тут и день не пройдёт!', 'Шутка дня: кто громче всех кричит, тот дальше всех бежит!']);
+    } else {
+      text = `Сообщение (${msg.speechAct}).`;
+    }
+  }
+
   if (msg.speechAct === 'exaggerate' && !text.includes('огромн') && !text.includes('десятки')) {
-    text = `Слушай, дело серьёзное: ${text.charAt(0).toLowerCase()}${text.slice(1)} И это ещё не всё!`;
-  } else if (msg.speechAct === 'withhold' && msg.components.withheldKey) {
+    text = pick([
+      `Слушай, дело серьёзное: ${text.charAt(0).toLowerCase()}${text.slice(1)} И это ещё не всё!`,
+      `Там всё втрое хуже: ${text.charAt(0).toLowerCase()}${text.slice(1)}`,
+    ]);
+  } else if (msg.speechAct === 'withhold' && c.withheldKey) {
     text = `${text} (подробностей пока не скажу).`;
   } else if (msg.hopCount > 0 && msg.sourceKind === 'rumor' && !/^говорят|^по слухам/i.test(text)) {
-    text = `По слухам, ${text.charAt(0).toLowerCase()}${text.slice(1)}`;
-  } else if (style === 'terse' && text.length > 90) {
+    text = `${pick(['По слухам,', 'Говорят,', 'До меня дошло, что'])} ${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+  } else if (vocab === 'terse' && text.length > 90) {
     text = text.split('.')[0] + '.';
-  } else if (style === 'hesitant' && msg.confidence < 0.65 && !text.startsWith('Кажется')) {
-    text = `Кажется… ${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+  } else if (vocab === 'hesitant' && msg.confidence < 0.65 && !text.startsWith('Кажется')) {
+    text = `${pick(['Кажется…', 'Похоже…', 'Не уверен, но…'])} ${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+  } else if (vocab === 'metaphorical' && msg.style !== 'shout' && msg.style !== 'battle_cry' && text.length < 75) {
+    const poeticTail = hesolEmo === 'joy' || hesolEmo === 'delight' ? ' — и день светлее.' : hesolEmo === 'sadness' || hesolEmo === 'grief' ? ' — тяжело на сердце.' : '';
+    if (poeticTail && !text.includes('—')) text = `${text.replace(/[.!?]+$/, '')}${poeticTail}`;
+  }
+
+  // Subtle emotional & acoustic framing (whisper vs shout vs urgent)
+  if (msg.style === 'whisper' && !text.startsWith('Тсс')) {
+    text = `Тсс… ${text}`;
+  } else if ((msg.style === 'shout' || msg.style === 'battle_cry') && !text.endsWith('!')) {
+    text = `${text.replace(/\.+$/, '')}!`;
   }
   return text;
 }
@@ -1117,6 +1382,12 @@ export function comprehendMessage(
 
 export interface EmitMessageInput {
   targetId?: string;
+  intendedTargetIds?: string[];
+  calledName?: string;
+  useAdaptiveVolume?: boolean;
+  expectResponse?: boolean;
+  replyToMessageId?: string;
+  retryCount?: number;
   category: MessageCategory;
   speechAct: SpeechActKind;
   style?: SpeechStyle;
@@ -1152,7 +1423,56 @@ export function emitSemanticMessage(
   const t0 = nowMs();
   const rc = ensureRelationalCommState(state);
   const spActor = ensureActorCommState(rc, speaker);
-  const style: SpeechStyle = input.style ?? (input.urgency && input.urgency > 0.78 ? 'shout' : 'normal');
+
+  const intendedTargetIds = input.intendedTargetIds ?? (input.targetId ? [input.targetId] : input.components?.targetId ? [input.components.targetId] : undefined);
+  const primaryIntendedId = intendedTargetIds?.[0];
+  const primaryIntendedSubject = primaryIntendedId
+    ? state.subjects.find((s) => s.alive && s.id === primaryIntendedId)
+    : undefined;
+
+  // Build spatial index for active acoustics so crowd noise is O(local) even at 1000+ NPCs!
+  const acousticIndex = buildAcousticSpatialIndex(rc.activeAcoustics, state.tick);
+  const speakerCrowd = computeCrowdAcousticField(state, rc.activeAcoustics, speaker.pos, speaker.id, acousticIndex);
+  const speakerAmbientNoise = clamp01(
+    input.ambientNoiseOverride ?? (speakerCrowd.crowdNoise + (state.weather === 'rain' ? 0.25 : 0.04)),
+  );
+
+  // UCOL Adaptive Volume Planning (zero mind-reading — uses speaker's own hearing + uncertain belief!)
+  const isPrivateOrSecret =
+    input.emotionTone === 'secretive' ||
+    input.speechAct === 'withhold' ||
+    input.speechAct === 'confess' ||
+    input.style === 'whisper';
+  const isPublicGroup =
+    input.speechAct === 'announce' ||
+    input.speechAct === 'rally' ||
+    input.speechAct === 'coordinate' ||
+    (intendedTargetIds !== undefined && intendedTargetIds.length >= 3);
+
+  const volumePlan = planAdaptiveSpeechVolume(state, speaker, spActor.voiceHabits, spActor.knownPersons, {
+    intendedTargetPos: primaryIntendedSubject?.pos,
+    intendedTargetId: primaryIntendedId,
+    urgency: clamp01(input.urgency ?? 0.4),
+    isPrivateOrSecret,
+    isPublicGroup,
+    ambientNoise: speakerAmbientNoise,
+    retryCount: input.retryCount ?? 0,
+    forcedStyle: input.useAdaptiveVolume === false ? (input.style ?? 'normal') : input.style,
+  });
+
+  const style: SpeechStyle = input.style ?? volumePlan.plannedStyle;
+  if (!input.style && state.ablation?.ucolAdaptiveVolumeEnabled !== false) {
+    rc.telemetry.adaptiveVolumeAdjustments = (rc.telemetry.adaptiveVolumeAdjustments ?? 0) + 1;
+  }
+
+  // Vocal fatigue cost from shouting/loud speech (creates physical loudness ceiling!)
+  if (style === 'shout' || style === 'battle_cry') {
+    spActor.voiceHabits.vocalFatigue = clamp01(spActor.voiceHabits.vocalFatigue + 0.14);
+    spActor.voiceHabits.lastShoutTick = state.tick;
+  } else if (style === 'loud' || style === 'public_address') {
+    spActor.voiceHabits.vocalFatigue = clamp01(spActor.voiceHabits.vocalFatigue + 0.06);
+  }
+
   const originEvent = input.originEventId ? rc.worldEvents.find((e) => e.id === input.originEventId) : undefined;
   const isLie = Boolean(input.isLie);
   const truthValue = isLie ? false : originEvent ? (input.claimedValue ? originEvent.factValue === input.claimedValue : true) : true;
@@ -1181,12 +1501,21 @@ export function emitSemanticMessage(
     claimedFactKey: input.claimedFactKey,
     claimedValue: input.claimedValue,
     dominantToken,
-    tags: input.tags,
-    components: input.components ?? {},
+    tags: input.tags ?? [],
+    components: {
+      ...(input.components ?? {}),
+      calledName: input.calledName ?? input.components?.calledName,
+      replyToMessageId: input.replyToMessageId ?? input.components?.replyToMessageId,
+      intendedTargetIds,
+    },
     summaryRu: input.summaryRu,
     summaryEn: input.summaryEn ?? '',
     cardRefId: input.cardRefId,
     memeRefId: input.memeRefId,
+    intendedTargetIds,
+    calledName: input.calledName ?? input.components?.calledName,
+    loudnessMultiplier: volumePlan.loudnessMultiplier,
+    adaptiveVolumeReason: volumePlan.reasonRu,
   };
 
   rc.messages.push(msg);
@@ -1194,6 +1523,57 @@ export function emitSemanticMessage(
   spActor.sentMessageIds.push(msg.id);
   if (spActor.sentMessageIds.length > 40) spActor.sentMessageIds.splice(0, spActor.sentMessageIds.length - 40);
   spActor.lastSpeakTick = state.tick;
+
+  // Register live physical acoustic event for dynamic crowd competition!
+  const acousticSpec = SPEECH_ACOUSTICS[style];
+  const acousticEvent: ActiveAcousticEvent = {
+    id: msg.id,
+    speakerId: speaker.id,
+    pos: { ...speaker.pos },
+    tick: state.tick,
+    expiresTick: state.tick + 2,
+    loudness: clamp01(Math.min(volumePlan.effectiveLoudnessCeiling, acousticSpec.loudness * volumePlan.loudnessMultiplier)),
+    radius: acousticSpec.radius,
+    style,
+    speechAct: msg.speechAct,
+    calledName: msg.calledName,
+    emotionTone: msg.emotionTone,
+  };
+  rc.activeAcoustics.push(acousticEvent);
+  if (rc.activeAcoustics.length > 180) {
+    rc.activeAcoustics = rc.activeAcoustics.filter((ev) => ev.expiresTick >= state.tick).slice(-140);
+  }
+
+  // Reply observation is processed STRICTLY inside the physical AOE listener loop below (ZERO telepathy!)
+
+  // Register PendingResponseTracker if speaker expects a reply (intended addressee vs observed response!)
+  const shouldExpectReply =
+    Boolean(input.expectResponse) ||
+    msg.speechAct === 'ask' ||
+    msg.speechAct === 'ask_name' ||
+    msg.speechAct === 'call_out' ||
+    msg.speechAct === 'invite' ||
+    msg.speechAct === 'propose' ||
+    msg.speechAct === 'introduce_self' ||
+    msg.speechAct === 'repeat_request';
+  if (shouldExpectReply) {
+    spActor.pendingResponses.push({
+      id: nextCommId(rc, 'prsp'),
+      messageId: msg.id,
+      speakerId: speaker.id,
+      intendedTargetId: primaryIntendedId,
+      calledName: msg.calledName,
+      styleUsed: style,
+      sentTick: state.tick,
+      deadlineTick: state.tick + 12,
+      retryCount: input.retryCount ?? 0,
+      observedResponderIds: [],
+      resolved: false,
+    });
+    if (spActor.pendingResponses.length > 12) {
+      spActor.pendingResponses.splice(0, spActor.pendingResponses.length - 12);
+    }
+  }
 
   // Update SpeechIntent channel in parallel with physical action (never forcibly blocks movement/work!)
   const phys = speaker.rzx.sharedIntent.actionKind;
@@ -1281,22 +1661,104 @@ export function emitSemanticMessage(
     }
   }
 
-  // Determine candidate listeners within acoustic range
+  // Determine candidate listeners physically within acoustic AOE range (zero direct delivery bypass!)
   const spec = SPEECH_ACOUSTICS[style];
+  const maxReach = spec.radius * 1.25;
   const candidatePool = input.forceListeners
     ? state.subjects.filter((s) => s.alive && s.id !== speaker.id && input.forceListeners!.includes(s.id))
-    : state.subjects.filter((s) => s.alive && s.id !== speaker.id && dist2(s.pos, speaker.pos) <= spec.radius * 1.2);
+    : state.subjects.filter(
+        (s) =>
+          s.alive &&
+          s.id !== speaker.id &&
+          Math.abs(s.pos.x - speaker.pos.x) <= maxReach &&
+          Math.abs(s.pos.z - speaker.pos.z) <= maxReach &&
+          dist2(s.pos, speaker.pos) <= maxReach,
+      );
 
   const reports: ReportedInformation[] = [];
+  const matchedNameListenerIds: string[] = [];
+  let anyOverloadThisBroadcast = false;
+
   for (const listener of candidatePool) {
-    const acoustics = evaluateAcoustics(state, speaker, listener, style, input.ambientNoiseOverride);
+    const acoustics = evaluateAcoustics(state, speaker, listener, style, input.ambientNoiseOverride, {
+      loudnessMultiplier: volumePlan.loudnessMultiplier,
+      acousticIndex,
+    });
     const lActor = ensureActorCommState(rc, listener);
     const seed = hashString(`${msg.id}:${listener.id}:${state.tick}`);
-    const comp = comprehendMessage(msg, realizedRu, speaker, listener, lActor, acoustics, seed);
 
     if (!acoustics.canHear) {
       rc.telemetry.messagesUnheard += 1;
       continue;
+    }
+
+    if (acoustics.overloaded) {
+      anyOverloadThisBroadcast = true;
+    }
+
+    // UCOL Social Identity: listener updates face/voice recognition (NEVER telepathically learns speaker.name!)
+    const spRec = recognizePerson(
+      lActor.knownPersons,
+      lActor.voiceHabits,
+      speaker,
+      acoustics.canSee,
+      acoustics.canHear,
+      acoustics.audibility,
+      state.tick,
+    );
+
+    // UCOL Attention Gating & Name-Call Matching (all matching listeners in AOE react!)
+    const rel = getOrCreateCommRelation(lActor, speaker.id, state.tick);
+    const relationSalience = clamp01((rel.trust + rel.affection + rel.fear + rel.resentment) * 0.45);
+    const attGate = evaluateAttentionGating(state, speaker, listener, {
+      audibility: acoustics.audibility,
+      urgency: msg.urgency,
+      canSee: acoustics.canSee,
+      calledName: msg.calledName,
+      voiceFamiliarity: spRec.voiceFamiliarity,
+      relationSalience,
+      crowdNoise: acoustics.crowdNoise ?? 0,
+      competingSpeakers: acoustics.competingSpeakers ?? 0,
+    });
+    if (attGate.nameMatched) {
+      matchedNameListenerIds.push(listener.id);
+    }
+
+    // If listener was distracted/unattended, degrade effective audibility into background noise unless urgent/named!
+    const effectiveAcoustics: AcousticEvaluation = attGate.attended
+      ? acoustics
+      : {
+          ...acoustics,
+          audibility: Math.min(acoustics.audibility * 0.34, 0.16),
+        };
+    const comp = comprehendMessage(msg, realizedRu, speaker, listener, lActor, effectiveAcoustics, seed);
+
+    // Physical AOE reply observation: listener ONLY notices a reply to their own pending message if they physically heard & attended to it!
+    if (attGate.attended && comp.status !== 'unheard' && comp.status !== 'sound_only' && lActor.pendingResponses.length > 0) {
+      for (const tr of lActor.pendingResponses) {
+        if (tr.resolved) continue;
+        const matchesReply =
+          (input.replyToMessageId && tr.messageId === input.replyToMessageId) ||
+          (state.tick - tr.sentTick <= 18 &&
+            (tr.intendedTargetId === speaker.id || tr.calledName !== undefined) &&
+            (primaryIntendedId === listener.id || msg.speechAct === 'agree' || msg.speechAct === 'refuse' || msg.speechAct === 'acknowledge' || msg.speechAct === 'give_name'));
+        if (matchesReply) {
+          if (!tr.observedResponderIds.includes(speaker.id)) {
+            tr.observedResponderIds.push(speaker.id);
+          }
+          if (tr.observedResponderIds.length >= 2) {
+            tr.resolution = 'multiple_replied';
+          } else if (!tr.intendedTargetId || tr.intendedTargetId === speaker.id) {
+            tr.resolution = 'expected_replied';
+            tr.resolved = true;
+            const rRec = getOrCreatePersonRecord(lActor.knownPersons, lActor.voiceHabits, speaker.id, state.tick);
+            rRec.hearingEstimateConfidence = clamp01(rRec.hearingEstimateConfidence + 0.14);
+            rRec.failedAudibilityCount = Math.max(0, rRec.failedAudibilityCount - 1);
+          } else {
+            tr.resolution = 'wrong_person_replied';
+          }
+        }
+      }
     }
 
     rc.telemetry.messagesHeard += 1;
@@ -1311,8 +1773,73 @@ export function emitSemanticMessage(
     rc.telemetry.totalPropagationDelayTicks += Math.max(0, state.tick - msg.eventTick);
     rc.telemetry.propagationSamples += 1;
 
+    // UCOL Name Acquisition & Introduction Protocol (strictly gated by comprehension — can mishear in noise!)
+    const canProcessContent =
+      comp.status === 'partial' ||
+      comp.status === 'general_meaning' ||
+      comp.status === 'detailed' ||
+      comp.status === 'misconstrued';
+    if (canProcessContent) {
+      const introName = msg.components.introducedName;
+      const introPersonId = msg.components.introducedPersonId ?? speaker.id;
+      if (
+        introName &&
+        (msg.speechAct === 'introduce_self' ||
+          msg.speechAct === 'give_name' ||
+          msg.speechAct === 'repeat_name' ||
+          msg.speechAct === 'clarify_name' ||
+          msg.speechAct === 'correct_misheard_name' ||
+          msg.speechAct === 'introduce_third_party')
+      ) {
+        const nameSource =
+          msg.speechAct === 'introduce_third_party'
+            ? 'third_party'
+            : msg.intendedTargetIds && !msg.intendedTargetIds.includes(listener.id)
+              ? 'overheard'
+              : 'self_intro';
+        const acq = recordNameAcquisition(
+          lActor.knownPersons,
+          lActor.voiceHabits,
+          introPersonId,
+          introName,
+          nameSource,
+          comp.ratio,
+          state.tick,
+          seed,
+        );
+        if (acq.acquired) {
+          rc.telemetry.nameIntroductions = (rc.telemetry.nameIntroductions ?? 0) + 1;
+          if (acq.misheard) {
+            rc.telemetry.nameMishearings = (rc.telemetry.nameMishearings ?? 0) + 1;
+          }
+        }
+      } else if (msg.speechAct === 'give_nickname' && msg.components.nickname && msg.components.targetId) {
+        recordNameAcquisition(
+          lActor.knownPersons,
+          lActor.voiceHabits,
+          msg.components.targetId,
+          msg.components.nickname,
+          'nickname',
+          comp.ratio,
+          state.tick,
+          seed,
+        );
+      } else if (msg.calledName && primaryIntendedId && primaryIntendedId !== listener.id && comp.ratio >= 0.55) {
+        // Bystander overhears someone calling another person by name!
+        recordNameAcquisition(
+          lActor.knownPersons,
+          lActor.voiceHabits,
+          primaryIntendedId,
+          msg.calledName,
+          'overheard',
+          comp.ratio * 0.82,
+          state.tick,
+          seed + 7,
+        );
+      }
+    }
+
     // Source Evaluation & Belief decision (listener does NOT blindly believe!)
-    const rel = getOrCreateCommRelation(lActor, speaker.id, state.tick);
     const spRep = lActor.sourceReputation[speaker.id] ?? 0.55;
     const existingConflict = msg.claimedFactKey
       ? lActor.beliefs.find((b) => b.factKey === msg.claimedFactKey && b.value !== msg.claimedValue)
@@ -1323,7 +1850,6 @@ export function emitSemanticMessage(
     const compFactor = comp.ratio * 0.24;
     const beliefThreshold = 0.42;
     const believeScore = clamp01(trustFactor + compFactor + msg.confidence * 0.14 - conflictPenalty - lieSuspectPenalty - msg.distortionLevel * 0.15);
-    const canProcessContent = comp.status === 'partial' || comp.status === 'general_meaning' || comp.status === 'detailed' || comp.status === 'misconstrued';
     const believed = canProcessContent && believeScore >= beliefThreshold;
 
     if (believed) rc.telemetry.messagesBelieved += 1;
@@ -1351,21 +1877,40 @@ export function emitSemanticMessage(
       if (msg.distortionLevel > 0.08) rc.telemetry.rumorDistortions += 1;
     }
 
+    // Subjective speaker label in listener's memory (NO omniscient speaker.name leak if stranger!)
+    const speakerKnownDisplay = getKnownDisplayNameFor(lActor.knownPersons, speaker.id);
+    const memorySpeakerLabel = speakerKnownDisplay.knowsName ? speakerKnownDisplay.label : speakerKnownDisplay.label;
+
     // Pipeline step: Memory Integration
     let memoryUpdated = false;
     if (canProcessContent) {
-      pushNpcMemory(listener, state.tick, {
-        channel: msg.hopCount > 0 || msg.sourceKind === 'rumor' ? 'rumor' : 'social',
-        summary: believed ? `Услышал от ${speaker.name}: «${comp.heardTextRu}»` : `Сомневается в словах ${speaker.name}: «${comp.heardTextRu}»`,
-        objectiveEventId: msg.originEventId,
-        sourceId: speaker.id,
-        hopCount: msg.hopCount + 1,
-        confidence: believed ? believeScore : believeScore * 0.45,
-        emotionalCharge: msg.emotionTone === 'alarmed' || msg.emotionTone === 'fearful' ? -0.35 : msg.emotionTone === 'angry' ? -0.25 : 0.1,
-        salience: clamp01(0.35 + msg.urgency * 0.45),
-        location: { ...msg.location },
-        mutated: msg.distortionLevel > 0.08 || comp.status === 'partial' || comp.status === 'misconstrued',
-      });
+      pushNpcMemory(
+        listener,
+        state.tick,
+        {
+          channel: msg.hopCount > 0 || msg.sourceKind === 'rumor' ? 'rumor' : 'social',
+          summary: believed
+            ? `Услышал от ${memorySpeakerLabel}: «${comp.heardTextRu}»`
+            : `Сомневается в словах ${memorySpeakerLabel}: «${comp.heardTextRu}»`,
+          objectiveEventId: msg.originEventId,
+          sourceId: speaker.id,
+          hopCount: msg.hopCount + 1,
+          confidence: believed ? believeScore : believeScore * 0.45,
+          emotionalCharge:
+            msg.emotionTone === 'alarmed' || msg.emotionTone === 'fearful'
+              ? -0.35
+              : msg.emotionTone === 'angry' || msg.emotionTone === 'mocking'
+                ? -0.28
+                : msg.emotionTone === 'joyful' || msg.emotionTone === 'warm'
+                  ? 0.28
+                  : 0.1,
+          salience: clamp01(0.35 + msg.urgency * 0.45 + (attGate.nameMatched ? 0.2 : 0)),
+          location: { ...msg.location },
+          mutated: msg.distortionLevel > 0.08 || comp.status === 'partial' || comp.status === 'misconstrued',
+          relatedActorIds: [speaker.id],
+        },
+        state.ablation?.memoryEnabled !== false,
+      );
       memoryUpdated = true;
       rc.telemetry.memoryUpdates += 1;
     }
@@ -1400,33 +1945,94 @@ export function emitSemanticMessage(
       applyMemeExposure(rc, listener, lActor, msg.memeRefId, speaker.id, believeScore, state.tick);
     }
 
-    // DialecticField / RZX Limbic & PFC update
+    // DialecticField / RZX Limbic & PFC update via typed CognitiveSignals + real IntentProposal arbitration!
     let threatDelta = 0;
     let valenceDelta = 0;
     let planRevised = false;
+    const limbicOn = state.ablation?.rzxLimbicEnabled !== false;
     if (believed && canProcessContent) {
       const rzx = listener.rzx;
       if (msg.emotionTone === 'alarmed' || msg.emotionTone === 'fearful' || msg.category === 'army_alert' || msg.speechAct === 'warn') {
         threatDelta = clamp01(0.18 * believeScore * (0.6 + msg.urgency * 0.6));
-        rzx.limbic.threat = clamp01(rzx.limbic.threat + threatDelta);
-        rzx.limbic.arousal = clamp01(rzx.limbic.arousal + threatDelta * 0.7);
         valenceDelta = -threatDelta * 0.4;
-        rzx.limbic.valence = clamp11(rzx.limbic.valence + valenceDelta);
+        ingestCognitiveSignal(
+          listener,
+          {
+            kind: 'SocialWarningReceived',
+            sourceId: speaker.id,
+            sourceModule: 'relationalCommunication',
+            intensity: clamp01(threatDelta * 2.4),
+            confidence: believeScore,
+            threatHint: threatDelta,
+            arousalHint: threatDelta * 0.7,
+            valenceHint: valenceDelta,
+            contextTag: `warn:${msg.category}`,
+            tick: state.tick,
+          },
+          limbicOn,
+        );
         if (threatDelta > 0.08) {
           rc.telemetry.warningsImpactedBehavior += 1;
           if (rzx.sharedIntent.actionKind === 'forage' || rzx.sharedIntent.actionKind === 'haul') {
-            planRevised = true;
-            rc.telemetry.plansRevised += 1;
-            rc.telemetry.actionChanges += 1;
+            // Submit a real cognitive revision proposal — planRevised is true ONLY when the brain actually revises its intent!
+            const revisedAction = rzx.limbic.threat > 0.58 ? 'withdraw' : 'observe';
+            const decision = requestNpcDirective(state, listener, {
+              proposerModule: 'relationalCommunication',
+              actionKind: revisedAction,
+              intentCategory: revisedAction === 'withdraw' ? 'retreat' : 'explore',
+              goal: `Пересмотр плана после предупреждения от ${speaker.name}`,
+              targetId: speaker.id,
+              urgency: clamp01(0.55 + threatDelta),
+              priority: clamp01(0.58 + believeScore * 0.25),
+              risk: 0.15,
+              confidence: believeScore,
+              expectedOutcome: 0.72,
+              interruptible: true,
+              motivationBasis: `social-warning:${msg.id}`,
+              origin: 'social',
+            });
+            if (decision.accepted) {
+              planRevised = true;
+              rc.telemetry.plansRevised += 1;
+              rc.telemetry.actionChanges += 1;
+            }
           }
         }
       } else if (msg.emotionTone === 'warm' || msg.speechAct === 'praise') {
         valenceDelta = 0.14 * believeScore;
-        rzx.limbic.valence = clamp11(rzx.limbic.valence + valenceDelta);
+        ingestCognitiveSignal(
+          listener,
+          {
+            kind: 'PositiveInteractionExperienced',
+            sourceId: speaker.id,
+            sourceModule: 'relationalCommunication',
+            intensity: clamp01(valenceDelta * 3),
+            confidence: believeScore,
+            valenceHint: valenceDelta,
+            opportunityHint: 0.12 * believeScore,
+            contextTag: `praise:${msg.speechAct}`,
+            tick: state.tick,
+          },
+          limbicOn,
+        );
       } else if (msg.emotionTone === 'angry' || msg.speechAct === 'accuse') {
         valenceDelta = -0.16 * believeScore;
-        rzx.limbic.valence = clamp11(rzx.limbic.valence + valenceDelta);
-        rzx.limbic.arousal = clamp01(rzx.limbic.arousal + 0.12);
+        ingestCognitiveSignal(
+          listener,
+          {
+            kind: 'ConflictObserved',
+            sourceId: speaker.id,
+            sourceModule: 'relationalCommunication',
+            intensity: clamp01(0.35 + believeScore * 0.35),
+            confidence: believeScore,
+            valenceHint: valenceDelta,
+            arousalHint: 0.14,
+            threatHint: 0.1 * believeScore,
+            contextTag: `conflict-speech:${msg.speechAct}`,
+            tick: state.tick,
+          },
+          limbicOn,
+        );
       }
       if (msg.dominantToken && rzx.tokens[msg.dominantToken]) {
         rzx.tokens[msg.dominantToken].activation = clamp01(rzx.tokens[msg.dominantToken].activation + 0.08 * believeScore);
@@ -1453,7 +2059,123 @@ export function emitSemanticMessage(
       if (accepted) {
         rc.telemetry.cardSelectionChanges += 1;
         if (msg.speechAct === 'invite') rc.telemetry.invitationsAccepted += 1;
-        joinOrCreateJointPlan(rc, speaker, listener, msg, state.tick);
+        const plan = joinOrCreateJointPlan(rc, speaker, listener, msg, state.tick);
+        // Route JointPlan participation through BOTH participants' unified Intent Arbitrator!
+        requestNpcDirective(state, listener, {
+          proposerModule: 'jointPlan',
+          actionKind: card?.category === 'social' ? 'converse' : card?.category === 'craft' ? 'build' : 'haul',
+          intentCategory: 'social',
+          goal: `Совместный план: ${plan.goalRu}`,
+          targetId: speaker.id,
+          targetPos: { ...plan.location },
+          cardId: plan.cardId,
+          jointPlanId: plan.id,
+          urgency: 0.54,
+          priority: 0.62,
+          risk: cardRisk,
+          confidence: evalScore,
+          expectedOutcome: 0.72,
+          expectedDurationTicks: 32,
+          interruptible: true,
+          motivationBasis: `joint-plan:${plan.id}`,
+          origin: 'social',
+        });
+      }
+    }
+
+    // Full UCOL Speech -> HESOL Emotional Reaction -> RZX Feedback integration (strictly gated by ablation flags!)
+    let hesolReactionKind: string | undefined;
+    if (
+      canProcessContent &&
+      state.ablation?.hesolEnabled !== false &&
+      state.ablation?.ucolSpeechRzxFeedbackEnabled !== false
+    ) {
+      const spSpeech = msg.speechAct;
+      const baseInt = clamp01(0.28 + comp.ratio * 0.32 + msg.urgency * 0.22);
+      if (spSpeech === 'praise' || spSpeech === 'compliment' || spSpeech === 'thank') {
+        const rx = triggerEmotionalReaction(state, listener, {
+          kind: spSpeech === 'thank' ? 'warmth' : believed ? 'joy' : 'amusement',
+          intensity: baseInt * (believed ? 1 : 0.55),
+          origin: `speech:${spSpeech}`,
+          targetId: speaker.id,
+          reinforceEnduring: believed ? 'belonging' : undefined,
+        });
+        hesolReactionKind = rx?.kind;
+      } else if (spSpeech === 'apologize') {
+        const rx = triggerEmotionalReaction(state, listener, {
+          kind: believed ? 'relief' : 'irritation',
+          intensity: baseInt * 0.9,
+          origin: 'speech:apologize',
+          targetId: speaker.id,
+          attenuateEnduring: believed ? 'resentment' : undefined,
+        });
+        hesolReactionKind = rx?.kind;
+      } else if (spSpeech === 'joke' || spSpeech === 'tease') {
+        const hostileRel = rel.resentment > 0.35 || rel.irritation > 0.45;
+        const rx = triggerEmotionalReaction(state, listener, {
+          kind: hostileRel ? 'irritation' : 'amusement',
+          intensity: baseInt * 0.85,
+          origin: `speech:${spSpeech}`,
+          targetId: speaker.id,
+        });
+        hesolReactionKind = rx?.kind;
+      } else if (spSpeech === 'insult' || spSpeech === 'mock' || spSpeech === 'accuse' || spSpeech === 'threaten') {
+        const rx = triggerEmotionalReaction(state, listener, {
+          kind: spSpeech === 'threaten' ? 'fear' : spSpeech === 'mock' ? 'embarrassment' : 'offense',
+          blendedWith: 'anger',
+          intensity: clamp01(baseInt + 0.14),
+          origin: `speech:${spSpeech}`,
+          targetId: speaker.id,
+          reinforceEnduring: 'resentment',
+        });
+        hesolReactionKind = rx?.kind;
+      } else if (spSpeech === 'warn' || msg.category === 'army_alert') {
+        if (believed) {
+          const rx = triggerEmotionalReaction(state, listener, {
+            kind: msg.urgency > 0.72 ? 'fear' : 'anxiety',
+            intensity: clamp01(baseInt + msg.urgency * 0.2),
+            origin: `speech:warn`,
+            targetId: speaker.id,
+          });
+          hesolReactionKind = rx?.kind;
+        }
+      } else if (spSpeech === 'comfort' || spSpeech === 'reassure') {
+        const rx = triggerEmotionalReaction(state, listener, {
+          kind: 'relief',
+          blendedWith: 'gratitude',
+          intensity: baseInt * 0.88,
+          origin: `speech:${spSpeech}`,
+          targetId: speaker.id,
+          attenuateEnduring: 'prolonged_anxiety',
+        });
+        hesolReactionKind = rx?.kind;
+      } else if (spSpeech === 'introduce_self' || spSpeech === 'greet_by_name' || spSpeech === 'greet') {
+        const rx = triggerEmotionalReaction(state, listener, {
+          kind: 'warmth',
+          intensity: baseInt * 0.65,
+          origin: `speech:${spSpeech}`,
+          targetId: speaker.id,
+        });
+        hesolReactionKind = rx?.kind;
+      } else if (msg.emotionTone === 'joyful') {
+        const rx = triggerEmotionalReaction(state, listener, {
+          kind: 'joy',
+          intensity: baseInt * 0.7,
+          origin: 'speech:joyful',
+          targetId: speaker.id,
+        });
+        hesolReactionKind = rx?.kind;
+      } else if (msg.emotionTone === 'sad' || spSpeech === 'lament') {
+        const rx = triggerEmotionalReaction(state, listener, {
+          kind: rel.trust > 0.45 ? 'tenderness' : 'sadness',
+          intensity: baseInt * 0.65,
+          origin: 'speech:lament',
+          targetId: speaker.id,
+        });
+        hesolReactionKind = rx?.kind;
+      }
+      if (hesolReactionKind) {
+        rc.telemetry.hesolSpeechReactions = (rc.telemetry.hesolSpeechReactions ?? 0) + 1;
       }
     }
 
@@ -1503,6 +2225,13 @@ export function emitSemanticMessage(
           : `Сомнение (${Math.round(believeScore * 100)}%): низкое доверие/разборчивость`,
       cardProposalEvaluated,
       rzxDelta: { threatDelta, valenceDelta, planRevised, memoryUpdated },
+      nameMatched: attGate.nameMatched,
+      attentionScore: attGate.attentionScore,
+      attended: attGate.attended,
+      recognizedSpeakerName: speakerKnownDisplay.knowsName ? speakerKnownDisplay.label : undefined,
+      hesolReactionKind,
+      crowdOverloaded: acoustics.overloaded,
+      crowdNoise: acoustics.crowdNoise,
     };
 
     reports.push(report);
@@ -1510,6 +2239,13 @@ export function emitSemanticMessage(
     if (rc.reports.length > 360) rc.reports.splice(0, rc.reports.length - 360);
     lActor.receivedReports.push(report);
     if (lActor.receivedReports.length > 36) lActor.receivedReports.splice(0, lActor.receivedReports.length - 36);
+  }
+
+  if (anyOverloadThisBroadcast) {
+    rc.telemetry.aoeOverloadEvents = (rc.telemetry.aoeOverloadEvents ?? 0) + 1;
+  }
+  if (matchedNameListenerIds.length >= 2) {
+    rc.telemetry.nameCallMultiResponses = (rc.telemetry.nameCallMultiResponses ?? 0) + 1;
   }
 
   // Group conversation tracking (local radius, NO shared global mind!)
@@ -1534,7 +2270,16 @@ export function emitSemanticMessage(
   rc.telemetry.cpuMsTotal += dtMs;
   rc.telemetry.lastTickCpuMs = dtMs;
 
-  return { message: msg, realizedRu, realizedEn, reports, rumorChain, lieRecord };
+  return {
+    message: msg,
+    realizedRu,
+    realizedEn,
+    reports,
+    rumorChain,
+    lieRecord,
+    volumePlan,
+    matchedNameListenerIds,
+  };
 }
 
 function updateCommRelationsOnSpeech(
@@ -1609,8 +2354,89 @@ function joinOrCreateJointPlan(
     plan.participantIds.push(joiner.id);
     plan.roles[joiner.id] = joiner.rzx.sharedIntent.actionKind === 'patrol' ? 'охрана' : 'содействие';
     plan.status = 'active';
+    plan.progress = plan.progress ?? 0;
+    plan.lastStepTick = tick;
   }
   return plan;
+}
+
+/**
+ * Executable JointPlan lifecycle: advances active joint plans based on real participant
+ * physical presence near plan.location, completes plans with FeedbackLoop + Meme practice,
+ * or cancels plans when participants disperse/expire (zero zombie plans!).
+ */
+export function stepJointPlans(state: WorldState): void {
+  if (!state.relationalComm) return;
+  const rc = ensureRelationalCommState(state);
+  if (rc.jointPlans.length === 0) return;
+  const byId = new Map(state.subjects.map((s) => [s.id, s]));
+
+  for (const plan of rc.jointPlans) {
+    if (plan.status !== 'forming' && plan.status !== 'active') continue;
+    const age = state.tick - plan.createdTick;
+    const aliveParticipants = plan.participantIds
+      .map((id) => byId.get(id))
+      .filter((s): s is Subject => Boolean(s && s.alive));
+
+    if (aliveParticipants.length < 2 && age > 28) {
+      plan.status = 'cancelled';
+      for (const p of aliveParticipants) {
+        commitExecutionFeedback(state, p, 0.65, 0.25, `Совместный план «${plan.goalRu}» распался`, {
+          outcomeKind: 'interrupted',
+          selfCaused: false,
+          externalFactor: 'partner_dispersed',
+          jointPlanId: plan.id,
+          cardId: plan.cardId,
+        });
+      }
+      continue;
+    }
+
+    const nearParticipants = aliveParticipants.filter((p) => dist2(p.pos, plan.location) <= 24);
+    if (nearParticipants.length >= 2) {
+      plan.status = 'active';
+      plan.progress = clamp01((plan.progress ?? 0) + 0.24 * Math.min(2, nearParticipants.length / 2));
+      plan.lastStepTick = state.tick;
+
+      if (plan.progress >= 1) {
+        plan.status = 'completed';
+        plan.completedTick = state.tick;
+        for (const p of nearParticipants) {
+          // Real positive social & cognitive feedback + meme application progression!
+          commitExecutionFeedback(state, p, 0.7, 0.9, `Совместный план «${plan.goalRu}» выполнен`, {
+            outcomeKind: 'success',
+            selfCaused: true,
+            actionKind: p.rzx.sharedIntent.actionKind,
+            intentCategory: 'social',
+            jointPlanId: plan.id,
+            cardId: plan.cardId,
+          });
+          recordMemeApplication(state, p, ['coop', 'mutual', 'social', plan.cardId ?? 'plan'], true);
+          for (const other of nearParticipants) {
+            if (other.id === p.id) continue;
+            const rel = p.relations[other.id];
+            if (rel) {
+              rel.trust = clamp01(rel.trust + 0.05);
+              rel.reliance = clamp01(rel.reliance + 0.05);
+              rel.sharedEvents += 1;
+              rel.lastInteractionTick = state.tick;
+            }
+          }
+        }
+      }
+    } else if (age > 75) {
+      plan.status = 'cancelled';
+      for (const p of aliveParticipants) {
+        commitExecutionFeedback(state, p, 0.65, 0.3, `Совместный план «${plan.goalRu}» истёк по времени`, {
+          outcomeKind: 'blocked',
+          selfCaused: false,
+          externalFactor: 'timeout_distance',
+          jointPlanId: plan.id,
+          cardId: plan.cardId,
+        });
+      }
+    }
+  }
 }
 
 function applyMemeExposure(
@@ -1930,8 +2756,8 @@ export function stepRelationalCommunication(state: WorldState, _dt: number): voi
         continue;
       }
 
-      // Share meme teaching occasionally
-      const meme = Object.values(actor.memes).find((m) => m.state === 'acquired' || m.state === 'mastered');
+      // Share meme teaching occasionally (also records real meme application for teacher!)
+      const meme = Object.values(actor.memes).find((m) => m.state === 'acquired' || m.state === 'practiced' || m.state === 'mastered');
       if (meme && talkRoll < 0.25) {
         emitSemanticMessage(state, sp, {
           category: 'meme_teaching',
@@ -1946,6 +2772,7 @@ export function stepRelationalCommunication(state: WorldState, _dt: number): voi
           summaryRu: `Запомни: ${meme.ruleRu}`,
           summaryEn: `Remember: ${meme.ruleEn}`,
         });
+        recordMemeApplication(state, sp, [meme.id, meme.tag], true);
         spokenThisTick += 1;
         continue;
       }
@@ -1971,22 +2798,46 @@ export function stepRelationalCommunication(state: WorldState, _dt: number): voi
         continue;
       }
 
+      // UCOL Acquaintance Protocol: when meeting a stranger nearby in calm conditions, naturally introduce self / ask name via AOE!
+      const knownNearest = actor.knownPersons[nearest.id];
+      if (!knownNearest?.knownName && d < 14 && talkRoll < 0.34) {
+        performIntroductionAct(state, sp, nearest, talkRoll < 0.2 ? 'introduce_self' : 'ask_name');
+        spokenThisTick += 1;
+        continue;
+      }
+
       // Default: explain current action & intent (complementing observation!)
       emitSemanticMessage(state, sp, {
         category: 'present_action',
         speechAct: 'explain',
-        style: d < 8 ? 'quiet' : 'normal',
+        intendedTargetIds: [nearest.id],
         emotionTone: sp.fatigue > 0.6 ? 'weary' : 'calm',
         urgency: 0.25,
         confidence: sp.rzx.sharedIntent.confidence,
         tags: ['действие', sp.rzx.sharedIntent.actionKind],
-        components: { actorId: sp.id, plannedAction: sp.rzx.sharedIntent.actionKind },
+        components: { actorId: sp.id, targetId: nearest.id, plannedAction: sp.rzx.sharedIntent.actionKind },
         summaryRu: `Сейчас выполняю: ${sp.rzx.sharedIntent.goal}.`,
         summaryEn: `Currently doing: ${sp.rzx.sharedIntent.actionKind}.`,
       });
       spokenThisTick += 1;
     }
   }
+
+  // UCOL Acoustic field maintenance (prune expired live acoustics & recover vocal fatigue smoothly)
+  if (rc.activeAcoustics.length > 0) {
+    rc.activeAcoustics = rc.activeAcoustics.filter((ev) => ev.expiresTick >= state.tick);
+  }
+  for (const actor of Object.values(rc.actors)) {
+    if (actor.voiceHabits && actor.voiceHabits.vocalFatigue > 0) {
+      actor.voiceHabits.vocalFatigue = Math.max(0, actor.voiceHabits.vocalFatigue - 0.015);
+    }
+  }
+
+  // UCOL Pending Response resolution, adaptive hearing belief calibration, silence retry & gesture fallback!
+  stepPendingResponsesAndAdaptation(state);
+
+  // Advance executable JointPlans lifecycle
+  stepJointPlans(state);
 
   // Reconstructive memory & belief decay
   if (runDecay) {
@@ -2012,6 +2863,290 @@ export function stepRelationalCommunication(state: WorldState, _dt: number): voi
   const dtMs = nowMs() - t0;
   rc.telemetry.cpuMsTotal += dtMs;
   rc.telemetry.lastTickCpuMs = dtMs;
+}
+
+// === 11B. UCOL Social Names, Acquaintance, Duplicate-Name Callout & Silence Adaptation ===
+
+export type IntroductionActKind =
+  | 'introduce_self'
+  | 'ask_name'
+  | 'give_name'
+  | 'repeat_name'
+  | 'clarify_name'
+  | 'greet_by_name'
+  | 'address_stranger'
+  | 'introduce_third_party'
+  | 'give_nickname'
+  | 'correct_misheard_name';
+
+export function performIntroductionAct(
+  state: WorldState,
+  speaker: Subject,
+  target: Subject,
+  actKind: IntroductionActKind,
+  opts?: {
+    thirdParty?: Subject;
+    nickname?: string;
+    style?: SpeechStyle;
+    ambientNoiseOverride?: number;
+    replyToMessageId?: string;
+  },
+): BroadcastResult {
+  const rc = ensureRelationalCommState(state);
+  const spActor = ensureActorCommState(rc, speaker);
+  const knownTarget = getKnownDisplayNameFor(spActor.knownPersons, target.id);
+
+  let introducedName: string | undefined;
+  let introducedPersonId: string | undefined;
+  let calledName: string | undefined;
+  let summaryRu = '';
+  let summaryEn = '';
+
+  switch (actKind) {
+    case 'introduce_self':
+    case 'give_name':
+    case 'repeat_name':
+    case 'clarify_name':
+    case 'correct_misheard_name':
+      introducedName = speaker.name;
+      introducedPersonId = speaker.id;
+      summaryRu =
+        actKind === 'repeat_name' || actKind === 'clarify_name'
+          ? `Повторяю: меня зовут ${speaker.name}!`
+          : actKind === 'correct_misheard_name'
+            ? `Нет, я не так зовусь — меня зовут ${speaker.name}.`
+            : `Будем знакомы, меня зовут ${speaker.name}.`;
+      summaryEn = `My name is ${speaker.name}.`;
+      break;
+    case 'ask_name':
+      summaryRu = 'Мы ещё не знакомы — как тебя звать?';
+      summaryEn = 'We have not met — what is your name?';
+      break;
+    case 'greet_by_name':
+      calledName = knownTarget.knowsName ? knownTarget.label : undefined;
+      summaryRu = calledName ? `Здравствуй, ${calledName}!` : 'Здравствуй, путник!';
+      summaryEn = calledName ? `Hello, ${calledName}!` : 'Hello, traveler!';
+      break;
+    case 'address_stranger':
+      summaryRu = 'Эй, незнакомец, минутку!';
+      summaryEn = 'Hey stranger, a moment!';
+      break;
+    case 'introduce_third_party': {
+      const tp = opts?.thirdParty;
+      const tpKnown = tp ? getKnownDisplayNameFor(spActor.knownPersons, tp.id) : undefined;
+      introducedName = tp ? (tpKnown?.knowsName ? tpKnown.label : tp.name) : undefined;
+      introducedPersonId = tp?.id;
+      summaryRu = introducedName ? `Познакомься, это ${introducedName}.` : 'Познакомься с нашим спутником.';
+      summaryEn = introducedName ? `Meet ${introducedName}.` : 'Meet our companion.';
+      break;
+    }
+    case 'give_nickname':
+      summaryRu = `Буду звать тебя «${opts?.nickname ?? 'Приятель'}»!`;
+      summaryEn = `I will call you "${opts?.nickname ?? 'Friend'}"!`;
+      break;
+  }
+
+  return emitSemanticMessage(state, speaker, {
+    category: 'social_acquaintance',
+    speechAct: actKind,
+    style: opts?.style,
+    intendedTargetIds: [target.id],
+    calledName,
+    emotionTone: actKind === 'correct_misheard_name' ? 'skeptical' : 'warm',
+    urgency: actKind === 'repeat_name' || actKind === 'clarify_name' ? 0.52 : 0.34,
+    confidence: 0.85,
+    tags: ['знакомство', 'имя', actKind],
+    components: {
+      actorId: speaker.id,
+      targetId: target.id,
+      introducedName,
+      introducedPersonId,
+      calledName,
+      nickname: opts?.nickname,
+      replyToMessageId: opts?.replyToMessageId,
+    },
+    summaryRu,
+    summaryEn,
+    ambientNoiseOverride: opts?.ambientNoiseOverride,
+    expectResponse: actKind === 'introduce_self' || actKind === 'ask_name' || actKind === 'address_stranger',
+  });
+}
+
+/**
+ * Spatial AOE call-out by name ("Эй, Алекс!"):
+ * Broadcasts physically in space; ALL listeners in AOE who share that name or nickname
+ * match & attend independently (zero direct target ID teleportation!).
+ */
+export function callOutByName(
+  state: WorldState,
+  speaker: Subject,
+  calledName: string,
+  intendedTargetId?: string,
+  opts?: {
+    style?: SpeechStyle;
+    ambientNoiseOverride?: number;
+    urgency?: number;
+  },
+): BroadcastResult {
+  return emitSemanticMessage(state, speaker, {
+    category: 'social_acquaintance',
+    speechAct: 'call_out',
+    style: opts?.style,
+    intendedTargetIds: intendedTargetId ? [intendedTargetId] : undefined,
+    calledName,
+    emotionTone: (opts?.urgency ?? 0.5) > 0.7 ? 'alarmed' : 'warm',
+    urgency: opts?.urgency ?? 0.56,
+    confidence: 0.82,
+    tags: ['оклик', 'имя', calledName.toLowerCase()],
+    components: {
+      actorId: speaker.id,
+      targetId: intendedTargetId,
+      calledName,
+    },
+    summaryRu: `Эй, ${calledName}! Подойди сюда!`,
+    summaryEn: `Hey, ${calledName}! Over here!`,
+    ambientNoiseOverride: opts?.ambientNoiseOverride,
+    expectResponse: true,
+  });
+}
+
+/**
+ * Resolves expired PendingResponseTrackers:
+ * - If no reply arrived: updates speaker's subjective belief about target's hearing acuity downward,
+ *   retries louder (up to vocal ceiling), approaches target physically, falls back to gestures under
+ *   crowd overload/vocal fatigue, or feels mild offense/irritation if clearly close and ignored.
+ */
+export function stepPendingResponsesAndAdaptation(state: WorldState): void {
+  const rc = ensureRelationalCommState(state);
+  const byId = new Map<string, Subject>();
+  for (const s of state.subjects) {
+    if (s.alive) byId.set(s.id, s);
+  }
+
+  for (const spActor of Object.values(rc.actors)) {
+    if (!spActor.pendingResponses || spActor.pendingResponses.length === 0) continue;
+    const speaker = byId.get(spActor.npcId);
+    if (!speaker) continue;
+
+    for (const tr of spActor.pendingResponses) {
+      if (tr.resolved || state.tick < tr.deadlineTick) continue;
+
+      if (tr.observedResponderIds.length > 0) {
+        tr.resolved = true;
+        if (!tr.resolution) {
+          tr.resolution =
+            tr.observedResponderIds.length >= 2
+              ? 'multiple_replied'
+              : tr.intendedTargetId && tr.observedResponderIds[0] !== tr.intendedTargetId
+                ? 'wrong_person_replied'
+                : 'expected_replied';
+        }
+        continue;
+      }
+
+      // Silence / no observed response!
+      const intended = tr.intendedTargetId ? byId.get(tr.intendedTargetId) : undefined;
+      if (intended) {
+        const rec = getOrCreatePersonRecord(spActor.knownPersons, spActor.voiceHabits, intended.id, state.tick);
+        rec.failedAudibilityCount += 1;
+        const d = dist2(speaker.pos, intended.pos);
+
+        // Speaker adapts belief about target's hearing acuity downward (never reads true acuity!)
+        if (d > 5 || spActor.voiceHabits.ownHearingAcuity > 0.85) {
+          rec.assumedHearingAcuity = Math.max(0.32, Number((rec.assumedHearingAcuity - 0.14).toFixed(3)));
+          rec.hearingEstimateConfidence = clamp01(rec.hearingEstimateConfidence + 0.15);
+          // Sharp-hearing speaker who repeatedly fails to be heard also gently raises baseline habit!
+          if (spActor.voiceHabits.baselineVolumeBias < 0.05) {
+            spActor.voiceHabits.baselineVolumeBias = Number(Math.min(0.25, spActor.voiceHabits.baselineVolumeBias + 0.05).toFixed(3));
+            spActor.voiceHabits.adaptationCount += 1;
+          }
+        }
+
+        const crowd = computeCrowdAcousticField(state, rc.activeAcoustics, speaker.pos, speaker.id);
+        const ceiling = computeEffectiveVocalCeiling(speaker, spActor.voiceHabits);
+
+        if (tr.retryCount < 1 && d <= 36 && ceiling >= 0.52 && !crowd.overloaded) {
+          // Retry louder via adaptive volume!
+          tr.retryCount += 1;
+          tr.deadlineTick = state.tick + 12;
+          rc.telemetry.silenceRetries = (rc.telemetry.silenceRetries ?? 0) + 1;
+          emitSemanticMessage(state, speaker, {
+            category: 'social_acquaintance',
+            speechAct: tr.calledName ? 'call_out' : 'clarify',
+            intendedTargetIds: [intended.id],
+            calledName: tr.calledName,
+            retryCount: tr.retryCount,
+            urgency: 0.68,
+            confidence: 0.8,
+            tags: ['повтор', 'громче'],
+            components: { actorId: speaker.id, targetId: intended.id, calledName: tr.calledName },
+            summaryRu: tr.calledName ? `${tr.calledName}, ты меня слышишь?!` : 'Повторяю громче — слышишь меня?',
+            summaryEn: tr.calledName ? `${tr.calledName}, can you hear me?!` : 'Repeating louder — can you hear me?',
+            expectResponse: false,
+          });
+          continue;
+        }
+
+        if (crowd.overloaded || ceiling < 0.55) {
+          // Too loud / voice exhausted -> switch to nonverbal gesture & approach!
+          tr.resolved = true;
+          tr.resolution = 'gesture_fallback';
+          rc.telemetry.gestureFallbacks = (rc.telemetry.gestureFallbacks ?? 0) + 1;
+          speaker.rzx.sharedIntent.gesture = 'beckon';
+          if (speaker.rzx.hesol) {
+            speaker.rzx.hesol.nonverbal.gestureIntent = 'wave';
+            speaker.rzx.hesol.nonverbal.posture = 'approaching';
+          }
+          requestNpcDirective(state, speaker, {
+            proposerModule: 'ucol:gestureFallback',
+            actionKind: 'converse',
+            intentCategory: 'communicate',
+            targetId: intended.id,
+            targetPos: { ...intended.pos },
+            priority: 0.64,
+            expectedOutcome: 0.65,
+            risk: 0.08,
+            reasonRu: 'слишком шумно — подхожу ближе и машу рукой',
+          });
+        } else if (d > 10) {
+          tr.resolved = true;
+          tr.resolution = 'approaching_retry';
+          requestNpcDirective(state, speaker, {
+            proposerModule: 'ucol:approachForSpeech',
+            actionKind: 'converse',
+            intentCategory: 'communicate',
+            targetId: intended.id,
+            targetPos: { ...intended.pos },
+            priority: 0.62,
+            expectedOutcome: 0.68,
+            risk: 0.08,
+            reasonRu: 'собеседник не расслышал — подхожу ближе',
+          });
+        } else {
+          // Close distance + quiet environment + still no response -> interpreted as being ignored!
+          tr.resolved = true;
+          tr.resolution = 'no_response_silence';
+          rec.ignoredCount += 1;
+          if (state.ablation?.hesolEnabled !== false) {
+            triggerEmotionalReaction(state, speaker, {
+              kind: rec.ignoredCount >= 2 ? 'offense' : 'irritation',
+              intensity: clamp01(0.28 + rec.ignoredCount * 0.14),
+              origin: 'ucol:ignored_by_addressee',
+              targetId: intended.id,
+            });
+          }
+        }
+      } else {
+        tr.resolved = true;
+        tr.resolution = 'no_response_silence';
+      }
+    }
+
+    // Keep only recent/active trackers
+    spActor.pendingResponses = spActor.pendingResponses.filter(
+      (tr) => !tr.resolved || state.tick - tr.sentTick <= 36,
+    );
+  }
 }
 
 // === 12. Diagnostics & Information Inspector Queries ===
@@ -2093,3 +3228,233 @@ export function traceMessageLineage(
   const reports = rc.reports.filter((r) => r.messageId === messageId);
   return { message, worldEvent, rumorChain, lieRecord, reports };
 }
+
+/**
+ * Execute ANY of the 34 Communication NPC Action Cards (comm_*) through REAL
+ * relationalCommunication mechanics: acoustic semantic broadcasts, belief retelling,
+ * lie exposure, knowledge sharing, JointPlan creation, and relation updates.
+ */
+export function executeCommunicationCard(
+  state: WorldState,
+  card: NpcActionCardDefinition,
+  actor: Subject,
+  hub: SettlementHub,
+  partner?: Subject,
+): { outcome: 'completed' | 'partial' | 'blocked'; summary: string; targetId?: string } {
+  const rc = ensureRelationalCommState(state);
+  const id = card.id;
+  const listener =
+    partner ??
+    state.subjects.find(
+      (s) => s.alive && s.id !== actor.id && Math.hypot(s.pos.x - actor.pos.x, s.pos.z - actor.pos.z) <= 65,
+    );
+  if (!listener) {
+    return { outcome: 'blocked', summary: `${actor.name}: рядом нет собеседника для «${card.name}»` };
+  }
+
+  const spState = ensureActorCommState(rc, actor);
+  const lState = ensureActorCommState(rc, listener);
+  const rel = getOrCreateCommRelation(lState, actor.id, state.tick);
+
+  // 1. Joint plan / cooperation offers create real executable JointPlans!
+  if (id === 'comm_invite_join' || id === 'comm_propose_joint_action' || id === 'comm_offer_cooperation') {
+    const alreadyInPlan = rc.jointPlans.some(
+      (p) => (p.status === 'forming' || p.status === 'active' || p.status === 'proposed') && p.participantIds.includes(actor.id),
+    );
+    const targetDisp = getKnownDisplayNameFor(spState.knownPersons, listener.id);
+    const msg = emitSemanticMessage(state, actor, {
+      category: 'card_proposal',
+      speechAct: id === 'comm_invite_join' ? 'invite' : 'propose',
+      intendedTargetIds: [listener.id],
+      calledName: targetDisp.knowsName ? targetDisp.label : undefined,
+      urgency: 0.48,
+      confidence: clamp01(actor.rzx.sharedIntent.confidence),
+      cardRefId: card.id,
+      tags: ['кооперация', 'план', card.memeTag],
+      components: { actorId: actor.id, targetId: listener.id, plannedAction: actor.rzx.sharedIntent.goal },
+      summaryRu: targetDisp.knowsName ? `${targetDisp.label}, предлагаю: ${card.name}` : `Предлагаю совместное дело: ${card.name}`,
+      summaryEn: `Proposing cooperation: ${card.id}`,
+    });
+    if (!alreadyInPlan && rel.trust >= 0.32 && rc.jointPlans.length < 36) {
+      rc.jointPlans.push({
+        id: nextCommId(rc, 'jp'),
+        goalRu: `${card.name}: ${actor.rzx.sharedIntent.goal || hub.name}`,
+        initiatorId: actor.id,
+        participantIds: [actor.id, listener.id],
+        roles: { [actor.id]: 'инициатор', [listener.id]: 'участник' },
+        location: { x: (actor.pos.x + listener.pos.x) * 0.5, z: (actor.pos.z + listener.pos.z) * 0.5 },
+        createdTick: state.tick,
+        status: 'forming',
+        progress: 0,
+      });
+    }
+    return {
+      outcome: msg.reports.length > 0 ? 'completed' : 'partial',
+      summary: `Предложение сотрудничества «${card.name}» услышано (${msg.reports.length})`,
+      targetId: listener.id,
+    };
+  }
+
+  // 2. Deception / Lie / Exaggeration / False rumor / Frame / Feint
+  if (
+    id === 'comm_lie' ||
+    id === 'comm_exaggerate' ||
+    id === 'comm_withhold_detail' ||
+    id === 'comm_deflect_attention' ||
+    id === 'comm_plant_false_rumor' ||
+    id === 'comm_frame_other' ||
+    id === 'comm_feint_intent' ||
+    id === 'comm_leverage_info'
+  ) {
+    const isBlatantLie = id === 'comm_lie' || id === 'comm_plant_false_rumor' || id === 'comm_frame_other' || id === 'comm_feint_intent';
+    const act: SpeechActKind =
+      id === 'comm_exaggerate'
+        ? 'exaggerate'
+        : id === 'comm_withhold_detail' || id === 'comm_deflect_attention'
+          ? 'withhold'
+          : isBlatantLie
+            ? 'lie'
+            : 'persuade';
+    const targetDisp = getKnownDisplayNameFor(spState.knownPersons, listener.id);
+    const res = emitSemanticMessage(state, actor, {
+      category: id === 'comm_plant_false_rumor' ? 'diplomacy_gossip' : 'future_intent',
+      speechAct: act,
+      intendedTargetIds: [listener.id],
+      calledName: targetDisp.knowsName ? targetDisp.label : undefined,
+      urgency: 0.45,
+      confidence: 0.72,
+      isLie: isBlatantLie,
+      claimedValue: `deception:${id}:${state.tick}`,
+      tags: ['обман', card.memeTag],
+      components: { actorId: actor.id, targetId: listener.id },
+      summaryRu: targetDisp.knowsName ? `${targetDisp.label}, послушай: ${card.name}` : `Послушай: ${card.name}`,
+      summaryEn: `${act}: ${id}`,
+    });
+    return {
+      outcome: res.reports.length > 0 ? 'completed' : 'partial',
+      summary: `Искажённая передача «${card.name}» (${res.reports.length} слушателей)`,
+      targetId: listener.id,
+    };
+  }
+
+  // 3. Verification / Clarification / Lie exposure
+  if (id === 'comm_verify_claim' || id === 'comm_clarify_info' || id === 'comm_ask_explanation' || id === 'comm_request_confirm' || id === 'comm_ask_secret') {
+    const unexposed = rc.lies.find((l) => !l.exposed && (l.victimIds.includes(actor.id) || l.liarId === listener.id));
+    if (unexposed && (id === 'comm_verify_claim' || id === 'comm_clarify_info')) {
+      exposeLie(state, unexposed.liarId, unexposed.factKey, actor.id, `Проверка сведений (${card.name})`);
+    }
+    const targetDisp = getKnownDisplayNameFor(spState.knownPersons, listener.id);
+    const res = emitSemanticMessage(state, actor, {
+      category: 'knowledge_discovery',
+      speechAct: 'ask',
+      intendedTargetIds: [listener.id],
+      calledName: targetDisp.knowsName ? targetDisp.label : undefined,
+      urgency: 0.4,
+      confidence: 0.7,
+      tags: ['проверка', card.memeTag],
+      components: { actorId: actor.id, targetId: listener.id },
+      summaryRu: targetDisp.knowsName ? `${targetDisp.label}, уточни сведения (${card.name})` : `Уточни сведения (${card.name})`,
+      summaryEn: `Verify claim: ${id}`,
+    });
+    return {
+      outcome: res.reports.length > 0 ? 'completed' : 'partial',
+      summary: `Проверка сведений «${card.name}»${unexposed ? ' (ложь раскрыта)' : ''}`,
+      targetId: listener.id,
+    };
+  }
+
+  // 4. Rumor spreading via retellBelief if speaker holds a belief
+  if (id === 'comm_spread_rumor') {
+    const bel = spState.beliefs[0];
+    if (bel) {
+      const rt = retellBelief(state, actor, bel);
+      return {
+        outcome: rt && rt.reports.length > 0 ? 'completed' : 'partial',
+        summary: `Слух пересказан (${rt?.reports.length ?? 0} слушателей)`,
+        targetId: listener.id,
+      };
+    }
+  }
+
+  // 5. Knowledge / past memory transfer — STRICTLY via UCOL AOE emission (ZERO direct encodeMemory bypass!)
+  if (id === 'comm_share_knowledge' || id === 'comm_tell_past' || id === 'comm_tell_event' || id === 'comm_share_observation') {
+    const latestMem = actor.memories[actor.memories.length - 1];
+    const sharedText = latestMem
+      ? latestMem.summary
+      : `Делюсь наблюдением у «${hub.name}».`;
+    const res = emitSemanticMessage(state, actor, {
+      category: id === 'comm_tell_past' || id === 'comm_tell_event' ? 'past_event' : 'knowledge_discovery',
+      speechAct: 'tell',
+      intendedTargetIds: [listener.id],
+      originEventId: latestMem?.objectiveEventId,
+      originatorId: latestMem?.sourceId ?? actor.id,
+      hopCount: latestMem ? latestMem.hopCount + 1 : 0,
+      sourceKind: latestMem ? 'secondhand_report' : 'direct_observation',
+      urgency: 0.36,
+      confidence: clamp01((latestMem?.confidence ?? 0.68) * 0.9),
+      tags: ['знание', card.memeTag],
+      components: { actorId: actor.id, targetId: listener.id, hubId: hub.id },
+      summaryRu: sharedText,
+      summaryEn: `${actor.name}: ${id}`,
+    });
+    return {
+      outcome: res.reports.length > 0 ? 'completed' : 'partial',
+      summary: `Сведения произнесены в AOE («${card.name}», услышали: ${res.reports.length})`,
+      targetId: listener.id,
+    };
+  }
+
+  // 6. Warnings, accusations, praise, persuasion, refusal, distrust, help requests, announcements
+  // STRICTLY via UCOL AOE emission (ZERO direct ingestCognitiveSignal or direct relation mutation bypasses!)
+  const speechAct: SpeechActKind =
+    id === 'comm_report_danger' || id === 'comm_warn_risk' || id === 'comm_caution'
+      ? 'warn'
+      : id === 'comm_accuse' || id === 'comm_complain'
+        ? 'accuse'
+        : id === 'comm_praise'
+          ? 'praise'
+          : id === 'comm_persuade'
+            ? 'persuade'
+            : id === 'comm_refuse_cooperation' || id === 'comm_express_distrust'
+              ? 'refuse'
+              : id === 'comm_ask_help'
+                ? 'ask'
+                : id === 'comm_explain_motive' || id === 'comm_report_action'
+                  ? 'explain'
+                  : 'tell';
+  const category: MessageCategory =
+    speechAct === 'warn'
+      ? 'army_alert'
+      : id === 'comm_announce_plan'
+        ? 'future_intent'
+        : id === 'comm_ask_help'
+          ? 'request_offer'
+          : 'present_action';
+  const knownTarget = getKnownDisplayNameFor(spState.knownPersons, listener.id);
+  const res = emitSemanticMessage(state, actor, {
+    category,
+    speechAct,
+    intendedTargetIds: [listener.id],
+    calledName: knownTarget.knowsName ? knownTarget.label : undefined,
+    emotionTone:
+      speechAct === 'warn'
+        ? 'alarmed'
+        : speechAct === 'praise'
+          ? 'warm'
+          : speechAct === 'accuse' || id === 'comm_express_distrust'
+            ? 'angry'
+            : 'neutral',
+    urgency: speechAct === 'warn' ? 0.85 : 0.42,
+    confidence: clamp01(0.55 + actor.rzx.sharedIntent.confidence * 0.35),
+    tags: [speechAct, card.memeTag],
+    components: { actorId: actor.id, targetId: listener.id, plannedAction: actor.rzx.sharedIntent.actionKind },
+    summaryRu: knownTarget.knowsName ? `${knownTarget.label}: ${card.name}` : `${card.name}`,
+    summaryEn: `${speechAct}: ${id}`,
+  });
+  return {
+    outcome: res.reports.length > 0 ? 'completed' : 'partial',
+    summary: `Речевой акт «${card.name}» услышан в AOE (${res.reports.length})`,
+    targetId: listener.id,
+  };
+}
+

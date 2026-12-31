@@ -13,9 +13,16 @@
 
 import type { SpeciesId, Subject, Vec2, WorldState } from './types';
 import {
+  encodeMemory,
+  ingestCognitiveSignal,
+  requestNpcDirective,
+  triggerEmergencyReflex,
+} from './brainCore';
+import {
   computeNpcCarriedWeight,
   ensureSettlementEconomy,
 } from './settlementEconomy';
+import { ensureMaterialCultureState } from './materialCulture';
 import {
   RESOURCE_CATALOG,
   type EconomyResourceId,
@@ -559,23 +566,27 @@ export function recordCargoMemory(
   if (co.cargoMemories[npc.id].length > 16) co.cargoMemories[npc.id].shift();
 
   // Mirror into genuine RZX episodic memory so PFC/Mirror/FeedbackLoop see it!
-  npc.memories.push({
-    id: `mem-cargo-${state.nextId++}`,
-    tick: state.tick,
-    channel: source === 'rumor' ? 'rumor' : 'episodic',
-    summary:
-      source === 'self_drop'
-        ? `Оставил ${cargo.amount} ${cargo.material} возле (${Math.round(perceivedPos.x)}, ${Math.round(perceivedPos.z)}): ${cargo.reason}.`
-        : `Заметил груз (${cargo.material} ~${rec.approxAmount}, владелец: ${ownerKind}) возле (${Math.round(perceivedPos.x)}, ${Math.round(perceivedPos.z)}).`,
-    sourceId: source === 'self_drop' ? npc.id : cargo.originalCarrierId ?? cargo.id,
-    hopCount: source === 'rumor' ? 1 : 0,
-    confidence: rec.confidence,
-    emotionalCharge: source === 'self_drop' ? -0.35 : 0.15,
-    salience: source === 'self_drop' ? 0.86 : 0.58,
-    location: { ...perceivedPos },
-    mutated: errMag > 10,
-    objectiveEventId: causeIds?.[0],
-  });
+  encodeMemory(
+    npc,
+    {
+      tick: state.tick,
+      channel: source === 'rumor' ? 'rumor' : 'episodic',
+      summary:
+        source === 'self_drop'
+          ? `Оставил ${cargo.amount} ${cargo.material} возле (${Math.round(perceivedPos.x)}, ${Math.round(perceivedPos.z)}): ${cargo.reason}.`
+          : `Заметил груз (${cargo.material} ~${rec.approxAmount}, владелец: ${ownerKind}) возле (${Math.round(perceivedPos.x)}, ${Math.round(perceivedPos.z)}).`,
+      sourceId: source === 'self_drop' ? npc.id : cargo.originalCarrierId ?? cargo.id,
+      hopCount: source === 'rumor' ? 1 : 0,
+      confidence: rec.confidence,
+      emotionalCharge: source === 'self_drop' ? -0.35 : 0.15,
+      salience: source === 'self_drop' ? 0.86 : 0.58,
+      location: { ...perceivedPos },
+      mutated: errMag > 10,
+      objectiveEventId: causeIds?.[0],
+    },
+    state.ablation?.memoryEnabled !== false,
+    () => `mem-cargo-${state.nextId++}`,
+  );
   return rec;
 }
 
@@ -680,33 +691,249 @@ export function dropCargoToWorld(
 }
 
 /**
- * When an NPC dies, drop all physically carried grain/timber/stone/water from their inventory
- * onto the exact death coordinates (ZERO silent deletion or teleport to hub!).
+ * When an NPC dies, drop all physically carried grain/timber/stone/water/flour/cooked_food,
+ * active transfer lots, pack cargo, and physical inventory items onto the exact death coordinates
+ * (ZERO silent deletion, ZERO teleport to hub, ZERO duplicate drops!).
  */
 export function dropAllNpcCargoOnDeath(state: WorldState, npc: Subject, causeSummary: string): DroppedCargo[] {
   const se = ensureSettlementEconomy(state);
   const inv = se.inventories[npc.id];
   const created: DroppedCargo[] = [];
-  if (!inv) return created;
-  const materials: LotMaterial[] = ['grain', 'timber', 'stone', 'flour', 'cooked_food', 'water'];
-  for (const mat of materials) {
-    const amt = inv.resources[mat as EconomyResourceId] ?? 0;
-    if (amt >= 0.25) {
-      created.push(
-        dropCargoToWorld(state, {
-          carrier: npc,
-          material: mat,
-          amount: amt,
-          pos: { ...npc.pos },
-          ownerId: npc.id,
-          ownerHubId: npc.homeHubId,
-          ownerFactionId: npc.factionId,
-          reason: `погиб перевозчик (${causeSummary})`,
-        }),
-      );
+
+  // 1. Resolve any active in-transit ResourceTransferTasks owned by this carrier FIRST
+  //    so physicalEconomy.ts NEVER drops a duplicate copy on the next tick.
+  const pe = state.physicalEconomy;
+  if (pe?.transfers) {
+    for (const tr of pe.transfers) {
+      if (tr.status !== 'in_transit' || tr.carrierNpcId !== npc.id) continue;
+      const dropAmt = Number(tr.amount.toFixed(2));
+      tr.status = 'lost';
+      if (dropAmt >= 0.05) {
+        created.push(
+          dropCargoToWorld(state, {
+            lotId: tr.lotId,
+            carrier: npc,
+            material: tr.material,
+            amount: dropAmt,
+            pos: { ...npc.pos },
+            ownerId: npc.id,
+            ownerHubId: tr.hubId ?? npc.homeHubId,
+            ownerFactionId: npc.factionId,
+            reason: `погиб перевозчик (${causeSummary})`,
+          }),
+        );
+      }
     }
   }
+
+  // 2. Drop any remaining inventory resources (excluding anything already unloaded above)
+  const materials: LotMaterial[] = ['grain', 'timber', 'stone', 'flour', 'cooked_food', 'water'];
+  if (inv) {
+    for (const mat of materials) {
+      const amt = inv.resources[mat as EconomyResourceId] ?? 0;
+      if (amt >= 0.25) {
+        created.push(
+          dropCargoToWorld(state, {
+            carrier: npc,
+            material: mat,
+            amount: amt,
+            pos: { ...npc.pos },
+            ownerId: npc.id,
+            ownerHubId: npc.homeHubId,
+            ownerFactionId: npc.factionId,
+            reason: `погиб носитель (${causeSummary})`,
+          }),
+        );
+      }
+    }
+
+    // 3. Drop physical items (tools, weapons, backpacks, garments) to ground registry so they persist!
+    if (inv.items.length > 0) {
+      const mc = ensureMaterialCultureState(state);
+      for (const item of inv.items) {
+        item.lifecycleState = 'lost';
+        mc.droppedItems.push({
+          dropId: `drop-death-${state.nextId++}`,
+          item,
+          pos: { ...npc.pos },
+          droppedByNpcId: npc.id,
+          droppedTick: state.tick,
+          hubId: npc.homeHubId,
+          reasonRu: `утрачено при гибели (${causeSummary})`,
+          status: 'on_ground',
+        });
+      }
+      inv.items = [];
+      inv.equipment = {};
+    }
+  }
+
+  // 4. Drop any legacy/expedition pack goods carried on npc.pack & zero pack
+  if (npc.pack) {
+    for (const pk of ['grain', 'timber', 'stone', 'water'] as const) {
+      const pAmt = npc.pack[pk] ?? 0;
+      if (pAmt >= 0.25) {
+        created.push(
+          dropCargoToWorld(state, {
+            material: pk,
+            amount: Number(pAmt.toFixed(2)),
+            pos: { ...npc.pos },
+            ownerId: npc.id,
+            ownerHubId: npc.homeHubId,
+            ownerFactionId: npc.factionId,
+            reason: `поклажа погибшего (${causeSummary})`,
+          }),
+        );
+      }
+      npc.pack[pk] = 0;
+    }
+    npc.pack.tools = 0;
+  }
+
   return created;
+}
+
+/**
+ * Unified death state finalizer called by EVERY death pathway (metabolism, combat, raids,
+ * executions, old age, hostility, undead hazards). Guarantees zero ghost tasks, zero stuck
+ * transports, zero active animations on dead actors, zero dual-location cargo, and clean
+ * leadership/army pruning.
+ */
+export function finalizeNpcDeathCleanup(state: WorldState, npc: Subject, causeSummary: string): DroppedCargo[] {
+  npc.alive = false;
+  npc.integrity = 0;
+  npc.vel = { x: 0, z: 0 };
+  npc.targetPos = undefined;
+  npc.detainedUntilTick = undefined;
+  npc.detainedAtHubId = undefined;
+  npc.escortedByGuardId = undefined;
+  npc.expeditionId = undefined;
+  npc.talkPulse = 0;
+
+  const dropped = dropAllNpcCargoOnDeath(state, npc, causeSummary);
+
+  // Release any physical economy tasks & tree/rock reservations immediately
+  const pe = state.physicalEconomy;
+  if (pe) {
+    for (const t of pe.farmTasks) {
+      if (t.assignedNpcId === npc.id && (t.status === 'pending' || t.status === 'in_progress')) {
+        t.status = 'failed';
+      }
+    }
+    for (const t of pe.harvestTasks) {
+      if (t.assignedNpcId === npc.id && t.status === 'in_progress') {
+        t.status = 'failed';
+      }
+    }
+    for (const t of pe.treeTasks) {
+      if (t.assignedNpcId === npc.id && t.status === 'in_progress') {
+        t.status = 'failed';
+        const tree = pe.trees.find((tr) => tr.id === t.treeId);
+        if (tree && tree.reservedByNpcId === npc.id) tree.reservedByNpcId = undefined;
+      }
+    }
+    for (const t of pe.stoneTasks) {
+      if (t.assignedNpcId === npc.id && t.status === 'in_progress') {
+        t.status = 'failed';
+        const rock = pe.rocks.find((rk) => rk.id === t.rockId);
+        if (rock && rock.reservedByNpcId === npc.id) rock.reservedByNpcId = undefined;
+      }
+    }
+  }
+
+  // Unbind piloted carts & barges so transports never keep driving under a dead pilot
+  if (npc.pilotingTransportId) {
+    for (const c of state.carts ?? []) {
+      if (c.driverId === npc.id) {
+        c.driverId = undefined;
+        c.status = 'unmanned';
+      }
+    }
+    for (const b of state.barges ?? []) {
+      if (b.captainId === npc.id) {
+        b.captainId = undefined;
+        b.status = 'unmanned';
+      }
+    }
+    npc.pilotingTransportId = undefined;
+  }
+
+  // Interrupt any active card animations belonging to the deceased NPC
+  if (Array.isArray(state.activeNpcAnimations)) {
+    for (const a of state.activeNpcAnimations) {
+      if (a.actorId === npc.id) a.outcome = 'interrupted';
+    }
+  }
+
+  // Prune deceased NPC from fractional armies immediately
+  const pa = state.politicsAndArmies as
+    | {
+        npcToArmyId?: Record<string, string>;
+        armies?: Array<{ memberIds: string[]; commandNodes?: Array<{ memberIds: string[] }> }>;
+      }
+    | undefined;
+  if (pa?.npcToArmyId?.[npc.id]) {
+    delete pa.npcToArmyId[npc.id];
+    for (const arm of pa.armies ?? []) {
+      arm.memberIds = arm.memberIds.filter((id) => id !== npc.id);
+      for (const cn of arm.commandNodes ?? []) {
+        cn.memberIds = cn.memberIds.filter((id) => id !== npc.id);
+      }
+    }
+  }
+
+  // Clear hub leadership pointer if deceased was the hub leader
+  for (const h of state.hubs ?? []) {
+    if (h.leaderId === npc.id) {
+      h.leaderId = undefined;
+    }
+  }
+
+  // Prune deceased NPC from active expeditions so dead members never keep marching
+  for (const exp of state.expeditions ?? []) {
+    if (Array.isArray(exp.memberIds) && exp.memberIds.includes(npc.id)) {
+      exp.memberIds = exp.memberIds.filter((id) => id !== npc.id);
+    }
+  }
+
+  // Idempotently ensure a physical CorpseEntity exists for every dead NPC (matches registerCorpseFromDeath schema)
+  if (!Array.isArray(state.corpses)) state.corpses = [];
+  if (!state.corpses.some((c) => c.characterId === npc.id)) {
+    const corpseId = `corpse-${state.nextId++}`;
+    const isAlreadySkeletal = npc.undeadForm === 'skeleton';
+    state.corpses.push({
+      id: corpseId,
+      characterId: npc.id,
+      characterName: npc.name,
+      formerFactionId: npc.factionId ?? 'faction-player',
+      species: npc.species ?? 'human',
+      pos: { ...npc.pos },
+      deathTick: state.tick,
+      causeOfDeath: causeSummary,
+      bodyState: isAlreadySkeletal ? 'SKELETAL_REMAINS' : 'FRESH_CORPSE',
+      integrity: 1,
+      boneQuality: npc.species === 'orc' ? 0.95 : npc.species === 'elf' ? 0.85 : 0.8,
+      fleshAmount: isAlreadySkeletal ? 0 : npc.species === 'orc' ? 1.0 : npc.species === 'elf' ? 0.65 : 0.8,
+      lastStateChangeTick: state.tick,
+      nextDecayCheckTick: state.tick + 120,
+      inventorySnapshot: { grain: 0, timber: 0, stone: 0, water: 0, tools: 0 },
+      history: [{ tick: state.tick, event: `Смерть: ${causeSummary}` }],
+    });
+    npc.bodyId = corpseId;
+    if (!npc.deathInfo) {
+      npc.deathInfo = {
+        cause: causeSummary,
+        tick: state.tick,
+        pos: { ...npc.pos },
+        formerFactionId: npc.factionId ?? 'faction-player',
+        formerSpecies: npc.species ?? 'human',
+        formerHomeHubId: npc.homeHubId,
+        postDeathLog: [{ tick: state.tick, action: `Тело образовано (${isAlreadySkeletal ? 'SKELETAL_REMAINS' : 'FRESH_CORPSE'})` }],
+      };
+    }
+  }
+
+  return dropped;
 }
 
 // ============================================================================
@@ -899,19 +1126,23 @@ export function applyForeignCargoInteraction(
         rel.trust = clamp01(rel.trust - 0.28);
         rel.wariness = clamp01(rel.wariness + 0.34);
       }
-      w.memories.push({
-        id: `mem-theft-${state.nextId++}`,
-        tick: state.tick,
-        channel: 'episodic',
-        summary: `Видел, как ${npc.name} забрал чужой груз (${cargo.material}: ${taken}).`,
-        sourceId: npc.id,
-        hopCount: 0,
-        confidence: 0.9,
-        emotionalCharge: -0.5,
-        salience: 0.85,
-        location: { ...cargo.pos },
-        mutated: false,
-      });
+      encodeMemory(
+        w,
+        {
+          tick: state.tick,
+          channel: 'episodic',
+          summary: `Видел, как ${npc.name} забрал чужой груз (${cargo.material}: ${taken}).`,
+          sourceId: npc.id,
+          hopCount: 0,
+          confidence: 0.9,
+          emotionalCharge: -0.5,
+          salience: 0.85,
+          location: { ...cargo.pos },
+          mutated: false,
+        },
+        state.ablation?.memoryEnabled !== false,
+        () => `mem-theft-${state.nextId++}`,
+      );
       co.telemetry.theftsDiscoveredCount += 1;
     }
     return { decision, perceivedOwner, note: `${decision === 'steal' ? 'украдено' : 'присвоено'} ${taken}` };
@@ -938,7 +1169,20 @@ export function applyForeignCargoInteraction(
     reason: decision === 'return_to_owner' ? `подобрано для возврата (${npc.name})` : `несёт на склад (${npc.name})`,
   });
   const home = state.hubs.find((h) => h.id === (cargo.originalOwnerHubId ?? npc.homeHubId));
-  if (home) npc.targetPos = { ...home.pos };
+  if (home) {
+    requestNpcDirective(state, npc, {
+      proposerModule: 'physicalCargo:returnCargo',
+      actionKind: 'haul',
+      intentCategory: 'logistics',
+      targetId: home.id,
+      targetPos: { ...home.pos },
+      priority: 0.78,
+      expectedOutcome: 0.8,
+      risk: 0.14,
+      reasonRu: decision === 'return_to_owner' ? 'возврат найденного груза' : 'доставка груза на склад',
+      forceOnCrisisReflex: true,
+    });
+  }
   cargo.history.push({ tick: state.tick, actorId: npc.id, action: decision, note: `${npc.name} забрал ${taken} ${cargo.material} для передачи` });
   return { decision, perceivedOwner, note: `${decision} (${taken})` };
 }
@@ -1088,7 +1332,19 @@ export function stepPhysicalCargoAndOwnership(state: WorldState, dt: number): vo
       if (!enemyNear) continue;
 
       const threatVal = clamp01((enemyNear.species === 'undead' ? 0.78 : 0.55) + (1 - npc.integrity) * 0.25);
-      npc.rzx.limbic.threat = clamp01(Math.max(npc.rzx.limbic.threat, threatVal));
+      ingestCognitiveSignal(
+        npc,
+        {
+          kind: 'ThreatCue',
+          tick: state.tick,
+          intensity: threatVal,
+          valence: -0.5,
+          sourceId: enemyNear.id,
+          location: { ...enemyNear.pos },
+          summary: `Опасность при переноске груза (${enemyNear.name})`,
+        },
+        state.ablation?.rzxLimbicEnabled !== false,
+      );
       const allyNear = alive.find((o) => o.id !== npc.id && o.factionId === npc.factionId && dist2(o.pos, npc.pos) <= 22);
       const decision = evaluateCargoDangerResponse(state, npc, threatVal, allyNear, Math.min(1, carriedAny / 6));
 
@@ -1108,7 +1364,9 @@ export function stepPhysicalCargoAndOwnership(state: WorldState, dt: number): vo
           reason: `замечена угроза (${enemyNear.name}, ${enemyNear.species ?? 'human'})`,
         });
         const home = state.hubs.find((h) => h.id === npc.homeHubId);
-        if (home) npc.targetPos = { ...home.pos };
+        if (home) {
+          triggerEmergencyReflex(state, npc, 'physicalCargo:dropAndFlee', 'withdraw', 'retreat', { ...home.pos }, 'сбросил груз и отступает от угрозы');
+        }
       } else if (decision === 'transfer_to_ally' && allyNear) {
         const cap = getNpcFreeCarryAmount(state, allyNear, mainMat);
         const moveAmt = Math.min(mainAmt, cap.maxAmount);
@@ -1119,7 +1377,9 @@ export function stepPhysicalCargoAndOwnership(state: WorldState, dt: number): vo
         }
       } else if (decision === 'hold_and_run') {
         const home = state.hubs.find((h) => h.id === npc.homeHubId);
-        if (home) npc.targetPos = { ...home.pos };
+        if (home) {
+          triggerEmergencyReflex(state, npc, 'physicalCargo:holdAndRun', 'withdraw', 'retreat', { ...home.pos }, 'отход домой с грузом');
+        }
       }
       // stand_and_fight keeps cargo & lets normal combat resolve!
     }
@@ -1157,22 +1417,37 @@ export function stepPhysicalCargoAndOwnership(state: WorldState, dt: number): vo
           } else {
             pendingMem.verifiedAbsent = true;
             co.telemetry.cargoMemoryMisses += 1;
-            npc.memories.push({
-              id: `mem-miss-${state.nextId++}`,
-              tick: state.tick,
-              channel: 'episodic',
-              summary: `Проверил место памяти для ${pendingMem.material}, но груза там не оказалось.`,
-              sourceId: npc.id,
-              hopCount: 0,
-              confidence: 0.9,
-              emotionalCharge: -0.3,
-              salience: 0.72,
-              location: { ...pendingMem.perceivedPos },
-              mutated: false,
-            });
+            encodeMemory(
+              npc,
+              {
+                tick: state.tick,
+                channel: 'episodic',
+                summary: `Проверил место памяти для ${pendingMem.material}, но груза там не оказалось.`,
+                sourceId: npc.id,
+                hopCount: 0,
+                confidence: 0.9,
+                emotionalCharge: -0.3,
+                salience: 0.72,
+                location: { ...pendingMem.perceivedPos },
+                mutated: false,
+              },
+              state.ablation?.memoryEnabled !== false,
+              () => `mem-miss-${state.nextId++}`,
+            );
           }
         } else if (dMem <= 160 && !npc.expeditionId) {
-          npc.targetPos = { ...pendingMem.perceivedPos };
+          requestNpcDirective(state, npc, {
+            proposerModule: 'physicalCargo:recoverMemory',
+            actionKind: 'haul',
+            intentCategory: 'logistics',
+            targetId: pendingMem.cargoId,
+            targetPos: { ...pendingMem.perceivedPos },
+            priority: 0.72,
+            expectedOutcome: 0.68,
+            risk: 0.18,
+            reasonRu: `возврат по памяти за грузом (${pendingMem.material})`,
+            forceOnCrisisReflex: true,
+          });
         }
       }
 
@@ -1213,9 +1488,22 @@ export function stepPhysicalCargoAndOwnership(state: WorldState, dt: number): vo
         co.telemetry.rescueCompletedCount += 1;
         reason = `передано ${give} зерна`;
       } else if (decision === 'help_wounded' || decision === 'cover_retreat') {
-        helper.targetPos = decision === 'cover_retreat' ? { ...threatNear[0].pos } : { ...wounded.pos };
+        requestNpcDirective(state, helper, {
+          proposerModule: 'physicalCargo:allyRescue',
+          actionKind: decision === 'cover_retreat' ? 'patrol' : 'converse',
+          intentCategory: decision === 'cover_retreat' ? 'defend' : 'rescue',
+          targetId: wounded.id,
+          targetPos: decision === 'cover_retreat' ? { ...threatNear[0].pos } : { ...wounded.pos },
+          priority: 0.88,
+          expectedOutcome: 0.7,
+          risk: 0.38,
+          reasonRu: decision === 'cover_retreat' ? 'прикрытие отхода союзника' : 'помощь раненому союзнику',
+          forceOnCrisisReflex: true,
+        });
         const home = state.hubs.find((h) => h.id === wounded.homeHubId);
-        if (home) wounded.targetPos = { ...home.pos };
+        if (home) {
+          triggerEmergencyReflex(state, wounded, 'physicalCargo:woundedRetreat', 'withdraw', 'retreat', { ...home.pos }, 'эвакуация раненого домой');
+        }
         wounded.integrity = clamp01(wounded.integrity + 0.04);
         co.telemetry.rescueCompletedCount += 1;
         reason = decision === 'cover_retreat' ? 'прикрытие отхода' : 'помощь раненому союзнику';

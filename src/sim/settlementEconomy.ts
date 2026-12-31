@@ -16,6 +16,7 @@
  */
 
 import { hashString } from './rzx';
+import { ingestCognitiveSignal, requestNpcDirective } from './brainCore';
 import {
   BUILDING_CATALOG,
   ITEM_CATALOG,
@@ -1172,10 +1173,21 @@ export function issueAbstractRulerOrder(
   };
   se.rulerOrders.push(order);
 
-  // Shift RZX motivation of hub residents (does NOT directly spawn buildings!)
+  // Shift RZX motivation of hub residents through typed signals (does NOT directly spawn buildings!)
   for (const s of state.subjects) {
     if (s.alive && s.homeHubId === hubId) {
-      s.rzx.limbic.arousal = clamp01(s.rzx.limbic.arousal + 0.08 * urgency);
+      ingestCognitiveSignal(
+        s,
+        {
+          kind: 'AuthorityPressure',
+          tick: state.tick,
+          intensity: clamp01(0.32 * urgency),
+          valence: 0.08,
+          sourceId: hubId,
+          summary: `приказ правителя: ${ORDER_GOAL_LABELS[goal]}`,
+        },
+        state.ablation?.rzxLimbicEnabled !== false,
+      );
       s.rzx.prefrontal.focus = clamp01(s.rzx.prefrontal.focus + 0.06 * urgency);
     }
   }
@@ -1398,6 +1410,36 @@ export function chooseAutonomousBuildingProposal(
 // 6. MAIN STEP — PRODUCTION CHAINS, CONSTRUCTION, CANTEEN & NUTRITION
 // ============================================================================
 
+export function refundProjectReservedResources(state: WorldState, proj: ConstructionProject): number {
+  const se = ensureSettlementEconomy(state);
+  const hub = state.hubs.find((h) => h.id === proj.hubId);
+  const si = se.settlementInventories[proj.hubId];
+  let totalRefunded = 0;
+  for (const [resId, amt] of Object.entries(proj.availableResources)) {
+    const qty = Number((amt ?? 0).toFixed(2));
+    if (qty <= 0.001) continue;
+    const key = resId as EconomyResourceId;
+    if (si && hub) {
+      si.stocks[key] = Number(((si.stocks[key] ?? 0) + qty).toFixed(2));
+      totalRefunded += qty;
+    }
+    proj.availableResources[key] = 0;
+  }
+  if (hub && si && totalRefunded > 0) {
+    syncSettlementIntoHubStores(hub, si);
+    pushMatLog(se, {
+      tick: state.tick,
+      hubId: hub.id,
+      actorId: proj.organizerId,
+      kind: 'build',
+      resourceOrItem: 'timber',
+      amount: Number(totalRefunded.toFixed(2)),
+      note: `возврат неиспользованного резерва от «${proj.nameRu}»`,
+    });
+  }
+  return Number(totalRefunded.toFixed(2));
+}
+
 export function stepSettlementEconomy(state: WorldState, dt: number): void {
   if (!isSettlementEconomyEnabled(state)) return;
   const se = ensureSettlementEconomy(state);
@@ -1405,7 +1447,14 @@ export function stepSettlementEconomy(state: WorldState, dt: number): void {
 
   // 1. Progress active ConstructionProjects (strictly requires real materials + real tools!)
   for (const proj of se.projects) {
-    if (['operational', 'completed', 'abandoned', 'rejected', 'ruined'].includes(proj.status)) continue;
+    if (proj.status === 'abandoned' || proj.status === 'rejected') {
+      // Never delete reserved resources into the void when a project is cancelled/rejected!
+      if (proj.progress < 0.05 && Object.values(proj.availableResources).some((v) => (v ?? 0) > 0.05)) {
+        refundProjectReservedResources(state, proj);
+      }
+      continue;
+    }
+    if (['operational', 'completed', 'ruined'].includes(proj.status)) continue;
     const hub = hubById.get(proj.hubId);
     const si = se.settlementInventories[proj.hubId];
     if (!hub || !si) continue;
@@ -1424,10 +1473,12 @@ export function stepSettlementEconomy(state: WorldState, dt: number): void {
       continue;
     }
 
-    const actor = state.subjects.find((s) => s.alive && s.id === proj.organizerId) ?? state.subjects.find((s) => s.alive && s.homeHubId === proj.hubId);
+    const actor =
+      state.subjects.find((s) => s.alive && !s.expeditionId && !s.pilotingTransportId && s.id === proj.organizerId) ??
+      state.subjects.find((s) => s.alive && !s.expeditionId && !s.pilotingTransportId && s.homeHubId === proj.hubId);
     if (!actor) {
       proj.status = 'paused';
-      proj.pauseReason = 'нет живого организатора';
+      proj.pauseReason = 'нет свободного живого организатора';
       continue;
     }
 
@@ -1483,12 +1534,24 @@ export function stepSettlementEconomy(state: WorldState, dt: number): void {
       continue;
     }
 
-    // Enforce real physical worker presence near the construction site (ZERO remote progress, ZERO physics bypass!)
+    // Enforce real physical worker presence near the construction site (NEVER hijack active expedition members!)
     const presentWorkers = proj.participants
-      .map((id) => state.subjects.find((s) => s.id === id && s.alive))
+      .map((id) => state.subjects.find((s) => s.id === id && s.alive && !s.expeditionId && !s.pilotingTransportId))
       .filter((s): s is Subject => Boolean(s && dist2(s.pos, proj.location) <= 32));
     if (presentWorkers.length === 0 && dist2(actor.pos, proj.location) > 32) {
-      actor.targetPos = { ...proj.location };
+      if (!actor.expeditionId && !actor.pilotingTransportId) {
+        requestNpcDirective(state, actor, {
+          proposerModule: 'settlementEconomy:constructionApproach',
+          actionKind: 'build',
+          intentCategory: 'build',
+          targetId: proj.projectId,
+          targetPos: { ...proj.location },
+          priority: 0.72,
+          expectedOutcome: 0.8,
+          risk: 0.12,
+          reasonRu: `подход к стройплощадке «${proj.buildingType}»`,
+        });
+      }
       proj.status = 'site_preparation';
       proj.pauseReason = 'строитель направляется к площадке';
       continue;
@@ -1564,31 +1627,50 @@ export function stepSettlementEconomy(state: WorldState, dt: number): void {
         }
       }
 
-      // Canteen & food consumption check (§4.1: cooked_food > flour > raw grain, canteen limits service throughput!)
-      const living = state.subjects.filter((s) => s.alive && s.homeHubId === hub.id && (s.species ?? 'human') !== 'undead');
+      // Canteen & food consumption check (§4.1: cooked_food > flour > raw grain, strictly LOCAL proximity — ZERO remote telepathic eating!)
+      const living = state.subjects.filter(
+        (s) =>
+          s.alive &&
+          s.homeHubId === hub.id &&
+          (s.species ?? 'human') !== 'undead' &&
+          !s.expeditionId &&
+          !(s.detainedUntilTick && s.detainedUntilTick > state.tick) &&
+          dist2(s.pos, hub.pos) <= hub.radius + 16,
+      );
       const canteenCount = ops.filter((p) => p.buildingType === 'canteen').length;
       const canteenCapacity = canteenCount * (BUILDING_CATALOG.canteen.serviceCapacity ?? 12);
       let servedInCanteen = 0;
+      const survProfiles = (
+        state as unknown as { survivalState?: { profiles?: Record<string, { lastAteTick?: number }> } }
+      ).survivalState?.profiles;
 
       for (const npc of living) {
         if (npc.energy >= 0.72) continue;
+        let ateNow = false;
         if (si.stocks.cooked_food >= 0.5 && servedInCanteen < canteenCapacity) {
           si.stocks.cooked_food = Number((si.stocks.cooked_food - 0.5).toFixed(2));
           npc.energy = clamp01(npc.energy + 0.36); // highest efficiency (cooked + canteen)
           servedInCanteen++;
           se.telemetry.mealsServedCanteen += 1;
           se.telemetry.mealsEatenCooked += 1;
+          ateNow = true;
         } else if (si.stocks.cooked_food >= 0.5) {
           si.stocks.cooked_food = Number((si.stocks.cooked_food - 0.5).toFixed(2));
           npc.energy = clamp01(npc.energy + 0.24); // bottlenecked without canteen!
           se.telemetry.mealsEatenCooked += 1;
+          ateNow = true;
         } else if (si.stocks.flour >= 1.0) {
           si.stocks.flour = Number((si.stocks.flour - 1.0).toFixed(2));
           npc.energy = clamp01(npc.energy + 0.2); // milled flour (2× raw grain)
+          ateNow = true;
         } else if (si.stocks.grain >= 1.0) {
           si.stocks.grain = Number((si.stocks.grain - 1.0).toFixed(2));
           npc.energy = clamp01(npc.energy + 0.1); // raw grain without mill (50% efficiency!)
           se.telemetry.mealsEatenRaw += 1;
+          ateNow = true;
+        }
+        if (ateNow && survProfiles?.[npc.id]) {
+          survProfiles[npc.id].lastAteTick = state.tick;
         }
       }
 

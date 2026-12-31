@@ -18,6 +18,13 @@
 
 import { hashString } from './rzx';
 import {
+  encodeMemory,
+  ingestCognitiveSignal,
+  requestNpcDirective,
+  triggerEmergencyReflex,
+  updateActiveExecutionTarget,
+} from './brainCore';
+import {
   ensureCargoOwnershipState,
   recordDefenseIncident,
 } from './physicalCargoAndOwnership';
@@ -44,6 +51,12 @@ import {
   ensurePoliticsAndArmiesState,
   formFractionalArmy,
 } from './politicsAndArmies';
+import {
+  computeGazeAlignment,
+  computeNpcSensoryProfile,
+  evaluateLineOcclusion,
+  smoothSpatialDecay,
+} from './rzxPredictiveMotivation';
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 const dist2 = (a: Vec2, b: Vec2): number => Math.hypot(a.x - b.x, a.z - b.z);
@@ -717,7 +730,18 @@ export function infectFieldByUndead(
         status: 'traveling',
         createdTick: state.tick,
       });
-      undead.targetPos = { ...fi.pos };
+      requestNpcDirective(state, undead, {
+        proposerModule: 'worldAutonomy:fieldInfection',
+        actionKind: 'observe',
+        intentCategory: 'combat',
+        targetId: fieldId,
+        targetPos: { ...fi.pos },
+        priority: 0.78,
+        expectedOutcome: 0.72,
+        risk: 0.28,
+        reasonRu: 'заражение поля нежитью',
+        forceOnCrisisReflex: true,
+      });
     }
     return { ok: false, stage: fi.stage, reason: 'нежить направлена к полю (далеко для мгновенного заражения)' };
   }
@@ -817,19 +841,23 @@ export function convertExposedNpcToUndead(state: WorldState, npc: Subject, exp: 
   npc.energy = 1.0;
   npc.hydration = 1.0;
   npc.fatigue = 0.0;
-  npc.memories.push({
-    id: `mem-conv-${state.nextId++}`,
-    tick: state.tick,
-    channel: 'episodic',
-    summary: `Обращён заражением (${exp.source}) из «${exp.originalSpecies}» в нежить.`,
-    sourceId: npc.id,
-    hopCount: 0,
-    confidence: 1,
-    emotionalCharge: -0.9,
-    salience: 1.0,
-    location: { ...npc.pos },
-    mutated: false,
-  });
+  encodeMemory(
+    npc,
+    {
+      tick: state.tick,
+      channel: 'episodic',
+      summary: `Обращён заражением (${exp.source}) из «${exp.originalSpecies}» в нежить.`,
+      sourceId: npc.id,
+      hopCount: 0,
+      confidence: 1,
+      emotionalCharge: -0.9,
+      salience: 1.0,
+      location: { ...npc.pos },
+      mutated: false,
+    },
+    state.ablation?.memoryEnabled !== false,
+    () => `mem-conv-${state.nextId++}`,
+  );
   wa.telemetry.livingConvertedToUndead += 1;
   return true;
 }
@@ -923,7 +951,18 @@ function stepFieldInfections(state: WorldState, wa: WorldAutonomyState): void {
         status: 'traveling',
         createdTick: state.tick,
       });
-      undead.targetPos = { ...target.pos };
+      requestNpcDirective(state, undead, {
+        proposerModule: 'worldAutonomy:fieldSpread',
+        actionKind: 'observe',
+        intentCategory: 'combat',
+        targetId: target.fieldId,
+        targetPos: { ...target.pos },
+        priority: 0.78,
+        expectedOutcome: 0.72,
+        risk: 0.25,
+        reasonRu: 'поход нежити к полю для заражения',
+        forceOnCrisisReflex: true,
+      });
       if (wa.spreadTasks.filter((t) => t.status === 'traveling').length >= 6) break;
     }
   }
@@ -937,7 +976,7 @@ function stepFieldInfections(state: WorldState, wa: WorldAutonomyState): void {
       task.status = 'aborted';
       continue;
     }
-    undead.targetPos = { ...fi.pos };
+    updateActiveExecutionTarget(undead, { ...fi.pos }, fi.fieldId);
     if (dist2(undead.pos, fi.pos) <= 48) {
       infectFieldByUndead(state, undead, fi.fieldId, 0.42);
       task.status = 'completed';
@@ -1340,7 +1379,21 @@ export function dispatchPatrolMessenger(
     startedTick: state.tick,
   };
   const hub = state.hubs.find((h) => h.id === patrol.hubId);
-  if (hub) messenger.targetPos = { ...hub.pos };
+  if (hub) {
+    requestNpcDirective(state, messenger, {
+      proposerModule: 'worldAutonomy:patrolMessenger',
+      actionKind: 'deliver',
+      intentCategory: 'logistics',
+      targetId: hub.id,
+      targetPos: { ...hub.pos },
+      priority: 0.88,
+      expectedOutcome: 0.78,
+      risk: 0.2,
+      reasonRu: 'срочное донесение об угрозе',
+      interruptible: false,
+      forceOnCrisisReflex: true,
+    });
+  }
   wa.messengers.push(task);
   wa.telemetry.messengersSent += 1;
   return task;
@@ -1348,7 +1401,10 @@ export function dispatchPatrolMessenger(
 
 function triggerCrisisCouncil(state: WorldState, wa: WorldAutonomyState, msg: MessengerTask): CrisisResponse {
   const hub = state.hubs.find((h) => h.id === msg.targetHubId);
-  const residents = hub ? state.subjects.filter((s) => s.alive && s.homeHubId === hub.id) : [];
+  // Strictly local mobilization: council can only summon residents physically near the hub, NOT expeditionaries hundreds of meters away!
+  const residents = hub
+    ? state.subjects.filter((s) => s.alive && s.homeHubId === hub.id && !s.expeditionId && dist2(s.pos, hub.pos) <= 95)
+    : [];
   const advisors = residents.slice(0, 3);
   const proposedOptions = advisors.map((a, idx) => {
     const fear = a.rzx?.limbic?.threat ?? 0.3;
@@ -1391,46 +1447,99 @@ function triggerCrisisCouncil(state: WorldState, wa: WorldAutonomyState, msg: Me
           reason: wounded ? `тяжёлое ранение (${Math.round(npc.integrity * 100)}%)` : `низкая лояльность (${Math.round(loy * 100)}%) и страх`,
         });
         const home = hub;
-        if (home) npc.targetPos = { ...home.pos };
+        if (home) {
+          triggerEmergencyReflex(state, npc, 'worldAutonomy:crisisRefusal', 'withdraw', 'retreat', { ...home.pos }, 'отказ от боевого приказа — отход');
+        }
         continue;
       }
       joinedIds.push(npc.id);
-      npc.targetPos = { ...msg.payload.pos };
+      requestNpcDirective(state, npc, {
+        proposerModule: 'worldAutonomy:crisisCouncil',
+        actionKind: 'patrol',
+        intentCategory: 'defend',
+        targetPos: { ...msg.payload.pos },
+        priority: 0.86,
+        expectedOutcome: 0.68,
+        risk: 0.4,
+        reasonRu: `перехват угрозы по решению совета (${chosenOption})`,
+        forceOnCrisisReflex: true,
+      });
       npc.aggression = clamp01(Math.max(npc.aggression ?? 0.3, 0.62));
       if (npc.rzx?.prefrontal) npc.rzx.prefrontal.focus = clamp01(npc.rzx.prefrontal.focus + 0.14);
-      npc.memories.push({
-        id: `mem-cr-${state.nextId++}`,
-        tick: state.tick,
-        channel: 'episodic',
-        summary: `Совет направил на перехват угрозы (${msg.payload.strangerCount} чужаков).`,
-        sourceId: hub?.id ?? npc.id,
-        hopCount: 1,
-        confidence: 0.9,
-        emotionalCharge: -0.2,
-        salience: 0.82,
-        location: { ...msg.payload.pos },
-        mutated: false,
-      });
+      encodeMemory(
+        npc,
+        {
+          tick: state.tick,
+          channel: 'episodic',
+          summary: `Совет направил на перехват угрозы (${msg.payload.strangerCount} чужаков).`,
+          sourceId: hub?.id ?? npc.id,
+          hopCount: 1,
+          confidence: 0.9,
+          emotionalCharge: -0.2,
+          salience: 0.82,
+          location: { ...msg.payload.pos },
+          mutated: false,
+        },
+        state.ablation?.memoryEnabled !== false,
+        () => `mem-cr-${state.nextId++}`,
+      );
     } else if (chosenOption === 'shelter_peasants' && hub) {
       joinedIds.push(npc.id);
-      npc.targetPos = { x: hub.pos.x, z: hub.pos.z };
-      if (npc.rzx?.limbic) npc.rzx.limbic.threat = clamp01(npc.rzx.limbic.threat + 0.16);
-      npc.memories.push({
-        id: `mem-sh-${state.nextId++}`,
-        tick: state.tick,
-        channel: 'episodic',
-        summary: `Укрылся в «${hub.name}» по решению совета.`,
-        sourceId: hub.id,
-        hopCount: 1,
-        confidence: 0.9,
-        emotionalCharge: -0.35,
-        salience: 0.78,
-        location: { ...hub.pos },
-        mutated: false,
+      requestNpcDirective(state, npc, {
+        proposerModule: 'worldAutonomy:crisisShelter',
+        actionKind: 'seek-shelter',
+        intentCategory: 'shelter',
+        targetId: hub.id,
+        targetPos: { x: hub.pos.x, z: hub.pos.z },
+        priority: 0.88,
+        expectedOutcome: 0.82,
+        risk: 0.12,
+        reasonRu: `укрытие в «${hub.name}» по решению совета`,
+        forceOnCrisisReflex: true,
       });
+      ingestCognitiveSignal(
+        npc,
+        {
+          kind: 'ThreatCue',
+          tick: state.tick,
+          intensity: 0.45,
+          valence: -0.35,
+          sourceId: hub.id,
+          location: { ...hub.pos },
+          summary: `Тревога совета: укрыться в «${hub.name}»`,
+        },
+        state.ablation?.rzxLimbicEnabled !== false,
+      );
+      encodeMemory(
+        npc,
+        {
+          tick: state.tick,
+          channel: 'episodic',
+          summary: `Укрылся в «${hub.name}» по решению совета.`,
+          sourceId: hub.id,
+          hopCount: 1,
+          confidence: 0.9,
+          emotionalCharge: -0.35,
+          salience: 0.78,
+          location: { ...hub.pos },
+          mutated: false,
+        },
+        state.ablation?.memoryEnabled !== false,
+        () => `mem-sh-${state.nextId++}`,
+      );
     } else if (chosenOption === 'negotiate') {
       joinedIds.push(npc.id);
-      npc.targetPos = { ...msg.payload.pos };
+      requestNpcDirective(state, npc, {
+        proposerModule: 'worldAutonomy:crisisNegotiate',
+        actionKind: 'converse',
+        intentCategory: 'diplomatic',
+        targetPos: { ...msg.payload.pos },
+        priority: 0.78,
+        expectedOutcome: 0.65,
+        risk: 0.25,
+        reasonRu: 'переговоры по решению совета',
+        forceOnCrisisReflex: true,
+      });
       npc.aggression = clamp01(Math.min(npc.aggression ?? 0.25, 0.22));
     }
   }
@@ -1536,7 +1645,18 @@ function stepPatrolsAndMessengers(state: WorldState, wa: WorldAutonomyState): vo
       if (!wa.messengers.some((mt) => mt.messengerId === m.id && mt.status === 'traveling')) {
         const hasActiveConflict = wa.conflictIntents[m.id]?.intent === 'attack' || wa.conflictIntents[m.id]?.intent === 'flee' || wa.conflictIntents[m.id]?.intent === 'retreat';
         if (!hasActiveConflict) {
-          m.targetPos = { ...p.waypoints[p.currentWaypointIdx] };
+          requestNpcDirective(state, m, {
+            proposerModule: 'worldAutonomy:patrolRoute',
+            actionKind: 'patrol',
+            intentCategory: 'defend',
+            targetId: p.id,
+            targetPos: { ...p.waypoints[p.currentWaypointIdx] },
+            priority: 0.68,
+            expectedOutcome: 0.76,
+            risk: 0.18,
+            reasonRu: 'патрулирование границы',
+            forceOnCrisisReflex: true,
+          });
         }
       }
     }
@@ -1598,7 +1718,7 @@ function stepPatrolsAndMessengers(state: WorldState, wa: WorldAutonomyState): vo
       }
       continue;
     }
-    npc.targetPos = { ...hub.pos };
+    updateActiveExecutionTarget(npc, { ...hub.pos }, hub.id);
     if (dist2(npc.pos, hub.pos) <= hub.radius + 12) {
       mt.status = 'delivered';
       mt.deliveredTick = state.tick;
@@ -1621,41 +1741,88 @@ export function evaluateLocalConflictIntent(
   nearbyRadius = 42,
 ): LocalConflictIntent {
   const wa = ensureWorldAutonomyState(state);
-  const peers = state.subjects.filter((s) => s.alive && s.id !== actor.id && dist2(s.pos, actor.pos) <= nearbyRadius);
-  const allies = peers.filter((s) => s.factionId === actor.factionId);
-  const enemies = peers.filter((s) => s.factionId !== actor.factionId && ((s.aggression ?? 0) > 0.35 || (actor.relations[s.id]?.wariness ?? 0) > 0.5));
+  const profile = computeNpcSensoryProfile(state, actor);
+  const softScan = Math.max(nearbyRadius * 1.45, profile.visionRadius * 2.2, profile.hearingRadius * 2.2);
+
+  const perceivedAlliesList: Array<{ subj: Subject; strength: number; access: number }> = [];
+  const perceivedEnemiesList: Array<{ subj: Subject; strength: number; confidence: number; access: number; pull: number; dist: number }> = [];
+
+  for (const s of state.subjects) {
+    if (!s.alive || s.id === actor.id) continue;
+    const d = dist2(s.pos, actor.pos);
+    if (d > softScan) continue;
+
+    const occ = evaluateLineOcclusion(state, actor.pos, s.pos);
+    const gaze = computeGazeAlignment(actor, s.pos);
+    const loudness = (s.aggression ?? 0) > 0.55 || s.talkPulse > 0.2 ? 1.05 : 0.45;
+    const visStr = clamp01(
+      smoothSpatialDecay(d, Math.min(profile.visionRadius, nearbyRadius * 0.9), profile.visionExponent) *
+        gaze *
+        (0.25 + 0.75 * profile.lightingFactor) *
+        (1 - occ.visionOcclusion * 0.92),
+    );
+    const audStr = clamp01(
+      smoothSpatialDecay(d, Math.min(profile.hearingRadius, nearbyRadius * 0.95) * loudness, profile.hearingExponent) *
+        Math.min(1, loudness * 0.85) *
+        occ.audioTransmission *
+        (1 - profile.ambientNoise * 0.35),
+    );
+    const strength = clamp01(1 - (1 - visStr) * (1 - audStr));
+    if (strength < 0.12) continue;
+
+    const confidence = clamp01(Math.max(visStr * (1 - occ.visionOcclusion * 0.75), audStr * 0.72));
+    const access = smoothSpatialDecay(d * (1 + occ.visionOcclusion * 0.3), Math.max(12, nearbyRadius * 0.65), 1.6);
+
+    if (s.factionId === actor.factionId) {
+      perceivedAlliesList.push({ subj: s, strength, access });
+    } else if ((s.aggression ?? 0) > 0.35 || (actor.relations[s.id]?.wariness ?? 0) > 0.5) {
+      const pull = strength * (0.35 + 0.65 * access) * (0.5 + (s.aggression ?? 0.4) * 0.5);
+      perceivedEnemiesList.push({ subj: s, strength, confidence, access, pull, dist: d });
+    }
+  }
+
+  perceivedEnemiesList.sort((a, b) => b.pull - a.pull || a.dist - b.dist);
 
   const considered: ConflictIntentKind[] = ['observe', 'hold_distance', 'negotiate', 'retreat', 'attack', 'call_backup', 'flee'];
   let intent: ConflictIntentKind = 'observe';
   let dangerReason = 'угроз рядом нет';
   let targetId: string | undefined;
+  let targetConfidence = 0.5;
 
-  if (enemies.length > 0) {
-    const target = enemies[0];
-    targetId = target.id;
-    const ratio = (allies.length + 1) / Math.max(1, enemies.length);
-    const fear = actor.rzx?.limbic?.threat ?? 0.35;
-    const agg = actor.aggression ?? 0.35;
+  if (perceivedEnemiesList.length > 0) {
+    const top = perceivedEnemiesList[0];
+    targetId = top.subj.id;
+    targetConfidence = top.confidence;
+    const weightedAllies = perceivedAlliesList.reduce((acc, a) => acc + a.strength * (0.4 + 0.6 * a.access), 0);
+    const weightedEnemies = perceivedEnemiesList.reduce((acc, e) => acc + e.strength * (0.4 + 0.6 * e.access), 0);
+    const ratio = (weightedAllies + 1) / Math.max(0.45, weightedEnemies);
+    // Spatially-modulated subjective threat & engagement drive (smooth gradient with distance!)
+    const rawFear = actor.rzx?.limbic?.threat ?? 0.35;
+    const spatialFear = clamp01(rawFear * (0.42 + 0.58 * top.strength) + top.strength * (1 - top.confidence) * 0.12);
+    const agg = clamp01((actor.aggression ?? 0.35) * (0.45 + 0.55 * top.access));
     const wounded = actor.integrity < 0.38;
 
-    if (wounded && fear > 0.55) {
+    if (wounded && spatialFear > 0.45) {
       intent = 'flee';
-      dangerReason = `тяжёлое ранение (${Math.round(actor.integrity * 100)}%) и страх`;
-    } else if (ratio < 0.55 && fear > 0.45) {
-      intent = allies.length === 0 ? 'retreat' : 'call_backup';
-      dangerReason = `численное меньшинство (${allies.length + 1} против ${enemies.length})`;
-    } else if (agg >= 0.55 && ratio >= 0.75) {
+      dangerReason = `тяжёлое ранение (${Math.round(actor.integrity * 100)}%) и близкая угроза (d=${top.dist.toFixed(0)}м)`;
+    } else if (top.strength < 0.32 && top.confidence < 0.35) {
+      intent = 'observe';
+      dangerReason = `далёкий или неясный сигнал (d=${top.dist.toFixed(0)}м, ясн=${top.confidence.toFixed(2)})`;
+    } else if (ratio < 0.6 && spatialFear > 0.4) {
+      intent = weightedAllies < 0.5 ? 'retreat' : 'call_backup';
+      dangerReason = `невыгодное локальное соотношение сил (${(weightedAllies + 1).toFixed(1)} против ${weightedEnemies.toFixed(1)})`;
+    } else if (agg >= 0.46 && ratio >= 0.72 && top.access >= 0.25) {
       intent = 'attack';
-      dangerReason = `высокая враждебность (${Math.round(agg * 100)}%) и приемлемое соотношение сил`;
-    } else if (agg >= 0.36 && fear < 0.5) {
+      dangerReason = `высокая решимость (${Math.round(agg * 100)}%) и досягаемость цели (d=${top.dist.toFixed(0)}м)`;
+    } else if (agg >= 0.32 && spatialFear < 0.52 && top.strength >= 0.35) {
       intent = 'threaten';
-      dangerReason = 'напряжение с чужаками рядом';
-    } else if (fear < 0.6) {
+      dangerReason = `напряжение с чужаками (d=${top.dist.toFixed(0)}м)`;
+    } else if (spatialFear < 0.58) {
       intent = 'negotiate';
       dangerReason = 'стремление избежать боя';
     } else {
       intent = 'hold_distance';
-      dangerReason = 'настороженное наблюдение';
+      dangerReason = 'настороженное наблюдение на дистанции';
     }
   }
 
@@ -1664,18 +1831,21 @@ export function evaluateLocalConflictIntent(
     tick: state.tick,
     targetId,
     intent,
-    confidence: Number((0.45 + (actor.rzx?.prefrontal?.focus ?? 0.5) * 0.45).toFixed(2)),
-    perceivedAllies: allies.map((a) => a.id),
-    perceivedEnemies: enemies.map((e) => e.id),
-    saw: enemies.length > 0 ? `${enemies.length} враг(ов), ${allies.length} союзн.` : 'спокойно',
-    heard: 'локальные звуки',
+    confidence: Number(clamp01(0.25 + (actor.rzx?.prefrontal?.focus ?? 0.5) * 0.35 + targetConfidence * 0.4).toFixed(2)),
+    perceivedAllies: perceivedAlliesList.map((a) => a.subj.id),
+    perceivedEnemies: perceivedEnemiesList.map((e) => e.subj.id),
+    saw:
+      perceivedEnemiesList.length > 0
+        ? `${perceivedEnemiesList.length} враг(ов) [ближ. ${perceivedEnemiesList[0].dist.toFixed(0)}м], ${perceivedAlliesList.length} союзн.`
+        : 'спокойно',
+    heard: perceivedEnemiesList.some((e) => e.confidence < 0.4) ? 'приглушённые звуки за преградой/вдали' : 'локальные звуки',
     dangerReason,
     consideredActions: considered,
     communicatedTo: [],
     reactionsFromOthers: [],
     escalationLevel:
       intent === 'attack'
-        ? allies.length >= 2 ? 'organized_aggression' : 'brawl'
+        ? perceivedAlliesList.length >= 2 ? 'organized_aggression' : 'brawl'
         : intent === 'threaten'
           ? 'threat'
           : intent === 'negotiate'
@@ -1689,7 +1859,8 @@ export function evaluateLocalConflictIntent(
 
 /**
  * Emergent Intent Propagation: when one NPC shouts/attacks/retreats/negotiates,
- * nearby NPCs individually react based on trust, fear, obligations & RZX — NO global group_aggression!
+ * nearby NPCs perceive the event continuously by distance, hearing/vision & occlusion
+ * and individually react through their own RZX state — NO lockstep group broadcast!
  */
 export function propagateEmergentConflictIntent(
   state: WorldState,
@@ -1698,7 +1869,8 @@ export function propagateEmergentConflictIntent(
 ): EmergentGroupResponse {
   const wa = ensureWorldAutonomyState(state);
   const initIntent = evaluateLocalConflictIntent(state, initiator, radius);
-  const nearby = state.subjects.filter((s) => s.alive && s.id !== initiator.id && dist2(s.pos, initiator.pos) <= radius);
+  const softHorizon = radius * 1.4;
+  const nearby = state.subjects.filter((s) => s.alive && s.id !== initiator.id && dist2(s.pos, initiator.pos) <= softHorizon);
 
   const joinedAttackIds: string[] = [];
   const retreatedIds: string[] = [];
@@ -1707,24 +1879,72 @@ export function propagateEmergentConflictIntent(
   const intervenedPeaceIds: string[] = [];
   const calledBackupIds: string[] = [];
 
+  const isLoudAction =
+    initIntent.intent === 'attack' ||
+    initIntent.intent === 'threaten' ||
+    initIntent.intent === 'call_backup' ||
+    initIntent.intent === 'flee';
+  const actionLoudness = isLoudAction ? 1.25 : 0.72;
+
   for (const peer of nearby) {
+    const d = dist2(peer.pos, initiator.pos);
+    const peerProfile = computeNpcSensoryProfile(state, peer);
+    const occ = evaluateLineOcclusion(state, peer.pos, initiator.pos);
+    const gaze = computeGazeAlignment(peer, initiator.pos);
+    const visStr = clamp01(
+      smoothSpatialDecay(d, Math.min(peerProfile.visionRadius, radius * 0.95), peerProfile.visionExponent) *
+        gaze *
+        (0.25 + 0.75 * peerProfile.lightingFactor) *
+        (1 - occ.visionOcclusion * 0.92),
+    );
+    const audStr = clamp01(
+      smoothSpatialDecay(d, Math.min(peerProfile.hearingRadius, radius) * actionLoudness, peerProfile.hearingExponent) *
+        Math.min(1, actionLoudness * 0.85) *
+        occ.audioTransmission *
+        (1 - peerProfile.ambientNoise * 0.35),
+    );
+    const pStrength = clamp01(1 - (1 - visStr) * (1 - audStr));
+    if (pStrength < 0.14) continue;
+    const pConfidence = clamp01(Math.max(visStr * (1 - occ.visionOcclusion * 0.75), audStr * 0.74));
+
     initIntent.communicatedTo.push(peer.id);
     const sameFac = peer.factionId === initiator.factionId;
     const trust = peer.relations[initiator.id]?.trust ?? 0.45;
-    const fear = peer.rzx?.limbic?.threat ?? 0.35;
+    const fear = clamp01((peer.rzx?.limbic?.threat ?? 0.35) * (0.45 + 0.55 * pStrength));
     const peerAgg = peer.aggression ?? 0.35;
 
+    // Distant or heavily occluded peers receive a continuous CognitiveSignal into their OWN RZX
+    // instead of being synchronously stamped into lockstep attack/flee!
+    if (pStrength < 0.42) {
+      ingestCognitiveSignal(
+        peer,
+        {
+          kind: initIntent.intent === 'retreat' || initIntent.intent === 'flee' ? 'SocialWarningReceived' : 'ConflictObserved',
+          tick: state.tick,
+          intensity: clamp01(pStrength * 0.55),
+          confidence: pConfidence,
+          valence: -0.25 * pStrength,
+          sourceId: initiator.id,
+          location: { ...initiator.pos },
+          summary: `${initiator.name}: ${initIntent.intent} (d=${d.toFixed(0)}м, ясн=${pConfidence.toFixed(2)})`,
+        },
+        state.ablation?.rzxLimbicEnabled !== false,
+      );
+      initIntent.reactionsFromOthers.push(`${peer.name}: уловил далёкий сигнал (сила=${pStrength.toFixed(2)})`);
+      continue;
+    }
+
     if (initIntent.intent === 'attack' || initIntent.intent === 'threaten') {
-      if (sameFac && trust >= 0.48 && peerAgg >= 0.32 && peer.integrity >= 0.4) {
+      if (sameFac && trust >= 0.44 && peerAgg >= 0.32 && peer.integrity >= 0.4 && pStrength >= 0.48) {
         joinedAttackIds.push(peer.id);
-        initIntent.reactionsFromOthers.push(`${peer.name}: поддержал атаку`);
-      } else if (fear >= 0.68 || peer.integrity < 0.35) {
+        initIntent.reactionsFromOthers.push(`${peer.name}: поддержал атаку (d=${d.toFixed(0)}м)`);
+      } else if (fear >= 0.62 || peer.integrity < 0.35) {
         fledIds.push(peer.id);
-        initIntent.reactionsFromOthers.push(`${peer.name}: бежал`);
+        initIntent.reactionsFromOthers.push(`${peer.name}: бежал (d=${d.toFixed(0)}м)`);
       } else if (sameFac && peerAgg < 0.3) {
         intervenedPeaceIds.push(peer.id);
         initIntent.reactionsFromOthers.push(`${peer.name}: попытался остановить драку`);
-      } else if (!sameFac && fear >= 0.45) {
+      } else if (!sameFac && fear >= 0.42) {
         retreatedIds.push(peer.id);
         initIntent.reactionsFromOthers.push(`${peer.name}: отступил`);
       } else {
@@ -1732,9 +1952,28 @@ export function propagateEmergentConflictIntent(
         initIntent.reactionsFromOthers.push(`${peer.name}: позвал охрану`);
       }
     } else if (initIntent.intent === 'retreat' || initIntent.intent === 'flee') {
-      if (sameFac && fear >= 0.42) {
+      // Observing a retreating ally feeds into each peer's RZX individually:
+      // fearful peers retreat too, brave/trusting peers observe or warn!
+      ingestCognitiveSignal(
+        peer,
+        {
+          kind: 'SocialWarningReceived',
+          tick: state.tick,
+          intensity: clamp01(pStrength * (0.4 + trust * 0.4)),
+          confidence: pConfidence,
+          valence: -0.35 * pStrength,
+          sourceId: initiator.id,
+          location: { ...initiator.pos },
+          summary: `${initiator.name} отступает`,
+        },
+        state.ablation?.rzxLimbicEnabled !== false,
+      );
+      if (sameFac && (fear >= 0.4 || (trust >= 0.55 && peerAgg < 0.45))) {
         retreatedIds.push(peer.id);
-        initIntent.reactionsFromOthers.push(`${peer.name}: отходит вместе`);
+        initIntent.reactionsFromOthers.push(`${peer.name}: отходит вслед за ${initiator.name}`);
+      } else if (sameFac && peerAgg >= 0.55) {
+        calledBackupIds.push(peer.id);
+        initIntent.reactionsFromOthers.push(`${peer.name}: остаётся прикрыть / выяснить причину`);
       }
     } else if (initIntent.intent === 'negotiate') {
       negotiatingIds.push(peer.id);
@@ -1793,7 +2032,7 @@ export function removeCentralStartingHub(state: WorldState, playerKeepId: string
     if (s.homeHubId === 'castle-central') {
       s.homeHubId = keep.id;
       s.pos = { x: keep.pos.x + (detRand(hashString(s.id)) - 0.5) * 14, z: keep.pos.z + (detRand(hashString(s.id) + 5) - 0.5) * 14 };
-      s.targetPos = { ...keep.pos };
+      updateActiveExecutionTarget(s, { ...keep.pos }, keep.id);
     }
   }
   for (const r of state.roads) {
@@ -1837,19 +2076,48 @@ function stepEmergentConflicts(state: WorldState, wa: WorldAutonomyState): void 
     const lci = wa.conflictIntents[a.id];
     if (!lci) continue;
 
-    // Physically steer initiator according to its individual emergent intent (NO global Battle entity!)
+    // Physically steer initiator according to its individual emergent intent (NO synchronized lockstep reflex stamp!)
     const applySteering = (npc: Subject, intent: ConflictIntentKind, foePos: Vec2) => {
+      const distToFoe = dist2(npc.pos, foePos);
+      const proxWeight = smoothSpatialDecay(distToFoe, 24, 1.6);
+      const immediateClose = distToFoe <= 20;
       if (intent === 'attack') {
-        npc.targetPos = { ...foePos };
-        npc.aggression = clamp01(Math.max(npc.aggression ?? 0.4, 0.6));
+        requestNpcDirective(state, npc, {
+          proposerModule: 'worldAutonomy:emergentConflict',
+          actionKind: 'patrol',
+          intentCategory: 'combat',
+          targetPos: { ...foePos },
+          priority: clamp01(0.54 + proxWeight * 0.34),
+          expectedOutcome: 0.62,
+          risk: 0.48,
+          reasonRu: `локальное боевое сближение (d=${distToFoe.toFixed(0)}м)`,
+          forceOnCrisisReflex: immediateClose,
+        });
+        npc.aggression = clamp01(Math.max(npc.aggression ?? 0.4, 0.48 + proxWeight * 0.16));
       } else if (intent === 'retreat' || intent === 'flee') {
         const dx = npc.pos.x - foePos.x;
         const dz = npc.pos.z - foePos.z;
         const len = Math.max(1, Math.hypot(dx, dz));
         const home = state.hubs.find((h) => h.id === npc.homeHubId);
-        npc.targetPos = home && dist2(npc.pos, home.pos) > 16
-          ? { x: npc.pos.x + (dx / len) * 28 + (home.pos.x - npc.pos.x) * 0.35, z: npc.pos.z + (dz / len) * 28 + (home.pos.z - npc.pos.z) * 0.35 }
-          : { x: npc.pos.x + (dx / len) * 34, z: npc.pos.z + (dz / len) * 34 };
+        const retreatTarget =
+          home && dist2(npc.pos, home.pos) > 16
+            ? { x: npc.pos.x + (dx / len) * 24 + (home.pos.x - npc.pos.x) * 0.35, z: npc.pos.z + (dz / len) * 24 + (home.pos.z - npc.pos.z) * 0.35 }
+            : { x: npc.pos.x + (dx / len) * 28, z: npc.pos.z + (dz / len) * 28 };
+        if (intent === 'flee' && (immediateClose || npc.integrity < 0.38)) {
+          triggerEmergencyReflex(state, npc, 'worldAutonomy:emergentFlee', 'withdraw', 'retreat', retreatTarget, 'бегство из локального столкновения');
+        } else {
+          requestNpcDirective(state, npc, {
+            proposerModule: 'worldAutonomy:emergentRetreat',
+            actionKind: 'withdraw',
+            intentCategory: 'retreat',
+            targetPos: retreatTarget,
+            priority: clamp01(0.55 + proxWeight * 0.32),
+            expectedOutcome: 0.72,
+            risk: 0.22,
+            reasonRu: `организованный отход (d=${distToFoe.toFixed(0)}м)`,
+            forceOnCrisisReflex: immediateClose && intent === 'flee',
+          });
+        }
       } else if (intent === 'negotiate' || intent === 'hold_distance') {
         npc.aggression = clamp01(Math.min(npc.aggression ?? 0.25, 0.32));
       }
@@ -1974,24 +2242,35 @@ export function executeWorldAutonomyCard(
   const infectedField = fields.find((f) => f.stage !== 'clean' && f.stage !== 'cleansed' && f.stage !== 'abandoned');
   const hubBuilding = Object.values(wa.buildingStates).find((b) => b.hubId === hub.id && b.status !== 'collapsed');
 
-  if (cardId.startsWith('inf_u_') && nearestField) {
-    if (cardId.includes('discover') || cardId.includes('scout')) {
+  if (cardId.startsWith('inf_u_')) {
+    if (!nearestField) return { ok: false, summary: `${actor.name}: нет известных полей для действия нежити` };
+    if (cardId.includes('discover') || cardId.includes('scout') || cardId.includes('find_next')) {
       undeadDiscoverField(state, actor, nearestField.fieldId);
       return { ok: true, summary: `${actor.name} разведал поле ${nearestField.fieldId}` };
     }
     const res = infectFieldByUndead(state, actor, nearestField.fieldId, 0.38);
     return { ok: res.ok, summary: res.reason };
   }
-  if (cardId.startsWith('inf_l_') && (infectedField || nearestField)) {
-    const tf = infectedField ?? nearestField!;
-    const act = cardId.includes('burn') ? 'burn_crops' : cardId.includes('cleanse') ? 'cleanse' : cardId.includes('isolate') ? 'isolate' : cardId.includes('ban') ? 'ban_grain' : 'detect';
+  if (cardId.startsWith('inf_l_')) {
+    const tf = infectedField ?? nearestField;
+    if (!tf) return { ok: false, summary: `${actor.name}: поблизости нет поля для проверки/очистки` };
+    const act = cardId.includes('burn') ? 'burn_crops' : cardId.includes('cleanse') || cardId.includes('restore') ? 'cleanse' : cardId.includes('isolate') ? 'isolate' : cardId.includes('ban') ? 'ban_grain' : 'detect';
     const res = performLivingFieldReaction(state, actor, tf.fieldId, act);
     return { ok: res.ok, summary: res.summary };
   }
-  if (cardId.startsWith('bld_') && hubBuilding) {
+  if (cardId.startsWith('bld_')) {
+    if (!hubBuilding) return { ok: false, summary: `${actor.name}: в «${hub.name}» нет построек для обслуживания` };
     if (cardId.includes('demolish') || cardId.includes('dismantle') || cardId.includes('burn')) {
       const res = demolishBuilding(state, actor, hubBuilding.projectId, cardId.includes('burn') ? 'burn' : 'dismantle');
       return { ok: res.ok, summary: res.reason };
+    }
+    if (cardId === 'bld_inspect' || cardId === 'bld_spot_damage') {
+      hubBuilding.maintenance.lastMaintenanceTick = state.tick;
+      return { ok: true, summary: `${actor.name} осмотрел постройку ${hubBuilding.projectId} (состояние ${Math.round(hubBuilding.structuralIntegrity * 100)}%)` };
+    }
+    if (cardId === 'bld_abandon') {
+      hubBuilding.status = 'abandoned';
+      return { ok: true, summary: `${actor.name} пометил постройку ${hubBuilding.projectId} как заброшенную` };
     }
     const res = repairOrMaintainBuilding(state, actor, hubBuilding.projectId);
     return { ok: res.ok, summary: res.reason };
@@ -2002,14 +2281,43 @@ export function executeWorldAutonomyCard(
     return { ok: res.succeeded, summary: res.reason };
   }
   if (cardId.startsWith('pat_')) {
+    if (cardId === 'pat_shelter_peasants' || cardId === 'pat_evacuate' || cardId === 'pat_close_gates') {
+      hub.shelterLevel = clamp01(hub.shelterLevel + 0.05);
+      return { ok: true, summary: `${actor.name} усилил защиту укрытия/ворот «${hub.name}» (${cardId})` };
+    }
+    if (cardId === 'pat_observe' || cardId === 'pat_hail' || cardId === 'pat_negotiators') {
+      actor.experience.observe = (actor.experience.observe ?? 0) + 0.04;
+      return { ok: true, summary: `${actor.name} провёл дозорный контакт/наблюдение (${cardId})` };
+    }
     const p = createPatrol(state, hub, [actor.id]);
     return { ok: Boolean(p), summary: p ? `${actor.name} начал патрулирование` : 'патруль не создан' };
   }
   if (cardId.startsWith('cfl_')) {
+    if (cardId === 'cfl_flee' || cardId === 'cfl_retreat') {
+      const dx = hub.pos.x - actor.pos.x;
+      const dz = hub.pos.z - actor.pos.z;
+      const len = Math.max(1, Math.hypot(dx, dz));
+      requestNpcDirective(state, actor, {
+        proposerModule: 'worldAutonomy:retreat',
+        actionKind: 'withdraw',
+        intentCategory: 'retreat',
+        targetPos: { x: actor.pos.x + (dx / len) * 24, z: actor.pos.z + (dz / len) * 24 },
+        cardId,
+        priority: 0.85,
+        urgency: 0.82,
+        risk: 0.12,
+        reasonRu: `отступление по карточке ${cardId}`,
+      });
+      return { ok: true, summary: `${actor.name} отступил к безопасному рубежу (${cardId})` };
+    }
+    if (cardId === 'cfl_negotiate' || cardId === 'cfl_stop_fight') {
+      actor.aggression = clamp01((actor.aggression ?? 0.3) - 0.05);
+      return { ok: true, summary: `${actor.name} попытался остановить конфликт переговорами` };
+    }
     const grp = propagateEmergentConflictIntent(state, actor);
     return { ok: true, summary: grp.summary };
   }
-  return { ok: true, summary: `${actor.name} выполнил автономное действие` };
+  return { ok: false, summary: `${actor.name}: неподдерживаемая карточка автономии (${cardId})` };
 }
 
 export function inspectWorldAutonomy(state: WorldState) {

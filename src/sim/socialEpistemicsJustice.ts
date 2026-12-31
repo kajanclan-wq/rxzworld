@@ -10,6 +10,14 @@
 
 import { hashString } from './rzx';
 import {
+  commitExecutionFeedback,
+  ingestCognitiveSignal,
+  isFleeingIntent,
+  recordMemeApplication,
+  requestNpcDirective,
+  submitIntentProposal,
+} from './brainCore';
+import {
   ALL_SOCIAL_CARDS,
   SOCIAL_CARD_BY_ID,
   resolveCardCompatibility,
@@ -18,6 +26,18 @@ import {
   type TraditionAcquisitionState,
 } from './socialFriendshipCards';
 import type { SpeciesId, Subject, Vec2, WorldState } from './types';
+import { finalizeNpcDeathCleanup } from './physicalCargoAndOwnership';
+import {
+  evaluateHesolSocialCardBonus,
+  triggerEmotionalReaction,
+} from './hesolEmotions';
+import {
+  emitSemanticMessage,
+  ensureActorCommState,
+  ensureRelationalCommState,
+  performIntroductionAct,
+} from './relationalCommunication';
+import { getKnownDisplayNameFor } from './ucolAcoustics';
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 const clamp11 = (v: number): number => Math.max(-1, Math.min(1, v));
@@ -594,13 +614,60 @@ export function evaluateClaimThroughSocialBuffer(
   else se.beliefs[recipient.id].push(bel);
   if (se.beliefs[recipient.id].length > 36) se.beliefs[recipient.id].shift();
 
-  // Apply independent emotional update (fear!) even when factual belief is low
+  // Apply independent emotional update (fear!) via typed CognitiveSignal even when factual belief is low
   if (claim.kind === 'threat_warning' || claim.kind === 'murder') {
     const fState = ensureNpcFear(state, recipient.id);
     fState.socialFear = clamp01(fState.socialFear + emotionalDelta * 0.42);
     if (abl.rzxSocialIntegration !== false && recipient.rzx?.limbic) {
-      recipient.rzx.limbic.threat = clamp01(recipient.rzx.limbic.threat + emotionalDelta * 0.25);
+      ingestCognitiveSignal(
+        recipient,
+        {
+          kind: 'SocialWarningReceived',
+          sourceId: claim.authorNpcId,
+          sourceModule: 'socialEpistemicsJustice',
+          intensity: clamp01(emotionalDelta),
+          confidence: beliefScore,
+          threatHint: emotionalDelta * 0.28,
+          arousalHint: emotionalDelta * 0.22,
+          valenceHint: -emotionalDelta * 0.18,
+          contextTag: `claim:${claim.kind}`,
+          tick: state.tick,
+        },
+        state.ablation?.rzxLimbicEnabled !== false,
+      );
     }
+  }
+
+  // Route SocialBuffer behavioralResponse directly into unified Intent Proposal / Arbitration!
+  if (abl.rzxSocialIntegration !== false && behavioralResponse !== 'ignore' && recipient.rzx) {
+    const proposalByResp: Record<
+      Exclude<SocialBufferOutcome['behavioralResponse'], 'ignore'>,
+      { actionKind: Subject['rzx']['sharedIntent']['actionKind']; cat: 'retreat' | 'explore' | 'communicate' | 'defend' | 'social'; goal: string; urg: number }
+    > = {
+      flee: { actionKind: 'withdraw', cat: 'retreat', goal: `Уход от угрозы (${claim.contentRu.slice(0, 36)})`, urg: 0.85 },
+      investigate: { actionKind: 'observe', cat: 'explore', goal: `Проверка сведений (${claim.contentRu.slice(0, 36)})`, urg: 0.56 },
+      warn_others: { actionKind: 'converse', cat: 'communicate', goal: `Предупредить соседей (${claim.contentRu.slice(0, 36)})`, urg: 0.68 },
+      defend: { actionKind: 'patrol', cat: 'defend', goal: `Охрана и готовность (${claim.contentRu.slice(0, 36)})`, urg: 0.72 },
+      reassure: { actionKind: 'converse', cat: 'social', goal: `Успокоить соседей (${claim.contentRu.slice(0, 36)})`, urg: 0.48 },
+    };
+    const spec = proposalByResp[behavioralResponse];
+    submitIntentProposal(recipient, {
+      proposerModule: 'socialBuffer',
+      actionKind: spec.actionKind,
+      intentCategory: spec.cat,
+      goal: spec.goal,
+      targetId: claim.subjectNpcId ?? claim.authorNpcId,
+      urgency: spec.urg,
+      priority: clamp01(0.45 + emotionalDelta * 0.4),
+      risk: behavioralResponse === 'defend' ? 0.45 : 0.15,
+      confidence: clamp01(beliefScore),
+      expectedOutcome: 0.7,
+      interruptible: true,
+      motivationBasis: `social-buffer:${behavioralResponse}`,
+      origin: behavioralResponse === 'flee' || behavioralResponse === 'defend' ? 'crisis' : 'social',
+      createdTick: state.tick,
+      expiresTick: state.tick + 24,
+    });
   }
 
   // Asymmetric reputation update — ONLY through propagated claims/beliefs, never global World Record!
@@ -874,7 +941,23 @@ export function resolveJusticeTrial(
             punishmentKind: 'imprisonment',
             severity: jc.objectiveSeverity,
           });
-          nearestGuard.targetPos = { ...def.pos };
+          requestNpcDirective(state, nearestGuard, {
+            proposerModule: 'socialEpistemicsJustice',
+            actionKind: 'patrol',
+            intentCategory: 'arrest',
+            goal: `Исполнение приговора суда: ${def.name}`,
+            targetId: def.id,
+            targetPos: { ...def.pos },
+            urgency: 0.82,
+            priority: 0.85,
+            risk: 0.3,
+            confidence: 0.85,
+            expectedOutcome: 0.78,
+            interruptible: true,
+            motivationBasis: `justice-imprison:${jc.id}`,
+            origin: 'mandate',
+            forceOnCrisisReflex: true,
+          });
           se.telemetry.imprisonments += 1;
         } else {
           jc.status = 'defendant_refused';
@@ -884,7 +967,22 @@ export function resolveJusticeTrial(
         const exitPos = hub ? { x: hub.pos.x + 180, z: hub.pos.z + 140 } : { x: def.pos.x + 180, z: def.pos.z + 140 };
         if (nearestGuard && state.governance?.arrests) {
           jc.status = 'escorting';
-          def.targetPos = exitPos;
+          requestNpcDirective(state, def, {
+            proposerModule: 'socialEpistemicsJustice',
+            actionKind: 'migrate',
+            intentCategory: 'migrate',
+            goal: `Изгнание из поселения (${jc.id})`,
+            targetPos: exitPos,
+            urgency: 0.88,
+            priority: 0.9,
+            risk: 0.25,
+            confidence: 0.8,
+            expectedOutcome: 0.55,
+            interruptible: true,
+            motivationBasis: `justice-exile:${jc.id}`,
+            origin: 'mandate',
+            forceOnCrisisReflex: true,
+          });
           state.governance.arrests.push({
             id: `arr-ex-${state.nextId++}`,
             guardId: nearestGuard.id,
@@ -899,17 +997,47 @@ export function resolveJusticeTrial(
             severity: jc.objectiveSeverity,
             targetExitPos: exitPos,
           });
-          nearestGuard.targetPos = { ...def.pos };
+          requestNpcDirective(state, nearestGuard, {
+            proposerModule: 'socialEpistemicsJustice',
+            actionKind: 'patrol',
+            intentCategory: 'arrest',
+            goal: `Конвоирование в изгнание: ${def.name}`,
+            targetId: def.id,
+            targetPos: { ...def.pos },
+            urgency: 0.82,
+            priority: 0.85,
+            risk: 0.28,
+            confidence: 0.85,
+            expectedOutcome: 0.78,
+            interruptible: true,
+            motivationBasis: `justice-exile-escort:${jc.id}`,
+            origin: 'mandate',
+            forceOnCrisisReflex: true,
+          });
           se.telemetry.exiles += 1;
         } else {
-          def.targetPos = exitPos;
+          requestNpcDirective(state, def, {
+            proposerModule: 'socialEpistemicsJustice',
+            actionKind: 'migrate',
+            intentCategory: 'migrate',
+            goal: `Уход в изгнание (${jc.id})`,
+            targetPos: exitPos,
+            urgency: 0.85,
+            priority: 0.88,
+            risk: 0.25,
+            confidence: 0.78,
+            expectedOutcome: 0.55,
+            interruptible: true,
+            motivationBasis: `justice-exile-self:${jc.id}`,
+            origin: 'mandate',
+            forceOnCrisisReflex: true,
+          });
           jc.notes.push('Приговор к изгнанию объявлен: осуждённый должен покинуть поселение пешком (без телепортации)');
           se.telemetry.exiles += 1;
         }
       } else if (pun === 'execution') {
         if (nearestGuard || (hub && dist2(def.pos, hub.pos) <= 12)) {
-          def.alive = false;
-          def.integrity = 0;
+          finalizeNpcDeathCleanup(state, def, `Казнь по приговору (дело ${jc.id})`);
           se.telemetry.executions += 1;
         } else {
           jc.status = 'defendant_fled';
@@ -1033,11 +1161,35 @@ export function executeSocialBehaviorCard(
     target.integrity = clamp01(target.integrity - damageDealt);
     se.telemetry.undeadHazardInjuries += 1;
     if (target.integrity <= 0.02 && target.alive) {
-      target.alive = false;
+      finalizeNpcDeathCleanup(state, target, `Гибель от некротического контакта (${card.id}) с ${actor.name}`);
       targetDied = true;
       se.telemetry.undeadHazardDeaths += 1;
     }
     registerFearImprint(state, target.id, actor.id, `card:${card.id}`, actor.id, Math.min(1, damageDealt * 2.2), 'behavioral');
+    ingestCognitiveSignal(
+      target,
+      {
+        kind: 'PhysicalInjuryReceived',
+        sourceId: actor.id,
+        sourceModule: 'socialEpistemicsJustice',
+        intensity: clamp01(damageDealt * 2.4),
+        confidence: 1,
+        threatHint: Math.min(0.6, damageDealt * 1.8),
+        valenceHint: -0.5,
+        contextTag: `social-card-injury:${card.id}`,
+        tick: state.tick,
+      },
+      state.ablation?.rzxLimbicEnabled !== false,
+    );
+    commitExecutionFeedback(state, actor, 0.72, 0.18, `Дружеский жест «${card.labelRu}» нанёс вред ${target.name}`, {
+      outcomeKind: 'unexpected',
+      selfCaused: false,
+      externalFactor: 'biological_incompatibility',
+      actionKind: 'converse',
+      intentCategory: 'social',
+      socialCardId: card.id,
+      targetId: target.id,
+    });
     pushTrace(
       se,
       state.tick,
@@ -1047,9 +1199,130 @@ export function executeSocialBehaviorCard(
     );
   } else {
     se.telemetry.friendshipActions += 1;
-    const relMod = compat.bToA === 'offending' || compat.bToA === 'hostile_interpretation' ? -0.08 : card.trustDelta;
+    const isOffense = compat.bToA === 'offending' || compat.bToA === 'hostile_interpretation';
+    const relMod = isOffense ? -0.08 : card.trustDelta;
     if (target.relations[actor.id]) target.relations[actor.id].trust = clamp01(target.relations[actor.id].trust + relMod);
     if (actor.relations[target.id]) actor.relations[target.id].trust = clamp01(actor.relations[target.id].trust + card.trustDelta * 0.6);
+    ingestCognitiveSignal(
+      target,
+      {
+        kind: isOffense ? 'ConflictObserved' : 'PositiveInteractionExperienced',
+        sourceId: actor.id,
+        sourceModule: 'socialEpistemicsJustice',
+        intensity: isOffense ? 0.35 : 0.3,
+        confidence: 0.85,
+        valenceHint: isOffense ? -0.18 : 0.16,
+        opportunityHint: isOffense ? 0 : 0.12,
+        contextTag: `social-card:${card.id}`,
+        tick: state.tick,
+      },
+      state.ablation?.rzxLimbicEnabled !== false,
+    );
+    commitExecutionFeedback(state, actor, 0.68, isOffense ? 0.24 : 0.82, `Соц. жест «${card.labelRu}» → ${compat.bToA}`, {
+      outcomeKind: isOffense ? 'refused' : 'success',
+      selfCaused: true,
+      actionKind: 'converse',
+      intentCategory: 'social',
+      socialCardId: card.id,
+      targetId: target.id,
+    });
+    recordMemeApplication(state, actor, ['social', 'coop', card.baseCulturalNorm, card.id], !isOffense);
+    // HESOL emotional consequences for BOTH actor and target on social/friendship card execution
+    if (state.ablation?.hesolEnabled !== false) {
+      if (isOffense) {
+        triggerEmotionalReaction(state, target, {
+          kind: compat.bToA === 'hostile_interpretation' ? 'anger' : 'offense',
+          blendedWith: 'unease',
+          intensity: 0.48,
+          origin: `social_card:${card.id}`,
+          targetId: actor.id,
+          memorySummary: `Обидный жест «${card.labelRu}» от ${actor.name}`,
+        });
+        triggerEmotionalReaction(state, actor, {
+          kind: 'embarrassment',
+          blendedWith: 'disappointment',
+          intensity: 0.36,
+          origin: `social_card_rejected:${card.id}`,
+          targetId: target.id,
+        });
+      } else {
+        const isHumor = card.id.includes('funny') || card.id.includes('laugh') || card.id.includes('joke');
+        const isApology = card.id.includes('apolog');
+        const isIntimate = card.id.includes('hug') || card.id.includes('kiss') || card.id.includes('hand') || card.id.includes('dance');
+        const isCompliment = card.id.includes('compliment') || card.id.includes('praise') || card.id.includes('thank');
+        triggerEmotionalReaction(state, target, {
+          kind: isApology ? 'relief' : isHumor ? 'amusement' : isCompliment ? 'gratitude' : isIntimate ? 'tenderness' : 'joy',
+          intensity: clamp01(0.34 + card.trustDelta * 2.2),
+          origin: `social_card:${card.id}`,
+          targetId: actor.id,
+          memorySummary: `Тёплый жест «${card.labelRu}»`,
+          attenuateEnduring: isApology ? 'resentment' : undefined,
+        });
+        triggerEmotionalReaction(state, actor, {
+          kind: isApology ? 'relief' : isHumor ? 'amusement' : isIntimate ? 'tenderness' : 'warmth',
+          intensity: clamp01(0.28 + card.trustDelta * 1.8),
+          origin: `social_card_performed:${card.id}`,
+          targetId: target.id,
+        });
+      }
+    }
+    // Verbal / Name-acquaintance social cards physically emit through UCOL Spatial AOE!
+    if (state.ablation?.relationalCommunicationEnabled !== false && state.ablation?.ucolAoeEnabled !== false) {
+      if (card.id === 'fr_exchange_names') {
+        performIntroductionAct(state, actor, target, 'introduce_self');
+      } else if (card.id === 'fr_introduce_someone') {
+        const third = state.subjects.find(
+          (s) => s.alive && s.id !== actor.id && s.id !== target.id && dist2(s.pos, actor.pos) <= 28,
+        );
+        if (third) {
+          performIntroductionAct(state, actor, target, 'introduce_third_party', {
+            thirdParty: third,
+          });
+        } else {
+          performIntroductionAct(state, actor, target, 'introduce_self');
+        }
+      } else if (
+        card.id === 'fr_greet_by_name' ||
+        card.id === 'fr_apologize' ||
+        card.id === 'fr_sincere_compliment' ||
+        card.id === 'fr_tell_funny_story' ||
+        card.id === 'fr_make_laugh'
+      ) {
+        const rc = ensureRelationalCommState(state);
+        const spComm = ensureActorCommState(rc, actor);
+        const known = getKnownDisplayNameFor(spComm.knownPersons, target.id);
+        emitSemanticMessage(state, actor, {
+          category: card.id === 'fr_greet_by_name' ? 'social_acquaintance' : 'emotion_expression',
+          speechAct:
+            card.id === 'fr_greet_by_name'
+              ? 'greet_by_name'
+              : card.id === 'fr_apologize'
+                ? 'apologize'
+                : card.id === 'fr_sincere_compliment'
+                  ? 'compliment'
+                  : 'joke',
+          intendedTargetIds: [target.id],
+          calledName: known.knowsName ? known.label : undefined,
+          emotionTone: card.id === 'fr_apologize' ? 'calm' : card.id === 'fr_tell_funny_story' || card.id === 'fr_make_laugh' ? 'joyful' : 'warm',
+          urgency: 0.34,
+          confidence: 0.8,
+          tags: ['social', card.id],
+          components: {
+            actorId: actor.id,
+            targetId: target.id,
+            calledName: known.knowsName ? known.label : undefined,
+          },
+          summaryRu:
+            card.id === 'fr_greet_by_name' && known.knowsName
+              ? `Здравствуй, ${known.label}!`
+              : card.id === 'fr_apologize'
+                ? 'Прости, я был неправ.'
+                : card.id === 'fr_sincere_compliment'
+                  ? 'Ты отлично справляешься!'
+                  : card.labelRu,
+        });
+      }
+    }
     pushTrace(se, state.tick, actor.id, 'friendship', `Жест «${card.labelRu}» → ${target.name} (совместимость: ${compat.bToA})`);
   }
 
@@ -1071,6 +1344,14 @@ export function selectBestSocialCard(state: WorldState, actor: Subject, target: 
   const recent = se.recentCardsByNpc[actor.id] ?? [];
   const learned = se.traditionsByNpc[actor.id] ?? {};
 
+  const rcActors = (
+    state.relationalComm as
+      | { actors?: Record<string, { knownPersons?: Record<string, { knownName?: string; nameConfidence?: number }> }> }
+      | undefined
+  )?.actors;
+  const knownRec = rcActors?.[actor.id]?.knownPersons?.[target.id];
+  const knowsTargetName = Boolean(knownRec?.knownName && (knownRec.nameConfidence ?? 0) >= 0.35);
+
   let best = ALL_SOCIAL_CARDS[0];
   let bestScore = -999;
   for (const c of ALL_SOCIAL_CARDS) {
@@ -1082,6 +1363,16 @@ export function selectBestSocialCard(state: WorldState, actor: Subject, target: 
     const repeats = recent.filter((id) => id === c.id).length;
     if (repeats > 0 && !c.ritualException) score -= repeats * 0.22;
     if (c.physicalContact && spA === 'elf') score -= 0.08;
+    // Social name acquaintance awareness (never greet by name before knowing it!)
+    if (c.id === 'fr_exchange_names' || c.id === 'fr_introduce_someone') {
+      score += knowsTargetName ? -0.18 : 0.26;
+    } else if (c.id === 'fr_greet_by_name') {
+      score += knowsTargetName ? 0.18 : -0.35;
+    }
+    // HESOL emotional motivation for social cards (warmth, playfulness, amusement, apology, romance, rivalry)
+    if (state.ablation?.hesolEnabled !== false && state.ablation?.hesolCardInfluenceEnabled !== false) {
+      score += evaluateHesolSocialCardBonus(state, actor, target, c);
+    }
     // Slight deterministic diversity from actor+target+tick so NPCs express varied traditions
     score += detRand(state.seed + hashString(actor.id) + hashString(target.id) + hashString(c.id) + Math.floor(state.tick / 12)) * 0.16;
     if (score > bestScore) {
@@ -1167,7 +1458,23 @@ export function registerFearImprint(
     }
     const npc = state.subjects.find((s) => s.id === npcId && s.alive);
     if (npc && abl.rzxSocialIntegration !== false) {
-      npc.rzx.limbic.threat = clamp01(Math.max(npc.rzx.limbic.threat, fState.individualFear * 0.7 + fState.socialFear * 0.5));
+      const targetThreat = clamp01(fState.individualFear * 0.7 + fState.socialFear * 0.5);
+      ingestCognitiveSignal(
+        npc,
+        {
+          kind: channel === 'verbal' ? 'SocialWarningReceived' : channel === 'environmental' ? 'EnvironmentalShock' : 'ThreatPerceived',
+          sourceId: sourceProvenance,
+          sourceModule: 'socialEpistemicsJustice',
+          intensity: clamp01(intensity),
+          confidence: 0.85,
+          threatHint: Math.max(0.08, targetThreat - npc.rzx.limbic.threat),
+          arousalHint: intensity * 0.35,
+          valenceHint: -intensity * 0.25,
+          contextTag: `fear-imprint:${channel}`,
+          tick: state.tick,
+        },
+        state.ablation?.rzxLimbicEnabled !== false,
+      );
     }
   }
   pushTrace(se, state.tick, npcId, 'fear', `Отпечаток страха к «${threatTargetId}» (${channel}, int=${intensity.toFixed(2)})`);
@@ -1177,7 +1484,8 @@ export function registerFearImprint(
 export function stepFearPropagation(state: WorldState): void {
   const se = ensureSocialEpistemicsState(state);
   const abl = getAblation(state);
-  const fleeing = state.subjects.filter((s) => s.alive && (s.rzx?.sharedIntent?.actionKind as string | undefined) === 'flee');
+  // Uses unified isFleeingIntent (fixes dead actionKind === 'flee' check!)
+  const fleeing = state.subjects.filter((s) => s.alive && isFleeingIntent(s.rzx?.sharedIntent));
 
   // Behavioral channel: observing fleeing NPCs propagates fear (without knowing original cause!)
   if (abl.behavioralFear !== false && fleeing.length > 0) {
@@ -1258,7 +1566,26 @@ export function stepSocialEpistemicsJustice(state: WorldState, _dt: number): voi
         if (!partner) continue;
 
         const card = selectBestSocialCard(state, actor, partner);
-        executeSocialBehaviorCard(state, actor, partner, card.id);
+        // Route autonomous Social Card selection through unified Intent Proposal & Arbitration!
+        const socialDecision = requestNpcDirective(state, actor, {
+          proposerModule: 'socialCards',
+          actionKind: 'converse',
+          intentCategory: 'social',
+          goal: `Соц. взаимодействие: ${card.labelRu}`,
+          targetId: partner.id,
+          socialCardId: card.id,
+          urgency: 0.45,
+          priority: 0.55,
+          risk: card.biologicalDamageToLiving > 0 ? 0.25 : 0.1,
+          confidence: 0.72,
+          expectedOutcome: 0.7,
+          interruptible: true,
+          motivationBasis: `social-card:${card.id}`,
+          origin: 'social',
+        });
+        if (socialDecision.accepted) {
+          executeSocialBehaviorCard(state, actor, partner, card.id);
+        }
 
         // Grounded claim emission: nearby fresh corpse -> real threat_warning claim!
         const nearbyCorpse = (state.corpses ?? []).find(

@@ -10,6 +10,7 @@
 
 import { distanceToRiver, riverHalfWidth, terrainHeightAt, terrainSlope, WATER_LEVEL, WORLD_RADIUS } from './terrain';
 import { createInitialRzxState, hashString } from './rzx';
+import { finalizeNpcDeathCleanup } from './physicalCargoAndOwnership';
 import type {
   CulturalExchangeEvent,
   CulturalLearningStage,
@@ -795,7 +796,7 @@ export function stepSpeciesBiology(state: WorldState, dt: number): void {
         const overRatio = (s.biology.ageYears - bio.lifespanYears) / Math.max(4, bio.lifespanYears * 0.15);
         s.integrity = clamp01(s.integrity - dt * (0.04 + overRatio * 0.12));
         if (s.integrity <= 0.02) {
-          s.alive = false;
+          finalizeNpcDeathCleanup(state, s, `Естественная старость (${Math.round(s.biology.ageYears)} лет)`);
           recordSubjectDeathForUndead(state, s);
           continue;
         }
@@ -815,7 +816,7 @@ export function stepSpeciesBiology(state: WorldState, dt: number): void {
         if (s.biology.maintenance < 0.25) {
           s.integrity = clamp01(s.integrity - dt * 0.015);
           if (s.integrity <= 0.02) {
-            s.alive = false;
+            finalizeNpcDeathCleanup(state, s, 'Распад тела из-за нехватки поддержания нежити');
             recordSubjectDeathForUndead(state, s);
             continue;
           }
@@ -1016,7 +1017,9 @@ export function stepCulturalTransmissionAndResistance(state: WorldState): void {
         for (const r of vassalResidents.slice(0, 8)) {
           const c = r.culture!;
           const resist = resistanceOn ? c.resistance * 0.55 : 0;
-          const gain = Math.max(0.015, (0.09 + c.openness * 0.08) * (1 - resist));
+          const civAgeProfiles = (state as unknown as { civilization?: { ageProfiles?: Record<string, { cognitive?: { learningPlasticity?: number } }> } }).civilization?.ageProfiles;
+          const agePlasticity = civAgeProfiles?.[r.id]?.cognitive?.learningPlasticity ?? 1.0;
+          const gain = Math.max(0.015, (0.09 + c.openness * 0.08) * (1 - resist) * (0.55 + agePlasticity * 0.45));
           if (resistanceOn && c.resistance > 0.65 && ((state.tick + hashString(r.id)) % 3 === 0)) {
             oath.resistanceEvents += 1;
             continue;
@@ -1104,7 +1107,9 @@ export function stepCulturalTransmissionAndResistance(state: WorldState): void {
       if (aMemes.length > 0) {
         const chosen = aMemes[(state.tick + i) % aMemes.length];
         const resist = resistanceOn ? cb.resistance * 0.6 : 0;
-        const delta = Math.max(0.01, (0.06 + cb.openness * 0.06) * (1 - resist));
+        const civAgeProfiles = (state as unknown as { civilization?: { ageProfiles?: Record<string, { cognitive?: { learningPlasticity?: number } }> } }).civilization?.ageProfiles;
+        const agePlasticity = civAgeProfiles?.[b.id]?.cognitive?.learningPlasticity ?? 1.0;
+        const delta = Math.max(0.01, (0.06 + cb.openness * 0.06) * (1 - resist) * (0.55 + agePlasticity * 0.45));
         const existing = cb.memes[chosen.memeId];
         if (!existing || existing.adoption < chosen.adoption) {
           const rec: MemeExposureRecord = existing ?? {

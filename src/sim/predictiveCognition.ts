@@ -16,6 +16,7 @@
  */
 
 import { applyFeedbackLoop, hashString } from './rzx';
+import { isHostileIntent, submitIntentProposal } from './brainCore';
 import type { NpcActionCardDefinition, SettlementHub, SharedIntent, SpeciesId, Subject, Vec2, WorldState } from './types';
 
 function clamp01(v: number): number {
@@ -215,6 +216,11 @@ export interface PredictiveWorldState {
   stepBudgetPerTick: number;
   /** Re-usable per-NPC last causal trace summary */
   lastTraceByNpc: Record<string, string[]>;
+  /** Cached bounded adjustments consumed by buildStimulusForSubject -> stepRzxCognition */
+  latestAdjustmentsByNpc?: Record<
+    string,
+    { tick: number; adjustments: Partial<Record<SharedIntent['actionKind'], number>>; summary: string }
+  >;
 }
 
 // ============================================================================
@@ -532,6 +538,41 @@ export function evaluateLeaderPoliticalOptions(
   return { best: forecasts[0], forecasts };
 }
 
+/**
+ * Bounded subjective estimate of guard enforcement risk for a single NPC.
+ * Uses ONLY guards the NPC actually observed in SubjectiveWorldModel, their own memories,
+ * and their AsymmetricRelation axes — ZERO global guard count lookup!
+ */
+export function estimatePerceivedGuardEnforcementRisk(
+  state: WorldState,
+  npc: Subject,
+  hubId: string,
+): { perceivedRisk: number; sightedGuards: number; rememberedEnforcement: number; basisRu: string } {
+  const model = ensureSubjectiveModel(state, npc);
+  const sightedGuards = Object.entries(model.facts).filter(
+    ([k, f]) => k.startsWith('guard:') && f.staleness < 0.85 && f.confidence >= 0.25,
+  ).length;
+  const rememberedEnforcement = npc.memories.filter(
+    (m) => m.id.startsWith('mem-enf-') || m.summary.includes('задержал') || m.summary.includes('под стражу'),
+  ).length;
+  const hub = state.hubs.find((h) => h.id === hubId);
+  const leaderRel = hub?.leaderId ? npc.relations[hub.leaderId] : undefined;
+  const fear = leaderRel?.fearOfAuthority ?? 0.12;
+  const complianceBelief = model.causalBeliefs.decreeComplianceBelief ?? 0.5;
+  const perceivedRisk = clamp01(
+    Math.min(0.45, sightedGuards * 0.18) +
+      Math.min(0.3, rememberedEnforcement * 0.12) +
+      fear * 0.2 +
+      complianceBelief * 0.1,
+  );
+  return {
+    perceivedRisk: Number(perceivedRisk.toFixed(2)),
+    sightedGuards,
+    rememberedEnforcement,
+    basisRu: `видимая стража=${sightedGuards}, память о задержаниях=${rememberedEnforcement}, страх=${Math.round(fear * 100)}%`,
+  };
+}
+
 // ============================================================================
 // 3. STATE INITIALIZATION & ABLATION
 // ============================================================================
@@ -738,6 +779,18 @@ export function syncSubjectiveWorldModel(state: WorldState, npc: Subject): Subje
       pos: other.pos,
       labelRu: `${other.name} (${sp}, ${Math.round(d)} м)`,
     });
+    if (other.isGuard) {
+      recordSubjectiveFact(model, tick, {
+        key: `guard:${other.id}`,
+        kind: 'entity',
+        status: 'directly_observed',
+        sourceId: 'self:vision',
+        confidence: clamp01(1 - (d / visRange) * 0.3),
+        pos: other.pos,
+        numericValue: Math.round(d),
+        labelRu: `Стражник ${other.name} (${Math.round(d)} м)`,
+      });
+    }
   }
   model.knownEntityIds = Array.from(knownIds).slice(-32);
 
@@ -1044,6 +1097,14 @@ export function buildPredictiveAdjustmentsForRzx(
   ps.telemetry.depthSum += steps;
   ps.telemetry.costMsSum += nowMs() - t0;
 
+  const summary = best ? `${best.actionKind}(${best.netUtilityForRzx >= 0 ? '+' : ''}${best.netUtilityForRzx.toFixed(2)}, ${level})` : 'нейтрально';
+  if (!ps.latestAdjustmentsByNpc) ps.latestAdjustmentsByNpc = {};
+  ps.latestAdjustmentsByNpc[npc.id] = {
+    tick: state.tick,
+    adjustments,
+    summary,
+  };
+
   const rec: PredictionRecord = {
     id: `pred-${state.tick}-${hashString(npc.id) % 9999}-${ps.telemetry.totalPredictions}`,
     npcId: npc.id,
@@ -1249,7 +1310,7 @@ export function resolvePredictionAgainstObservation(
         record.causalBeliefDeltaRu = `cooperationPayoffBelief: → ${model.causalBeliefs.cooperationPayoffBelief.toFixed(2)}`;
       }
 
-      // Real downstream integration into existing RZX FeedbackLoop!
+      // Real downstream integration into existing RZX FeedbackLoop with causal attribution!
       if (npc.rzx) {
         npc.rzx = applyFeedbackLoop(
           npc.rzx,
@@ -1258,6 +1319,13 @@ export function resolvePredictionAgainstObservation(
           actualOutcome,
           `PredictionError[${errKind}]: ${observation.summaryRu}`,
           state.ablation?.feedbackEnabled !== false,
+          {
+            outcomeKind: errKind === 'unexpected_external_event' ? 'unexpected' : 'failure',
+            selfCaused: errKind !== 'unexpected_external_event',
+            externalFactor: errKind === 'unexpected_external_event' ? observation.summaryRu : undefined,
+            actionKind: record.chosenActionKind as SharedIntent['actionKind'],
+            targetId: record.targetId,
+          },
         );
       }
     }
@@ -1305,7 +1373,14 @@ export function stepPredictiveCognition(state: WorldState, _dt: number): void {
       if (!canSee) {
         resolvePredictionAgainstObservation(state, rec, { observed: false, summaryRu: 'цель вне зоны видимости — наблюдение отсутствует' });
       } else {
-        const hostileNow = (target.rzx?.sharedIntent?.actionKind as string | undefined) === 'attack';
+        // Observable hostility check via unified isHostileIntent (fixes dead actionKind === 'attack' check without telepathy!)
+        const hostileNow =
+          isHostileIntent(target.rzx?.sharedIntent) ||
+          Boolean(
+            (state.skirmishes ?? []).some(
+              (sk) => sk.endsTick >= state.tick && (sk.attackerId === target.id || sk.defenderId === target.id),
+            ),
+          );
         resolvePredictionAgainstObservation(state, rec, {
           observed: true,
           actualHostility: hostileNow,
@@ -1334,7 +1409,7 @@ export function stepPredictiveCognition(state: WorldState, _dt: number): void {
       : ['forage', 'haul', 'observe', 'converse'];
     const res = buildPredictiveAdjustmentsForRzx(state, npc, actions, nearbyId);
 
-    // Check if current action should be reconsidered (routed safely via SharedIntent)
+    // Check if current action should be reconsidered (submitted as real IntentProposal to unified arbitrator!)
     const curAct = npc.rzx?.sharedIntent?.actionKind;
     if (curAct && res.record && res.record.branches.length > 1) {
       const curBranch = res.record.branches.find((b) => b.actionKind === curAct);
@@ -1342,11 +1417,45 @@ export function stepPredictiveCognition(state: WorldState, _dt: number): void {
       if (curBranch && bestBranch.actionKind !== curAct && bestBranch.netUtilityForRzx - curBranch.netUtilityForRzx > 0.35) {
         ps.telemetry.reconsideredActions += 1;
         res.record.behaviorChangedNoteRu = `пересмотр: ${curAct} → ${bestBranch.actionKind} (+${(bestBranch.netUtilityForRzx - curBranch.netUtilityForRzx).toFixed(2)})`;
+        submitIntentProposal(npc, {
+          proposerModule: 'predictiveCognition',
+          actionKind: bestBranch.actionKind as SharedIntent['actionKind'],
+          intentCategory: bestBranch.actionKind === 'withdraw' ? 'retreat' : bestBranch.actionKind === 'observe' ? 'explore' : 'work',
+          goal: `Прогнозный пересмотр: ${bestBranch.actionKind}`,
+          targetId: nearbyId,
+          urgency: clamp01(0.45 + (bestBranch.netUtilityForRzx - curBranch.netUtilityForRzx) * 0.4),
+          priority: 0.64,
+          risk: clamp01(bestBranch.predictedDamage),
+          confidence: res.record.confidence,
+          expectedOutcome: clamp01(0.5 + bestBranch.netUtilityForRzx * 0.4),
+          interruptible: true,
+          motivationBasis: res.record.behaviorChangedNoteRu,
+          origin: 'autonomous',
+          createdTick: state.tick,
+          expiresTick: state.tick + 18,
+        });
       }
     }
   }
   ps.telemetry.budgetSkips += Math.max(0, alive.length - budget);
   ps.telemetry.costMsSum += nowMs() - t0;
+}
+
+/**
+ * Retrieve cached bounded predictive adjustments for buildStimulusForSubject -> stepRzxCognition.
+ * Returns undefined when Predictive Cognition is disabled or stale.
+ */
+export function getLatestPredictiveAdjustments(
+  state: WorldState,
+  npcId: string,
+  maxAgeTicks = 48,
+): { adjustments: Partial<Record<SharedIntent['actionKind'], number>>; summary: string } | undefined {
+  const abl = getPredictiveAblation(state);
+  if (!abl.enabled) return undefined;
+  const ps = ensurePredictiveState(state);
+  const cached = ps.latestAdjustmentsByNpc?.[npcId];
+  if (!cached || state.tick - cached.tick > maxAgeTicks) return undefined;
+  return { adjustments: cached.adjustments, summary: cached.summary };
 }
 
 export function getNpcPredictiveInspector(state: WorldState, npcId: string) {
