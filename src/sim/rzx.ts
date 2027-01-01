@@ -1736,7 +1736,16 @@ export function stepRzxCognition(
       signalExpectedThreat += w * 0.26;
       signalValenceDelta -= w * 0.14;
       signalArousalDelta += w * 0.14;
+    } else if (sig.kind === 'UncertaintyDetected') {
+      signalUncertainty += w * 0.28;
+      signalArousalDelta += (sig.arousalHint ?? w * 0.12) * recency;
+      signalOppDelta += (sig.opportunityHint ?? w * 0.08) * recency;
     }
+  }
+  const activeSearchGap = prev.searchState?.knowledgeGapMotivation ?? 0;
+  if (activeSearchGap > 0.12) {
+    signalUncertainty += activeSearchGap * 0.22;
+    signalArousalDelta += activeSearchGap * 0.08;
   }
 
   const threatMem = memoryEnabled
@@ -2701,7 +2710,12 @@ export function stepRzxCognition(
     leftChannel: {
       ...prev.leftChannel,
       semanticCoherence: leftSemanticCoherence,
-      activeConcepts,
+      activeConcepts: (() => {
+        const activeDos = prev.searchState?.dossiers.find((d) => d.status === 'active');
+        if (!activeDos) return activeConcepts;
+        const tag = `поиск:${activeDos.targetLabel.slice(0, 18)}`;
+        return activeConcepts.includes(tag) ? activeConcepts : [tag, ...activeConcepts].slice(0, 6);
+      })(),
     },
     rightChannel: {
       spatialClarity,

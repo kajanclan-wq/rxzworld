@@ -225,6 +225,7 @@ export function computeCrowdAcousticField(
   listenerPos: Vec2,
   excludeSpeakerId: string,
   acousticIndex?: Map<string, ActiveAcousticEvent[]>,
+  listenerId?: string,
 ): CrowdAcousticFieldSample {
   if (state.ablation?.ucolAcousticCompetitionEnabled === false || activeAcoustics.length === 0) {
     return { crowdNoise: 0, competingSpeakers: 0, overloaded: false, effectiveDensityPressure: 0 };
@@ -237,6 +238,8 @@ export function computeCrowdAcousticField(
 
   const processEvent = (ev: ActiveAcousticEvent) => {
     if (ev.expiresTick < currentTick || ev.speakerId === excludeSpeakerId) return;
+    // A listener's own finished/just-spoken utterance should not deafen them at 0m distance
+    if (listenerId && ev.speakerId === listenerId) return;
     const d = dist2(listenerPos, ev.pos);
     const reach = Math.max(8, ev.radius * 1.15);
     if (d > reach) return;
@@ -604,6 +607,7 @@ export function evaluateAttentionGating(
     relationSalience: number; // trust + affection + fear + resentment
     crowdNoise: number;
     competingSpeakers: number;
+    expectingReply?: boolean;
   },
 ): AttentionGateResult {
   const nameCheck = evaluateNameCallMatch(listener, opts.calledName);
@@ -624,6 +628,7 @@ export function evaluateAttentionGating(
   const crowdPenalty = opts.crowdNoise * 0.26 + Math.min(0.18, Math.max(0, opts.competingSpeakers - 1) * 0.06);
 
   const nameBoost = nameCheck.matched ? 0.44 * nameCheck.confidence : 0;
+  const replyListenBoost = opts.expectingReply ? 0.26 : 0;
   const visualDirectBoost = opts.canSee ? 0.14 : 0;
   const socialPull = clamp01(opts.voiceFamiliarity * 0.18 + opts.relationSalience * 0.22);
   const urgencyPull = opts.urgency * 0.34;
@@ -634,6 +639,7 @@ export function evaluateAttentionGating(
       audPull +
       urgencyPull +
       nameBoost +
+      replyListenBoost +
       visualDirectBoost +
       socialPull -
       focusDistraction -

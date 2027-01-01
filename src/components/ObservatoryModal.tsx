@@ -96,7 +96,9 @@ type ObsSection =
   | 'coevolution'
   | 'predictive_integration'
   | 'civilization_recon'
-  | 'authority_enforcement';
+  | 'authority_enforcement'
+  | 'intent_search'
+  | 'integrated_behavior';
 
 const SECTIONS: Array<[ObsSection, string]> = [
   ['overview', '1. Обзор'],
@@ -130,6 +132,8 @@ const SECTIONS: Array<[ObsSection, string]> = [
   ['predictive_integration', '29. Предиктивная мотивация, задачи и физика'],
   ['civilization_recon', '30. Цивилизация: возраст, миграция, кузницы и лечение'],
   ['authority_enforcement', '31. Власть, делегирование, стража и прогнозы'],
+  ['intent_search', '32. Поиск, знания и навигация (RZX)'],
+  ['integrated_behavior', '33. Интегрированное поведение (RZX)'],
 ];
 
 const REPORT_FORMATS: Array<[ReportFormat, string]> = [
@@ -1142,6 +1146,277 @@ export const ObservatoryModal: React.FC<ObservatoryModalProps> = ({
                             <span className="text-sky-300">t={tr.tick} [{tr.stage}]</span> {tr.summaryRu}
                           </div>
                         ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {section === 'integrated_behavior' && (() => {
+              const ib = snap.integratedBehavior;
+              const t = ib.telemetry;
+              const hitsCount = Math.max(0, t.directionalStrikesTotal - t.directionalMissesTotal);
+              return (
+                <div className="space-y-3 text-xs">
+                  <div className="grid grid-cols-2 md:grid-cols-6 gap-2 font-mono-num">
+                    <div className="p-2 rounded bg-white/[0.03] border border-white/10">
+                      <div className="text-[10px] text-white/55">Физиология &amp; Кровь</div>
+                      <div className="text-base font-semibold text-rose-200">{Math.round(ib.physiology.avgBloodVolume * 100)}%</div>
+                      <div className="text-[10px] text-white/50">кровот.: {ib.physiology.bleedingCount} · без созн.: {ib.physiology.unconsciousCount} · лёжа: {ib.physiology.proneCount}</div>
+                    </div>
+                    <div className="p-2 rounded bg-white/[0.03] border border-white/10">
+                      <div className="text-[10px] text-white/55">Перевязки &amp; Подъём</div>
+                      <div className="text-base font-semibold text-emerald-200">{t.bandagesCompleted} / {t.riseSuccessTotal}</div>
+                      <div className="text-[10px] text-white/50">падений: {t.fallsTotal} · попыток встать: {t.riseAttemptsTotal} · обмороков: {t.unconsciousTotal}</div>
+                    </div>
+                    <div className="p-2 rounded bg-white/[0.03] border border-white/10">
+                      <div className="text-[10px] text-white/55">Направл. Бой &amp; Коллизии</div>
+                      <div className="text-base font-semibold text-amber-200">{hitsCount}/{t.directionalStrikesTotal}</div>
+                      <div className="text-[10px] text-white/50">промахи: {t.directionalMissesTotal} · случ. цель: {t.incidentalHitsTotal} · окр.: {t.multiAttackerSuppressions}</div>
+                    </div>
+                    <div className="p-2 rounded bg-white/[0.03] border border-white/10">
+                      <div className="text-[10px] text-white/55">Намерения &amp; Поиск Оружия</div>
+                      <div className="text-base font-semibold text-sky-200">{t.intentRevisionsTotal} / {t.weaponSearchesStarted}</div>
+                      <div className="text-[10px] text-white/50">лекарь: {t.postCombatHealerSearches} · месть: {t.postCombatRevengeIntents} · коллиз.: {t.collisionSeparations}</div>
+                    </div>
+                    <div className="p-2 rounded bg-white/[0.03] border border-white/10">
+                      <div className="text-[10px] text-white/55">Знакомства &amp; Связи</div>
+                      <div className="text-base font-semibold text-indigo-200">{t.introductionsTotal} ({ib.socialNetwork.totalKnownLinks})</div>
+                      <div className="text-[10px] text-white/50">память соб.: {ib.socialNetwork.totalMemoryEntries} · расх. свид.: {t.witnessDivergences}</div>
+                    </div>
+                    <div className="p-2 rounded bg-white/[0.03] border border-white/10">
+                      <div className="text-[10px] text-white/55">Гордость &amp; Очередь Речи</div>
+                      <div className="text-base font-semibold text-amber-100">{t.achievementsShared} / {t.floorInterruptions + t.floorYields + t.groupAddresses}</div>
+                      <div className="text-[10px] text-white/50">хваст.: {t.boastBacklashes} · перебив.: {t.floorInterruptions} · уступ.: {t.floorYields}</div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    <div className="p-2.5 rounded bg-white/[0.03] border border-white/10 space-y-1.5">
+                      <div className="font-semibold text-[#ffe8b3]">1. Intent Inspector (Жизненный цикл намерений RZX)</div>
+                      <div className="max-h-44 overflow-y-auto space-y-1 text-[10px] font-mono-num">
+                        {ib.intents.length === 0 ? (
+                          <div className="text-white/50">Нет активных намерений</div>
+                        ) : ib.intents.map((it) => (
+                          <div key={it.npcId} className="p-1.5 rounded bg-black/25 border border-white/5">
+                            <span className="text-amber-200 font-semibold">{it.npcName}</span> · [{it.lifecycleStatus}] · <span className="text-sky-200">{it.actionKind}</span> · насилие: {it.violenceLevel}
+                            <div className="text-white/65">Мотив: {it.originalMotive} | Цель: {it.goal} (попыток: {it.attemptCount}, ревизий: {it.revisionsCount})</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded bg-white/[0.03] border border-white/10 space-y-1.5">
+                      <div className="font-semibold text-[#ffe8b3]">2. Physiology Inspector (Кровь, Сознание, Поза, Ослабление)</div>
+                      <div className="max-h-44 overflow-y-auto space-y-1 text-[10px] font-mono-num">
+                        {ib.physiology.samples.length === 0 ? (
+                          <div className="text-white/50">Физиология не инициализирована</div>
+                        ) : ib.physiology.samples.map((p) => (
+                          <div key={p.npcId} className="p-1.5 rounded bg-black/25 border border-white/5 flex flex-wrap justify-between gap-1">
+                            <span className="text-amber-200 font-semibold">{p.npcName}</span>
+                            <span>{p.bloodVolume < 0 ? 'кровь: н/д (нежить)' : `кровь: ${Math.round(p.bloodVolume * 100)}% (кровот.: ${p.bleedRate})`}</span>
+                            <span>созн.: {p.consciousness} · поза: {p.posture}</span>
+                            <span className="text-white/60">осл.: {p.weaknessTier} · баланс: {p.balance} · повязка: {p.bandageQuality}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded bg-white/[0.03] border border-white/10 space-y-1.5">
+                      <div className="font-semibold text-[#ffe8b3]">3. Combat Inspector (Направленные удары, Броня, Лежачие)</div>
+                      <div className="max-h-44 overflow-y-auto space-y-1 text-[10px] font-mono-num">
+                        {ib.combatIncidents.length === 0 ? (
+                          <div className="text-white/50">Боевых инцидентов пока нет</div>
+                        ) : ib.combatIncidents.map((ci) => (
+                          <div key={ci.id} className="p-1.5 rounded bg-black/25 border border-white/5">
+                            <span className="text-amber-300">t={ci.tick}</span> {ci.attackerName} → {ci.defenderName} ({ci.weaponUsed}):{' '}
+                            <span className={ci.hit ? 'text-rose-300' : 'text-white/55'}>
+                              {ci.hit ? `урон ${ci.damage} (броня -${Math.round(ci.armorMitigated * 100)}%, кровь +${ci.bleedAdded})` : `ПРОМАХ (${ci.missReason})`}
+                            </span>
+                            <div className="text-white/60">
+                              зона: {ci.hitZone} · {ci.causedFall ? 'ПАДЕНИЕ · ' : ''}{ci.defenderWasProne ? 'УДАР ПО ЛЕЖАЧЕМУ · ' : ''}окруж.: {ci.attackerCountOnTarget}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded bg-white/[0.03] border border-white/10 space-y-1.5">
+                      <div className="font-semibold text-[#ffe8b3]">4. Social Network &amp; Brokerage Inspector (Связи, Знакомства, Мосты)</div>
+                      <div className="max-h-44 overflow-y-auto space-y-1 text-[10px] font-mono-num">
+                        {ib.socialNetwork.topBrokers.length > 0 && (
+                          <div className="pb-1 border-b border-white/10 space-y-0.5">
+                            <div className="text-indigo-200 font-semibold">Топ-посредники (Brokerage &amp; Informal Influence):</div>
+                            {ib.socialNetwork.topBrokers.map((b) => (
+                              <div key={b.npcId} className="text-white/80">
+                                {b.npcName}: влияние={b.informalInfluence} · мост={b.bridgeScore} · групп={b.distinctGroupBridges} · штраф лжи={b.credibilityPenalty} · знакомств={b.introductionsMade}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {ib.socialNetwork.introductions.length === 0 ? (
+                          <div className="text-white/50">Социальных знакомств через UCOL пока не зафиксировано</div>
+                        ) : ib.socialNetwork.introductions.map((intro) => (
+                          <div key={intro.id} className="p-1 rounded bg-black/25 border border-white/5">
+                            <span className="text-amber-300">t={intro.tick}</span> [{intro.framing}/{intro.motive}] {intro.summaryRu}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded bg-white/[0.03] border border-white/10 space-y-1.5">
+                      <div className="font-semibold text-[#ffe8b3]">5. Reputation, Achievements &amp; Pride Inspector</div>
+                      <div className="max-h-44 overflow-y-auto space-y-1 text-[10px] font-mono-num">
+                        {ib.reputationPride.achievements.length === 0 ? (
+                          <div className="text-white/50">Историй о достижениях пока нет</div>
+                        ) : ib.reputationPride.achievements.map((a) => (
+                          <div key={a.id} className="p-1.5 rounded bg-black/25 border border-white/5">
+                            <span className="text-amber-300">t={a.tick}</span> {a.tellerName} о {a.heroName}: «{a.titleRu}»{' '}
+                            <span className={a.isObjectiveTruth ? 'text-emerald-300' : 'text-amber-200'}>
+                              [{a.isObjectiveTruth ? 'правда' : 'вымысел'}]
+                            </span>
+                            <div className="text-white/60">гордость: {a.prideCount} · зависть: {a.envyCount} · хваст. раздраж.: {a.boastBacklashCount} (boast={a.boastLevel})</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded bg-white/[0.03] border border-white/10 space-y-1.5">
+                      <div className="font-semibold text-[#ffe8b3]">6. Dialogue Floor Inspector (Право слова, Перебивания, Группы)</div>
+                      <div className="max-h-44 overflow-y-auto space-y-1 text-[10px] font-mono-num">
+                        {ib.dialogueFloor.activeChannels.length > 0 && (
+                          <div className="pb-1 border-b border-white/10 space-y-0.5">
+                            <div className="text-sky-200 font-semibold">Локальные каналы разговора:</div>
+                            {ib.dialogueFloor.activeChannels.map((ch) => (
+                              <div key={ch.id} className="text-white/80">
+                                {ch.id}: говорит={ch.activeSpeakerName} · ждут={ch.waitingCount} · слушают={ch.listenerCount} · перебив.={ch.interruptedCount} {ch.isGroupAddress ? '· ГРУППА' : ''}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {ib.dialogueFloor.recentEvents.length === 0 ? (
+                          <div className="text-white/50">Актов управления очередью речи пока не зафиксировано</div>
+                        ) : ib.dialogueFloor.recentEvents.map((ev, idx) => (
+                          <div key={`${ev.tick}-${idx}`} className="p-1 rounded bg-black/25 border border-white/5">
+                            <span className="text-amber-300">t={ev.tick}</span> [{ev.kind}] {ev.speakerName}{ev.targetName ? ` → ${ev.targetName}` : ''} (услыш./поняли: {ev.heardCount}/{ev.understoodCount}): {ev.summaryRu}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {section === 'intent_search' && (() => {
+              const is = snap.intentSearch;
+              return (
+                <div className="space-y-3 text-xs">
+                  <div className="grid grid-cols-2 md:grid-cols-6 gap-2 font-mono-num">
+                    <div className="p-2 rounded bg-white/[0.03] border border-white/10">
+                      <div className="text-[10px] text-white/55">Активных досье</div>
+                      <div className="text-base font-semibold text-amber-200">{is.activeDossiersCount}</div>
+                      <div className="text-[10px] text-white/50">старт/реш/отм: {is.searchesStarted}/{is.searchesResolved}/{is.searchesAbandoned}</div>
+                    </div>
+                    <div className="p-2 rounded bg-white/[0.03] border border-white/10">
+                      <div className="text-[10px] text-white/55">Вопросы UCOL AOE</div>
+                      <div className="text-base font-semibold text-sky-200">{is.inquiriesSent} / {is.inquiriesAnswered}</div>
+                      <div className="text-[10px] text-white/50">повтор с контекстом: {is.inquiriesReaskedWithNewContext} · поср.: {is.intermediaryChains}</div>
+                    </div>
+                    <div className="p-2 rounded bg-white/[0.03] border border-white/10">
+                      <div className="text-[10px] text-white/55">Проводники</div>
+                      <div className="text-base font-semibold text-emerald-200">{is.guidanceAccepted} / {is.guidanceRefused}</div>
+                      <div className="text-[10px] text-white/50">альт. отход: {is.guidanceDivergedAlternative}</div>
+                    </div>
+                    <div className="p-2 rounded bg-white/[0.03] border border-white/10">
+                      <div className="text-[10px] text-white/55">Память мест/людей</div>
+                      <div className="text-base font-semibold text-white/90">{is.totalSpatialMemories} ({is.totalProtectedSpatialSlots} защ.)</div>
+                      <div className="text-[10px] text-white/50">людей: {is.totalPersonMemories} · маршр.: {is.totalRoutes}</div>
+                    </div>
+                    <div className="p-2 rounded bg-white/[0.03] border border-white/10">
+                      <div className="text-[10px] text-white/55">Обман / Ошибки</div>
+                      <div className="text-base font-semibold text-rose-200">{is.deceptionsDetected} / {is.misidentificationsOccurred}</div>
+                      <div className="text-[10px] text-white/50">исправлено: {is.misidentificationsCorrected} · слухи: {is.rumorSearchInfluences}</div>
+                    </div>
+                    <div className="p-2 rounded bg-white/[0.03] border border-white/10">
+                      <div className="text-[10px] text-white/55">Расследования стражи</div>
+                      <div className="text-base font-semibold text-indigo-200">{is.guardInvestigationsStarted}</div>
+                      <div className="text-[10px] text-white/50">незав. версий: {is.guardIndependentVersions} · устар. пров.: {is.staleMemoryChecks}</div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    <div className="p-2.5 rounded bg-white/[0.03] border border-white/10 space-y-1.5">
+                      <div className="font-semibold text-[#ffe8b3]">1. Поисковые досье и причинная трассировка RZX ({is.activeDossiers.length})</div>
+                      <div className="space-y-2 max-h-64 overflow-y-auto text-[10px] font-mono-num">
+                        {is.activeDossiers.length === 0 ? (
+                          <div className="text-white/50">Поисковых досье пока нет — все NPC используют текущую локальную память</div>
+                        ) : (
+                          is.activeDossiers.map((d) => (
+                            <div key={d.id} className="p-2 rounded bg-black/25 border border-white/10 space-y-1">
+                              <div className="flex flex-wrap justify-between gap-1">
+                                <span className="text-amber-200 font-semibold">{d.npcName} [{d.category}] · {d.strategy}</span>
+                                <span className="text-sky-200">stage={d.stage} · v{d.contextVersion} · prio={d.priority}</span>
+                              </div>
+                              <div className="text-white/80">Цель: {d.originalIntentRu} ({d.triggerReasonRu})</div>
+                              <div className="text-white/60">
+                                Гипотез: {d.hypothesesCount} · прот.: {d.contradictionsCount} · опрошено: {d.askedCount} · отказов: {d.refusalsCount} · обманов: {d.deceptionsCount}
+                              </div>
+                              {d.openGaps.length > 0 && (
+                                <div className="text-rose-200/80">Пробелы: {d.openGaps.join(' | ')}</div>
+                              )}
+                              {d.evaluatedOptions.length > 0 && (
+                                <div className="text-emerald-200/80">
+                                  RZX-оценка: {d.evaluatedOptions.map((o) => `${o.strategy}=${o.score}`).join(', ')}
+                                </div>
+                              )}
+                              {d.causalTrace.length > 0 && (
+                                <div className="border-t border-white/10 pt-1 space-y-0.5 text-white/70">
+                                  {d.causalTrace.map((st, idx) => (
+                                    <div key={idx}>
+                                      <span className="text-sky-300">t={st.tick} [{st.phase}]</span> {st.summaryRu}
+                                      {st.chosenReasonRu ? <span className="text-amber-200/80"> — {st.chosenReasonRu}</span> : null}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="p-2.5 rounded bg-white/[0.03] border border-white/10 space-y-1">
+                        <div className="font-semibold text-[#ffe8b3]">2. Независимое сопровождение и совместный поиск ({is.guidancePairs.length})</div>
+                        <div className="space-y-0.5 max-h-28 overflow-y-auto text-[10px] font-mono-num">
+                          {is.guidancePairs.length === 0 ? (
+                            <div className="text-white/50">Активных пар проводник/следующий пока нет</div>
+                          ) : (
+                            is.guidancePairs.map((g, idx) => (
+                              <div key={`${g.jointPlanId}-${idx}`} className="border-b border-white/5 pb-0.5 text-white/80">
+                                <span className="text-emerald-300">[{g.role}/{g.status}]</span> {g.npcName} → «{g.destinationLabel}» · мотив: {g.ownMotiveRu}
+                                {g.statusReasonRu ? <span className="text-amber-200/80"> ({g.statusReasonRu})</span> : null}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded bg-white/[0.03] border border-white/10 space-y-1">
+                        <div className="font-semibold text-[#ffe8b3]">3. Журнал событий поиска и навигации ({is.recentEvents.length})</div>
+                        <div className="space-y-0.5 max-h-36 overflow-y-auto text-[10px] font-mono-num">
+                          {is.recentEvents.length === 0 ? (
+                            <div className="text-white/50">Событий поиска пока не зафиксировано</div>
+                          ) : (
+                            is.recentEvents.map((ev, idx) => (
+                              <div key={idx} className="border-b border-white/5 pb-0.5 text-white/80">
+                                <span className="text-amber-300">t={ev.tick} [{ev.kind}]</span> {ev.summaryRu}
+                              </div>
+                            ))
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>

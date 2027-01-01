@@ -2138,14 +2138,32 @@ export function stepHealthRecoveryAndTreatments(state: WorldState, dt: number): 
       inj.bleeding = Math.max(0, inj.bleeding - 0.004 * dt);
     }
     const age = ensureNpcAgeProfile(state, s);
+    const phys = s.physiology;
     const wellFed = s.energy >= 0.45 && s.hydration >= 0.45;
     const safeAndRested = s.rzx.limbic.threat < 0.4 && s.fatigue < 0.65;
-    if (wellFed && safeAndRested && (s.integrity < 0.99 || inj.pain > 0.02 || Object.values(inj.parts).some((v) => v > 0.02))) {
-      const rate = 0.006 * age.body.recoveryMult * (s.rzx.sharedIntent.actionKind === 'rest' ? 2.1 : 1.0) * dt;
+    const physStable =
+      !phys ||
+      (phys.bleedRate < 0.04 &&
+        phys.bloodVolume >= 0.45 &&
+        phys.consciousness !== 'unconscious');
+    if (
+      wellFed &&
+      safeAndRested &&
+      physStable &&
+      (s.integrity < 0.99 || inj.pain > 0.02 || Object.values(inj.parts).some((v) => v > 0.02))
+    ) {
+      // Calibrated ~10x slower than legacy 0.006/dt — natural healing requires nourishment, hydration, rest, and stopped bleeding.
+      const bandageBonus = phys && phys.bandagedTick !== undefined && state.tick - phys.bandagedTick <= 180 ? 1.35 : 1.0;
+      const rate =
+        0.00055 *
+        age.body.recoveryMult *
+        (s.rzx.sharedIntent.actionKind === 'rest' ? 1.75 : 1.0) *
+        bandageBonus *
+        dt;
       s.integrity = clamp01(s.integrity + rate);
-      inj.pain = Math.max(0, inj.pain - rate * 2.2);
+      inj.pain = Math.max(0, inj.pain - rate * 2.0);
       for (const k of Object.keys(inj.parts) as BodyPartId[]) {
-        inj.parts[k] = Math.max(0, inj.parts[k] - rate * 1.4);
+        inj.parts[k] = Math.max(0, inj.parts[k] - rate * 1.35);
       }
       inj.lastRecoveryTick = state.tick;
       civ.telemetry.naturalRecoveries += 1;
@@ -2155,11 +2173,11 @@ export function stepHealthRecoveryAndTreatments(state: WorldState, dt: number): 
     const worstPart = (Object.entries(inj.parts) as Array<[BodyPartId, number]>).sort((a, b) => b[1] - a[1])[0];
     if ((s.integrity < 0.72 || (worstPart && worstPart[1] > 0.25) || inj.bleeding > 0.15) && !civ.treatments.some((t) => t.patientId === s.id && t.status !== 'completed' && t.status !== 'failed')) {
       const healer = living
-        .filter((h) => h.id !== s.id && h.factionId === s.factionId && dist2(h.pos, s.pos) <= 28 && h.energy >= 0.4 && h.rzx.limbic.threat < 0.5)
+        .filter((h) => h.id !== s.id && h.factionId === s.factionId && dist2(h.pos, s.pos) <= 28 && h.energy >= 0.4 && h.rzx.limbic.threat < 0.5 && h.physiology?.consciousness !== 'unconscious')
         .sort((a, b) => ((s.relations[b.id]?.trust ?? 0.5) - (s.relations[a.id]?.trust ?? 0.5)))[0];
       if (healer) {
         proposeTreatment(state, s, healer, worstPart && worstPart[1] > 0.45 ? 'bone_setting' : 'bandage', worstPart?.[0]);
-      } else {
+      } else if (s.physiology?.consciousness !== 'unconscious') {
         proposeTreatment(state, s, s, 'rest', worstPart?.[0]);
       }
     }
@@ -2177,9 +2195,9 @@ export function stepHealthRecoveryAndTreatments(state: WorldState, dt: number): 
     if (tc.status === 'completed' || tc.status === 'failed') continue;
     const patient = state.subjects.find((s) => s.id === tc.patientId && s.alive);
     const healer = state.subjects.find((s) => s.id === tc.healerId && s.alive);
-    if (!patient || !healer) {
+    if (!patient || !healer || healer.physiology?.consciousness === 'unconscious') {
       tc.status = 'failed';
-      tc.reasonRu = 'пациент или лекарь погиб';
+      tc.reasonRu = 'пациент или лекарь погиб / без сознания';
       civ.telemetry.treatmentsFailed += 1;
       continue;
     }
@@ -2216,10 +2234,17 @@ export function stepHealthRecoveryAndTreatments(state: WorldState, dt: number): 
     if (tc.progress >= 1) {
       const inj = ensureInjuryState(civ, patient.id);
       const isUndead = tc.method === 'undead_bone_repair';
-      patient.integrity = clamp01(patient.integrity + (isUndead ? 0.28 : 0.22));
+      patient.integrity = clamp01(patient.integrity + (isUndead ? 0.28 : 0.14));
       inj.bleeding = Math.max(0, inj.bleeding - 0.55);
       inj.pain = Math.max(0, inj.pain - 0.35);
       if (tc.targetPart) inj.parts[tc.targetPart] = Math.max(0, inj.parts[tc.targetPart] - 0.45);
+      if (patient.physiology && !isUndead) {
+        patient.physiology.bleedRate = Math.max(0, patient.physiology.bleedRate * (tc.method === 'bandage' ? 0.15 : 0.45));
+        if (tc.method === 'bandage' || tc.method === 'herbs' || tc.method === 'tincture') {
+          patient.physiology.bandagedTick = state.tick;
+          patient.physiology.bandageQuality = Math.max(patient.physiology.bandageQuality, tc.method === 'tincture' ? 0.92 : 0.78);
+        }
+      }
       tc.status = 'completed';
       civ.telemetry.treatmentsCompleted += 1;
       if (isUndead) civ.telemetry.undeadRepairs += 1;

@@ -220,7 +220,8 @@ export type CognitiveSignalKind =
   | 'OpportunityCue'
   | 'SocialReassurance'
   | 'AuthorityPressure'
-  | 'ResourceDeficit';
+  | 'ResourceDeficit'
+  | 'UncertaintyDetected';
 
 export interface CognitiveSignal {
   id: string;
@@ -464,6 +465,17 @@ export interface SharedIntent {
   expectedOutcome?: number;
   priority?: number;
   risk?: number;
+  // Extended Intent Lifecycle & Dynamic Re-evaluation (Part II §3 + Part V §9)
+  lifecycleStatus?: 'forming' | 'active' | 'waiting' | 'suspended' | 'interrupted' | 'revised' | 'abandoned' | 'completed';
+  originalMotive?: string;
+  originalTargetId?: string;
+  desiredOutcome?: string;
+  attemptCount?: number;
+  suspendedReason?: string;
+  violenceLevel?: 'none' | 'stop_threat' | 'inflict_pain' | 'wound' | 'kill';
+  willingnessToUseWeapon?: number;
+  competingMotivations?: Array<{ motive: string; weight: number; chosen: boolean }>;
+  revisionHistory?: Array<{ tick: number; prevGoal: string; newGoal: string; reasonRu: string }>;
 }
 
 export interface FeedbackRecord {
@@ -744,6 +756,361 @@ export interface HesolEmotionalState {
   totalReappraisals: number;
 }
 
+// === RZX Intent-Oriented Search, Spatial/Person Memory & Social Navigation (embedded in RzxState) ===
+
+export type ProtectedSpatialCategory =
+  | 'FOOD_SOURCE'
+  | 'WATER_SOURCE'
+  | 'SHELTER'
+  | 'SLEEP_LOCATION'
+  | 'WARMTH_SOURCE'
+  | 'HOME'
+  | 'SOCIAL_REFUGE'
+  | 'SETTLEMENT'
+  | 'WORKPLACE'
+  | 'LANDMARK'
+  | 'RESOURCE';
+
+export interface ProtectedSpatialMemoryEntry {
+  id: string;
+  category: ProtectedSpatialCategory;
+  role: 'primary' | 'alternative' | 'historical';
+  protectedSlot: boolean;
+  placeName: string;
+  objectLabel: string;
+  /** Subjective reference to a world entity (may be undefined when known by name only, or stale/misidentified). */
+  entityRefId?: string;
+  /** Approximate remembered position (undefined when NPC knows name/association only, NOT coordinates!). */
+  approxPos?: Vec2;
+  landmarkHint?: string;
+  directionHint?: string;
+  perceivedExists: boolean;
+  believedDestroyed?: boolean;
+  confidence: number; // 0..1
+  sourceId: string; // 'self' or another NPC id
+  originatorId?: string;
+  hopCount: number;
+  isRumor?: boolean;
+  observedTick: number;
+  lastVerifiedTick?: number;
+  failedChecks: number;
+  /** Strictly read-only Observatory diagnostic tag (NEVER read by NPC cognition!). */
+  misidentifiedFromId?: string;
+}
+
+export interface KnownRouteRecord {
+  id: string;
+  fromLabel: string;
+  toLabel: string;
+  targetSpatialId?: string;
+  waypoints: Vec2[];
+  landmarks: string[];
+  directionHint?: string;
+  confidence: number; // 0..1
+  sourceId: string;
+  learnedTick: number;
+  failedAttempts: number;
+  lastOutcome?: 'success' | 'blocked' | 'wrong_route' | 'missing_target' | 'abandoned';
+  obstaclesNoted?: string[];
+}
+
+export type PersonLocationKind =
+  | 'HOME'
+  | 'WORKPLACE'
+  | 'USUAL_LOCATION'
+  | 'LAST_SEEN'
+  | 'LAST_KNOWN_ROUTE'
+  | 'ASSOCIATED_LOCATION'
+  | 'SOCIAL_HUB'
+  | 'KNOWN_CONTACTS'
+  | 'POSSIBLE_CONTACTS';
+
+export interface PersonLocationMemory {
+  id: string;
+  /** Subjective entity link (may be undefined or point to wrong same-named person until corrected!). */
+  suspectedEntityId?: string;
+  nameLabel: string;
+  nickname?: string;
+  professionHint?: string;
+  descriptionHint?: string;
+  homeHubName?: string;
+  homePos?: Vec2;
+  workplaceLabel?: string;
+  workplacePos?: Vec2;
+  usualLocationLabel?: string;
+  usualPos?: Vec2;
+  lastSeenPos?: Vec2;
+  lastSeenPlaceLabel?: string;
+  lastSeenTick?: number;
+  lastKnownRouteHint?: string;
+  associatedPlaceLabels: string[];
+  knownContactIds: string[];
+  possibleContactIds: string[];
+  confidence: number; // 0..1
+  sourceId: string;
+  originatorId?: string;
+  hopCount: number;
+  updatedTick: number;
+  isStale?: boolean;
+  believedMoved?: boolean;
+  misidentificationHistory?: Array<{
+    tick: number;
+    confusedWithEntityId: string;
+    corrected: boolean;
+    reasonRu: string;
+  }>;
+}
+
+export type SearchCategory =
+  | 'food'
+  | 'water'
+  | 'shelter'
+  | 'resource'
+  | 'place'
+  | 'person'
+  | 'informant'
+  | 'guide'
+  | 'information'
+  | 'suspect'
+  | 'route'
+  | 'weapon'
+  | 'healer';
+
+export type SearchStrategyKind =
+  | 'direct_search'
+  | 'search_for_people'
+  | 'information_search'
+  | 'guidance_search'
+  | 'exploratory_search'
+  | 'follow_guide'
+  | 'verify_contradiction'
+  | 'alternative_strategy'
+  | 'return_to_known';
+
+export type SearchStageKind =
+  | 'detect_gap'
+  | 'memory_check'
+  | 'evaluate_options'
+  | 'approach_informant'
+  | 'inquire'
+  | 'await_response'
+  | 'navigate_lead'
+  | 'explore_sector'
+  | 'follow_guide'
+  | 'verify_local'
+  | 'reassess'
+  | 'resolved'
+  | 'deferred'
+  | 'abandoned';
+
+export interface SearchHypothesis {
+  id: string;
+  summaryRu: string;
+  kind: 'location' | 'person_location' | 'intermediary' | 'route' | 'status' | 'guide_offer' | 'alternative';
+  targetLabel: string;
+  placeLabel?: string;
+  approxPos?: Vec2;
+  landmarkHint?: string;
+  directionHint?: string;
+  recommendedContactId?: string;
+  recommendedContactName?: string;
+  entityRefId?: string;
+  sourceId: string;
+  originatorId?: string;
+  hopCount: number;
+  observedPersonally: boolean;
+  isRumor: boolean;
+  isLieSuspected?: boolean;
+  confidence: number; // 0..1
+  createdTick: number;
+  verifiedStatus: 'unverified' | 'confirmed' | 'refuted' | 'stale' | 'contradicted';
+  contradictsHypothesisId?: string;
+  rumorChainId?: string;
+}
+
+export interface KnowledgeGap {
+  id: string;
+  kind:
+    | 'missing_location'
+    | 'missing_place'
+    | 'missing_route'
+    | 'missing_person'
+    | 'missing_intermediary'
+    | 'missing_guide'
+    | 'unverified_claim'
+    | 'contradiction'
+    | 'ambiguous_identity';
+  descriptionRu: string;
+  targetLabel: string;
+  resolved: boolean;
+  createdTick: number;
+  resolvedTick?: number;
+}
+
+export interface AskedNpcRecord {
+  targetNpcId: string;
+  targetName: string;
+  questionKind: string;
+  topicSummaryRu: string;
+  contextVersion: number;
+  askedTick: number;
+  heard: boolean;
+  understood: boolean;
+  outcome:
+    | 'no_response'
+    | 'unknown'
+    | 'partial_info'
+    | 'full_info'
+    | 'recommended_contact'
+    | 'guidance_accepted'
+    | 'refused'
+    | 'evaded'
+    | 'suspected_lie'
+    | 'contradiction';
+  answerSummaryRu?: string;
+  messageId?: string;
+}
+
+export interface SearchCausalStep {
+  tick: number;
+  phase:
+    | 'world_event'
+    | 'perception'
+    | 'memory'
+    | 'knowledge_gap'
+    | 'motivation'
+    | 'rzx_evaluation'
+    | 'strategy'
+    | 'communication'
+    | 'movement'
+    | 'outcome'
+    | 'feedback';
+  summaryRu: string;
+  alternativesConsidered?: string[];
+  chosenReasonRu?: string;
+}
+
+export interface SearchDossier {
+  id: string;
+  ownerId: string;
+  originalIntentRu: string;
+  currentGoalRu: string;
+  triggerReasonRu: string;
+  category: SearchCategory;
+  targetLabel: string;
+  targetPlaceName?: string;
+  /** Optional warrant/subject clue id; NEVER used to read coordinates from WorldState! */
+  targetEntityHintId?: string;
+  status: 'active' | 'resolved' | 'deferred' | 'abandoned';
+  priority: number; // 0..1
+  motivationalSalience: number; // 0..1
+  urgency: number; // 0..1
+  strategy: SearchStrategyKind;
+  stage: SearchStageKind;
+  expansionTier: 'local' | 'spatial' | 'social' | 'informational' | 'strategic';
+  /** Increments when genuinely new context (landmark, intermediary, contradiction) arrives, enabling meaningful re-asking. */
+  contextVersion: number;
+  startedTick: number;
+  lastUpdatedTick: number;
+  resolvedTick?: number;
+  gaps: KnowledgeGap[];
+  hypotheses: SearchHypothesis[];
+  askedHistory: AskedNpcRecord[];
+  checkedPositions: Array<{ pos: Vec2; tick: number; result: string }>;
+  failedRouteIds: string[];
+  refusalIds: string[];
+  deceptionsDetected: Array<{ liarId: string; tick: number; reasonRu: string }>;
+  activeTargetNpcId?: string;
+  activeWaypoint?: Vec2;
+  exploreAngleIdx: number;
+  exploreRadius: number;
+  guideId?: string;
+  jointPlanId?: string;
+  arrestId?: string;
+  lastEvaluatedOptions?: Array<{ strategy: SearchStrategyKind; score: number; reasonRu: string }>;
+  causalTrace: SearchCausalStep[];
+}
+
+export interface GuidanceParticipation {
+  role: 'guide' | 'follower';
+  jointPlanId: string;
+  partnerId: string;
+  destinationLabel: string;
+  /** Known to guide (from guide's own memory); follower relies on visual tracking of guide! */
+  destinationPos?: Vec2;
+  ownMotiveRu: string;
+  startedTick: number;
+  lastVisualContactTick: number;
+  lastSeenGuidePos?: Vec2;
+  status: 'active' | 'arrived' | 'diverged_alternative' | 'lost_sight' | 'guide_stopped' | 'cancelled';
+  statusReasonRu?: string;
+}
+
+export interface NpcSearchState {
+  dossiers: SearchDossier[];
+  spatialMemory: ProtectedSpatialMemoryEntry[];
+  routes: KnownRouteRecord[];
+  personMemory: Record<string, PersonLocationMemory>;
+  guidance?: GuidanceParticipation;
+  knowledgeGapMotivation: number; // 0..1
+  lastSearchStepTick: number;
+  totalSearchesStarted: number;
+  totalSearchesResolved: number;
+  totalInquiriesAsked: number;
+  totalGuidanceCompleted: number;
+  totalDeceptionsUncovered: number;
+}
+
+export interface SearchTelemetryEvent {
+  tick: number;
+  npcId: string;
+  npcName: string;
+  kind:
+    | 'search_started'
+    | 'strategy_changed'
+    | 'inquiry_sent'
+    | 'inquiry_answered'
+    | 'reasked_with_context'
+    | 'intermediary_found'
+    | 'guidance_accepted'
+    | 'guidance_refused'
+    | 'guidance_diverged'
+    | 'deception_exposed'
+    | 'misidentification'
+    | 'misidentification_corrected'
+    | 'stale_source_verified'
+    | 'guard_lead'
+    | 'search_resolved'
+    | 'search_abandoned';
+  summaryRu: string;
+  dossierId?: string;
+  otherNpcId?: string;
+}
+
+export interface SearchSystemTelemetry {
+  searchesStarted: number;
+  searchesResolved: number;
+  searchesAbandoned: number;
+  inquiriesSent: number;
+  inquiriesAnswered: number;
+  inquiriesReaskedWithNewContext: number;
+  intermediaryChains: number;
+  guidanceRequests: number;
+  guidanceAccepted: number;
+  guidanceRefused: number;
+  guidanceDivergedAlternative: number;
+  deceptionsDetected: number;
+  misidentificationsOccurred: number;
+  misidentificationsCorrected: number;
+  rumorSearchInfluences: number;
+  guardInvestigationsStarted: number;
+  guardIndependentVersions: number;
+  staleMemoryChecks: number;
+  protectedMemoriesPreserved: number;
+  strategySwitches: number;
+  recentEvents: SearchTelemetryEvent[];
+}
+
 export interface RzxState {
   mode: RzxMode;
   activeOperators: RzxOperator[];
@@ -802,6 +1169,8 @@ export interface RzxState {
   lastMemoryLifecycleTick?: number;
   // HESOL multi-level emotional state (embedded directly inside RzxState — single brain!)
   hesol?: HesolEmotionalState;
+  // Intent-Oriented Search, Protected Spatial Memory & Person Location Memory (embedded directly inside RzxState!)
+  searchState?: NpcSearchState;
 }
 
 export type SilhouetteVariant = 'scout' | 'courier' | 'advisor' | 'guard' | 'traveler';
@@ -824,6 +1193,8 @@ export interface Subject {
   warmth: number; // 0..1
   integrity: number; // 0..1
   alive: boolean;
+  // Extended physical body state: blood, bleeding, balance, posture, consciousness, bandaging (Part III §4-5, §8)
+  physiology?: BodyPhysiologyState;
   // Acquired practical experience (emergent from repeated actions, not RPG class)
   experience: Record<string, number>;
   // Physical possessions
@@ -1209,6 +1580,19 @@ export interface CausalEvent {
   objectiveSummary: string;
   perceivedSummary: string;
   mechanism: string;
+  // Unified causal registration fields (Part XIV §18-19)
+  initiatorId?: string;
+  targetIds?: string[];
+  action?: string;
+  intentId?: string;
+  physicalResult?: string;
+  observerIds?: string[];
+  subjectiveInterpretations?: Array<{
+    observerId: string;
+    roleAssigned: 'hero' | 'criminal' | 'victim' | 'provoked' | 'bystander' | 'uncertain';
+    summaryRu: string;
+  }>;
+  consequenceNotes?: string[];
 }
 
 export interface AblationConfig {
@@ -1282,6 +1666,10 @@ export interface AblationConfig {
   ucolAcousticCompetitionEnabled?: boolean;
   ucolSpeechRzxFeedbackEnabled?: boolean;
   ucolNonverbalEnabled?: boolean;
+  // Intent-Oriented Search & Social Navigation ablation flag (default true)
+  intentSearchEnabled?: boolean;
+  // Integrated Cognition, Physiology, Combat, Social Networks & Dialogue ablation flag (default true)
+  integratedBehaviorEnabled?: boolean;
 }
 
 export interface PlayerState {
@@ -1960,6 +2348,10 @@ export interface WorldState {
   settlementEconomy?: Record<string, unknown>;
   // Survival Autonomy, Water Sources, Expedition Camps & Death Diagnostics
   survivalState?: Record<string, unknown>;
+  // Intent-Oriented Search & Social Navigation telemetry (serialized with WorldState)
+  searchTelemetry?: SearchSystemTelemetry;
+  // Integrated Physiology, Directional Combat, Social Network, Reputation/Pride & Dialogue Floor state
+  integratedBehavior?: IntegratedBehaviorState;
 }
 
 export type AdvisorEventCategory =
@@ -4052,6 +4444,238 @@ export interface PhysicalEconomyState {
   telemetry: PhysicalEconomyTelemetry;
   lastStepTick: number;
 }
+
+// === Integrated Physiology, Combat, Social Network, Reputation/Pride & Dialogue Floor ===
+
+export type BodyPosture = 'standing' | 'staggered' | 'prone' | 'trying_to_rise' | 'incapacitated';
+export type ConsciousnessState = 'alert' | 'dazed' | 'semiconscious' | 'unconscious';
+export type WeaknessTier = 'normal' | 'weakened' | 'critical' | 'collapsed';
+export type BodyHitZone = 'head' | 'torso' | 'arm_l' | 'arm_r' | 'leg_l' | 'leg_r';
+
+export interface BodyPhysiologyState {
+  bloodVolume: number; // 0..1 (independent blood pool, open to future mechanics)
+  bleedRate: number; // 0..1 (active loss per sec before clotting/bandaging)
+  balance: number; // 0..1 (knocked down when <= 0.18)
+  posture: BodyPosture;
+  consciousness: ConsciousnessState;
+  weaknessTier: WeaknessTier;
+  fallCount: number;
+  lastFallTick: number;
+  lastFallCause?: string;
+  riseAttempts: number;
+  lastRiseAttemptTick: number;
+  bandagedTick: number;
+  bandageQuality: number; // 0..1
+  bandagingProgress: number; // 0..1
+  bandagingTargetId?: string;
+  droppedWeaponId?: string;
+  lastStrikeTick: number;
+  lastStrikeDir?: Vec2;
+  lastStrikeHitZone?: BodyHitZone;
+  lastAttackerId?: string;
+  combatShock: number; // 0..1
+  naturalRegenRatePerSec: number;
+  physicalLimits: string[];
+}
+
+export interface CombatIncidentRecord {
+  id: string;
+  tick: number;
+  attackerId: string;
+  attackerName: string;
+  defenderId: string;
+  defenderName: string;
+  direction: Vec2;
+  reach: number;
+  hit: boolean;
+  missReason?: string;
+  incidentalBystanderId?: string;
+  incidentalBystanderName?: string;
+  damage: number;
+  armorMitigated: number;
+  bleedAdded: number;
+  balanceDelta: number;
+  causedFall: boolean;
+  defenderWasProne: boolean;
+  attackerCountOnTarget: number;
+  hitZone: BodyHitZone;
+  violenceIntent: 'stop_threat' | 'inflict_pain' | 'wound' | 'kill';
+  weaponUsed: string;
+}
+
+export type SocialInteractionEventKind =
+  | 'introduced'
+  | 'helped'
+  | 'betrayed'
+  | 'deceived'
+  | 'defended'
+  | 'beat'
+  | 'saved'
+  | 'refused'
+  | 'praised_or_slandered'
+  | 'found_person'
+  | 'brokered'
+  | 'spread_info'
+  | 'intervened_conflict'
+  | 'interrupted_speech'
+  | 'yielded_floor'
+  | 'bandaged';
+
+export interface SocialInteractionMemoryEntry {
+  id: string;
+  tick: number;
+  kind: SocialInteractionEventKind;
+  actorId: string;
+  targetId?: string;
+  thirdPartyId?: string;
+  valence: number; // -1..1
+  confidence: number; // 0..1
+  sourceId: string; // 'self' if directly perceived
+  summaryRu: string;
+}
+
+export interface KnownSocialLink {
+  subjectAId: string;
+  subjectBId: string;
+  believedRelation: 'friend' | 'ally' | 'enemy' | 'acquaintance' | 'broker' | 'unknown';
+  confidence: number; // 0..1
+  sourceId: string;
+  tick: number;
+  isFalseBelief?: boolean;
+}
+
+export interface SocialIntroductionRecord {
+  id: string;
+  tick: number;
+  introducerId: string;
+  introducerName: string;
+  personAId: string;
+  personAName: string;
+  personBId: string;
+  personBName: string;
+  motive: 'help' | 'friendship' | 'trade' | 'alliance' | 'influence' | 'manipulation';
+  framing: 'honest' | 'flattering' | 'hostile' | 'fabricated';
+  trustShiftA: number;
+  trustShiftB: number;
+  summaryRu: string;
+}
+
+export interface BrokerageProfile {
+  npcId: string;
+  npcName: string;
+  introductionsMade: number;
+  infoRelayed: number;
+  distinctGroupBridges: number;
+  bridgeScore: number; // 0..1+
+  informalInfluence: number; // 0..1+
+  credibilityPenalty: number; // 0..1
+  active: boolean;
+  lastActivityTick: number;
+}
+
+export interface AchievementStoryRecord {
+  id: string;
+  tick: number;
+  tellerId: string;
+  tellerName: string;
+  heroId: string;
+  heroName: string;
+  titleRu: string;
+  isSelf: boolean;
+  isObjectiveTruth: boolean;
+  associationClaim?: string;
+  boastLevel: number; // 0..1
+  listenerReactions: Array<{
+    listenerId: string;
+    listenerName: string;
+    believed: boolean;
+    prideDelta: number;
+    envyDelta: number;
+    respectHeroDelta: number;
+    respectTellerDelta: number;
+    bragIrritation: number;
+    relationDelta: number;
+    reasonRu: string;
+  }>;
+}
+
+export interface DialogueFloorChannel {
+  id: string;
+  location: Vec2;
+  activeSpeakerId: string;
+  activeSpeakerName: string;
+  startedTick: number;
+  lastActivityTick: number;
+  requesters: Array<{ npcId: string; npcName: string; tick: number }>;
+  listeners: string[];
+  refusedListeners: string[];
+  interruptedByIds: string[];
+  isGroupAddress: boolean;
+}
+
+export interface DialogueFloorEvent {
+  tick: number;
+  kind:
+    | 'request_floor'
+    | 'claim_floor'
+    | 'hold_floor'
+    | 'yield_floor'
+    | 'interrupt'
+    | 'request_listening'
+    | 'demand_silence'
+    | 'invite_response'
+    | 'invite_turn'
+    | 'refuse_to_listen'
+    | 'acknowledge_listening'
+    | 'address_group'
+    | 'address_person';
+  speakerId: string;
+  speakerName: string;
+  targetId?: string;
+  heardCount: number;
+  understoodCount: number;
+  interruptedSpeakerId?: string;
+  summaryRu: string;
+}
+
+export interface IntegratedBehaviorState {
+  combatIncidents: CombatIncidentRecord[];
+  introductions: SocialIntroductionRecord[];
+  brokerageByNpc: Record<string, BrokerageProfile>;
+  achievementStories: AchievementStoryRecord[];
+  socialMemoryByNpc: Record<string, SocialInteractionMemoryEntry[]>;
+  knownLinksByNpc: Record<string, KnownSocialLink[]>;
+  dialogueChannels: DialogueFloorChannel[];
+  dialogueEvents: DialogueFloorEvent[];
+  telemetry: {
+    fallsTotal: number;
+    unconsciousTotal: number;
+    riseAttemptsTotal: number;
+    riseSuccessTotal: number;
+    bandagesCompleted: number;
+    directionalStrikesTotal: number;
+    directionalMissesTotal: number;
+    incidentalHitsTotal: number;
+    proneStrikesTotal: number;
+    multiAttackerSuppressions: number;
+    collisionSeparations: number;
+    weaponSearchesStarted: number;
+    intentRevisionsTotal: number;
+    introductionsTotal: number;
+    achievementsShared: number;
+    boastBacklashes: number;
+    truthWorsenedRelations: number;
+    lieTemporarilyImproved: number;
+    floorInterruptions: number;
+    floorYields: number;
+    groupAddresses: number;
+    refusalsToListen: number;
+    postCombatHealerSearches: number;
+    postCombatRevengeIntents: number;
+    witnessDivergences: number;
+  };
+}
+
 
 
 

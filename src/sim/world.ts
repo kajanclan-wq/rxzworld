@@ -30,6 +30,20 @@ import {
   reactivateEmotionalMemories,
   stepHesolEmotionalDynamics,
 } from './hesolEmotions';
+import {
+  createInitialSearchTelemetry,
+  stepIntentSearch,
+} from './intentSearch';
+import {
+  createInitialIntegratedBehaviorState,
+  ensureIntegratedBehaviorState,
+  evaluatePhysiologyCapabilities,
+  evaluateViolenceMotivation,
+  initiateWeaponSearchForIntent,
+  resolveDirectionalStrike,
+  stepPhysiologyAndCollisions,
+} from './physiologyCombat';
+import { stepSocialNetworkAndDialogue } from './socialNetworkDialogue';
 import { ensureCoEvolutionTelemetry, getActiveCoEvolutionProfile } from './rzxCoEvolution';
 import {
   broadcastRzxEvent,
@@ -909,9 +923,13 @@ export function createInitialWorld(seed = 20261221, genConfig?: WorldGenConfig):
     ucolAcousticCompetitionEnabled: true,
     ucolSpeechRzxFeedbackEnabled: true,
     ucolNonverbalEnabled: true,
+    intentSearchEnabled: true,
+    integratedBehaviorEnabled: true,
   };
 
   const state: WorldState = {
+    searchTelemetry: createInitialSearchTelemetry(),
+    integratedBehavior: createInitialIntegratedBehaviorState(),
     seed,
     tick: 0,
     elapsedSeconds: 0,
@@ -3269,6 +3287,32 @@ export function stepCombatAndRaids(state: WorldState, _dt: number): ActiveSkirmi
 
       if (!interfactionTrigger && !intrafactionTrigger && !aAttacking && !bAttacking) continue;
 
+      const ibEnabled = state.ablation?.integratedBehaviorEnabled !== false;
+      const aUnconscious = a.physiology?.consciousness === 'unconscious' || a.physiology?.posture === 'incapacitated';
+      const bUnconscious = b.physiology?.consciousness === 'unconscious' || b.physiology?.posture === 'incapacitated';
+      if (aUnconscious && bUnconscious) continue;
+
+      let vmA: ReturnType<typeof evaluateViolenceMotivation> | null = null;
+      let vmB: ReturnType<typeof evaluateViolenceMotivation> | null = null;
+      if (ibEnabled) {
+        vmA = aUnconscious ? null : evaluateViolenceMotivation(state, a, b);
+        vmB = bUnconscious ? null : evaluateViolenceMotivation(state, b, a);
+        const aWantsAttack = vmA?.recommendedStrategy === 'attack_armed' || vmA?.recommendedStrategy === 'attack_unarmed';
+        const bWantsAttack = vmB?.recommendedStrategy === 'attack_armed' || vmB?.recommendedStrategy === 'attack_unarmed';
+        // 5-layer violence motivation filter: anger alone without combat commitment does not force a fight!
+        const activeMeleeEngaged = a.physiology?.lastAttackerId === b.id || b.physiology?.lastAttackerId === a.id;
+        const acuteCloseClash = d <= 5.0 && (activeMeleeEngaged || a.rzx.limbic.threat >= 0.82 || b.rzx.limbic.threat >= 0.82);
+        if (!atWarAB && !aAttacking && !bAttacking && !acuteCloseClash) {
+          if (vmA?.recommendedStrategy === 'search_weapon' && vmA.harmIntentLevel === 'kill') {
+            initiateWeaponSearchForIntent(state, a, b, vmA.reasonRu);
+          }
+          if (vmB?.recommendedStrategy === 'search_weapon' && vmB.harmIntentLevel === 'kill') {
+            initiateWeaponSearchForIntent(state, b, a, vmB.reasonRu);
+          }
+          if (!aWantsAttack && !bWantsAttack) continue;
+        }
+      }
+
       const kind: CombatKind = sameFaction ? 'intrafaction' : 'interfaction';
       const useLegacy = isLegacyWeaponBonusEnabled(state);
       let eqADmg = 0;
@@ -3291,30 +3335,6 @@ export function stepCombatAndRaids(state: WorldState, _dt: number): ActiveSkirmi
 
       const unarmedA = !useLegacy && eqADmg <= 0;
       const unarmedB = !useLegacy && eqBDmg <= 0;
-      const exch = resolveBalancedCombatExchange({
-        attackerSpecies: spA,
-        defenderSpecies: spB,
-        attackerIntegrity: a.integrity,
-        defenderIntegrity: b.integrity,
-        attackerEnergy: a.energy,
-        defenderEnergy: b.energy,
-        attackerHydration: a.hydration,
-        defenderHydration: b.hydration,
-        attackerFatigue: a.fatigue,
-        defenderFatigue: b.fatigue,
-        attackerAggression: a.aggression ?? 0.4,
-        defenderAggression: b.aggression ?? 0.4,
-        attackerWeaponDamage: eqADmg,
-        defenderWeaponDamage: eqBDmg,
-        attackerArmorBonus: eqARes,
-        defenderArmorBonus: eqBRes,
-        attackerUnarmed: unarmedA,
-        defenderUnarmed: unarmedB,
-        seed: state.seed + state.tick * 131 + i * 37 + j * 17 + Math.round((a.integrity + b.integrity) * 1000),
-      });
-      if (eqARes >= 0.1 || eqBRes >= 0.1) {
-        ensureCivilizationState(state).telemetry.armorMitigatedHits += 1;
-      }
 
       // Mark both participants engaged this tick so one NPC cannot be pile-on killed in a single tick
       engagedThisTick.add(a.id);
@@ -3326,26 +3346,91 @@ export function stepCombatAndRaids(state: WorldState, _dt: number): ActiveSkirmi
         spA === 'undead' ||
         spB === 'undead' ||
         (a.aggression ?? 0) >= 0.78 ||
-        (b.aggression ?? 0) >= 0.78;
+        (b.aggression ?? 0) >= 0.78 ||
+        vmA?.harmIntentLevel === 'kill' ||
+        vmB?.harmIntentLevel === 'kill';
       const dmgFloor = lethalAllowed ? 0 : 0.14;
-      b.integrity = Math.max(dmgFloor, clamp01(b.integrity - exch.damageToDefender));
-      a.integrity = Math.max(dmgFloor, clamp01(a.integrity - exch.damageToAttacker));
-      applyLocalizedCombatInjury(state, b, exch.damageToDefender, { isUnarmed: unarmedA, isWeapon: !unarmedA && eqADmg > 0, attackerName: a.name });
-      applyLocalizedCombatInjury(state, a, exch.damageToAttacker, { isUnarmed: unarmedB, isWeapon: !unarmedB && eqBDmg > 0, attackerName: b.name });
+
+      let attackerWonExchange = true;
+      if (ibEnabled && d <= 4.2) {
+        // Authoritative directional melee strike physics with facing cone, reach, armor, bleeding, knockdown & witness traces
+        if (!aUnconscious) {
+          a.heading = Math.atan2(b.pos.x - a.pos.x, b.pos.z - a.pos.z);
+        }
+        if (!bUnconscious) {
+          b.heading = Math.atan2(a.pos.x - b.pos.x, a.pos.z - b.pos.z);
+        }
+        const strikeA = !aUnconscious
+          ? resolveDirectionalStrike(state, {
+              attacker: a,
+              defender: b,
+              nearbyActors: alive,
+              violenceIntent: vmA && vmA.harmIntentLevel !== 'none' ? vmA.harmIntentLevel : lethalAllowed ? 'kill' : 'inflict_pain',
+              forceUseWeapon: !unarmedA && ((vmA?.willingnessToUseWeapon ?? 0.6) >= 0.4),
+            })
+          : null;
+        if (b.integrity < dmgFloor) b.integrity = dmgFloor;
+        const strikeB =
+          b.alive && !bUnconscious && b.physiology?.consciousness !== 'unconscious'
+            ? resolveDirectionalStrike(state, {
+                attacker: b,
+                defender: a,
+                nearbyActors: alive,
+                violenceIntent: vmB && vmB.harmIntentLevel !== 'none' ? vmB.harmIntentLevel : lethalAllowed ? 'kill' : 'inflict_pain',
+                forceUseWeapon: !unarmedB && ((vmB?.willingnessToUseWeapon ?? 0.6) >= 0.4),
+              })
+            : null;
+        if (a.integrity < dmgFloor) a.integrity = dmgFloor;
+        if (eqARes >= 0.1 || eqBRes >= 0.1) {
+          ensureCivilizationState(state).telemetry.armorMitigatedHits += 1;
+        }
+        attackerWonExchange = (strikeA?.incident.damage ?? 0) >= (strikeB?.incident.damage ?? 0);
+      } else {
+        const exch = resolveBalancedCombatExchange({
+          attackerSpecies: spA,
+          defenderSpecies: spB,
+          attackerIntegrity: a.integrity,
+          defenderIntegrity: b.integrity,
+          attackerEnergy: a.energy,
+          defenderEnergy: b.energy,
+          attackerHydration: a.hydration,
+          defenderHydration: b.hydration,
+          attackerFatigue: a.fatigue,
+          defenderFatigue: b.fatigue,
+          attackerAggression: a.aggression ?? 0.4,
+          defenderAggression: b.aggression ?? 0.4,
+          attackerWeaponDamage: eqADmg,
+          defenderWeaponDamage: eqBDmg,
+          attackerArmorBonus: eqARes,
+          defenderArmorBonus: eqBRes,
+          attackerUnarmed: unarmedA,
+          defenderUnarmed: unarmedB,
+          seed: state.seed + state.tick * 131 + i * 37 + j * 17 + Math.round((a.integrity + b.integrity) * 1000),
+        });
+        if (eqARes >= 0.1 || eqBRes >= 0.1) {
+          ensureCivilizationState(state).telemetry.armorMitigatedHits += 1;
+        }
+        b.integrity = Math.max(dmgFloor, clamp01(b.integrity - exch.damageToDefender));
+        a.integrity = Math.max(dmgFloor, clamp01(a.integrity - exch.damageToAttacker));
+        applyLocalizedCombatInjury(state, b, exch.damageToDefender, { isUnarmed: unarmedA, isWeapon: !unarmedA && eqADmg > 0, attackerName: a.name });
+        applyLocalizedCombatInjury(state, a, exch.damageToAttacker, { isUnarmed: unarmedB, isWeapon: !unarmedB && eqBDmg > 0, attackerName: b.name });
+        if (spA !== 'undead') a.fatigue = clamp01(a.fatigue + exch.attackerFatigueDelta);
+        else a.fatigue = 0;
+        if (spB !== 'undead') b.fatigue = clamp01(b.fatigue + exch.defenderFatigueDelta);
+        else b.fatigue = 0;
+        attackerWonExchange = exch.attackerWonExchange;
+      }
+
       const victor =
         b.integrity <= 0.02 && a.integrity > 0.02
           ? a
           : a.integrity <= 0.02 && b.integrity > 0.02
             ? b
-            : exch.attackerWonExchange
+            : attackerWonExchange
               ? a
               : b;
       const loser = victor.id === a.id ? b : a;
       const victorFac = victor.id === a.id ? facA : facB;
-      if (spA !== 'undead') a.fatigue = clamp01(a.fatigue + exch.attackerFatigueDelta);
-      else a.fatigue = 0;
-      if (spB !== 'undead') b.fatigue = clamp01(b.fatigue + exch.defenderFatigueDelta);
-      else b.fatigue = 0;
       if (spA !== 'undead') a.energy = clamp01(a.energy - 0.025);
       if (spB !== 'undead') b.energy = clamp01(b.energy - 0.025);
 
@@ -5823,7 +5908,12 @@ export function stepWorld(state: WorldState, realDt: number): void {
       }
     }
 
-    const canWalkNow = useSurvivalAutonomy ? !isResting : (!isResting || dist2(s.pos, nearestHub.pos) > 7);
+    const physCaps =
+      state.ablation?.integratedBehaviorEnabled !== false
+        ? evaluatePhysiologyCapabilities(state, s)
+        : null;
+    const canWalkPhys = !physCaps || physCaps.moveMult > 0.01;
+    const canWalkNow = canWalkPhys && (useSurvivalAutonomy ? !isResting : (!isResting || dist2(s.pos, nearestHub.pos) > 7));
     if (!s.pilotingTransportId && s.targetPos && canWalkNow) {
       const dx = s.targetPos.x - s.pos.x;
       const dz = s.targetPos.z - s.pos.z;
@@ -5847,7 +5937,7 @@ export function stepWorld(state: WorldState, realDt: number): void {
           onCart: Boolean(s.pilotingTransportId),
           threatNear: s.rzx.limbic.threat > 0.45,
         });
-        const moveSpeed = moveProfile.effectiveSpeed * expPace;
+        const moveSpeed = moveProfile.effectiveSpeed * expPace * (physCaps ? physCaps.moveMult : 1.0);
         // Physically-grounded movement & turning inertia (NO cognitive decision locking!):
         // heavy pack / fatigue slows braking & acceleration so sudden intent shifts curve smoothly
         // instead of snapping velocity 180° in a single tick.
@@ -7165,6 +7255,13 @@ export function stepWorld(state: WorldState, realDt: number): void {
   if (state.ablation?.relationalCommunicationEnabled !== false) {
     stepRelationalCommunication(state, dt);
   }
+  if (state.ablation?.intentSearchEnabled !== false) {
+    stepIntentSearch(state, dt);
+  }
+  if (state.ablation?.integratedBehaviorEnabled !== false) {
+    stepPhysiologyAndCollisions(state, dt);
+    stepSocialNetworkAndDialogue(state, dt);
+  }
   if (state.ablation?.eraIntegrationEnabled !== false) {
     stepEraIntegration(state, dt);
   }
@@ -7335,7 +7432,11 @@ export function deserializeWorld(raw: string): WorldState | null {
       if (parsed.ablation.ucolAcousticCompetitionEnabled === undefined) parsed.ablation.ucolAcousticCompetitionEnabled = true;
       if (parsed.ablation.ucolSpeechRzxFeedbackEnabled === undefined) parsed.ablation.ucolSpeechRzxFeedbackEnabled = true;
       if (parsed.ablation.ucolNonverbalEnabled === undefined) parsed.ablation.ucolNonverbalEnabled = true;
+      if (parsed.ablation.intentSearchEnabled === undefined) parsed.ablation.intentSearchEnabled = true;
+      if (parsed.ablation.integratedBehaviorEnabled === undefined) parsed.ablation.integratedBehaviorEnabled = true;
     }
+    if (!parsed.searchTelemetry) parsed.searchTelemetry = createInitialSearchTelemetry();
+    ensureIntegratedBehaviorState(parsed);
     if (!parsed.playerSpecies) parsed.playerSpecies = 'human';
     if (!Array.isArray(parsed.globalHybridPractices)) parsed.globalHybridPractices = [];
     if (!Array.isArray(parsed.culturalHistory)) parsed.culturalHistory = [];

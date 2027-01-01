@@ -108,7 +108,10 @@ export type MessageCategory =
   | 'meme_teaching'
   | 'trade_intel'
   | 'diplomacy_gossip'
-  | 'army_alert';
+  | 'army_alert'
+  | 'search_navigation'
+  | 'dialogue_floor'
+  | 'reputation_pride';
 
 export type SpeechActKind =
   // Informational
@@ -173,7 +176,36 @@ export type SpeechActKind =
   | 'rally'
   | 'announce'
   | 'call_out'
-  | 'coordinate';
+  | 'coordinate'
+  // Search, Navigation & Guidance (UCOL AOE speech acts)
+  | 'ask_location'
+  | 'ask_who_knows'
+  | 'ask_route'
+  | 'request_guidance'
+  | 'inform_location'
+  | 'report_last_seen'
+  | 'explain_route'
+  | 'recommend_contact'
+  | 'offer_guidance'
+  | 'accept_guidance'
+  | 'refuse_guidance'
+  // Dialogue Floor, Attention & Turn-Taking (Part X §14)
+  | 'request_floor'
+  | 'claim_floor'
+  | 'hold_floor'
+  | 'yield_floor'
+  | 'request_listening'
+  | 'demand_silence'
+  | 'invite_response'
+  | 'invite_turn'
+  | 'refuse_to_listen'
+  | 'acknowledge_listening'
+  | 'address_group'
+  | 'address_person'
+  // Achievements, Pride, Social Intro & Post-Combat Aid (Parts VIII, IX, XII)
+  | 'share_achievement'
+  | 'ask_for_bandage'
+  | 'accuse_assault';
 
 export type KnowledgeOriginKind =
   | 'direct_observation'
@@ -243,6 +275,36 @@ export interface SemanticComponents {
   nickname?: string;
   replyToMessageId?: string;
   intendedTargetIds?: string[];
+  /** Intent-Oriented Search & Social Navigation semantic components (strictly passed via UCOL AOE speech) */
+  searchDossierId?: string;
+  searchCategory?: string;
+  searchTargetLabel?: string;
+  searchPlaceLabel?: string;
+  searchLandmarkHint?: string;
+  searchApproxPos?: Vec2;
+  searchDirectionHint?: string;
+  recommendedContactId?: string;
+  recommendedContactName?: string;
+  recommendedContactPos?: Vec2;
+  searchContextVersion?: number;
+  searchObjectDestroyed?: boolean;
+  searchPersonDescription?: string;
+  guidanceRefusalReason?: string;
+  guidanceJointPlanId?: string;
+  searchIsFalseLead?: boolean;
+  /** Social introductions, achievements/pride, dialogue floor & wound help */
+  introducedFraming?: 'honest' | 'flattering' | 'hostile' | 'fabricated';
+  introducedMotive?: 'help' | 'friendship' | 'trade' | 'alliance' | 'influence' | 'manipulation';
+  achievementTitle?: string;
+  achievementHeroId?: string;
+  achievementHeroName?: string;
+  achievementIsSelf?: boolean;
+  achievementIsObjectiveTruth?: boolean;
+  associationClaim?: string;
+  boastLevel?: number;
+  floorTargetSpeakerId?: string;
+  isGroupAddress?: boolean;
+  woundSeverityHint?: number;
 }
 
 export interface SemanticMessage {
@@ -402,6 +464,12 @@ export interface JointPlan {
   progress?: number; // 0..1 executable progress
   completedTick?: number;
   lastStepTick?: number;
+  /** Optional guidance / joint-search coordination metadata (participants retain independent needs & RZX!). */
+  kind?: 'general' | 'guidance' | 'joint_search';
+  guideId?: string;
+  targetLabel?: string;
+  participantGoals?: Record<string, string>;
+  divergedIds?: Array<{ npcId: string; tick: number; reasonRu: string }>;
 }
 
 export interface LieRecord {
@@ -544,6 +612,8 @@ export interface CommunicationTelemetry {
   silenceRetries?: number;
   gestureFallbacks?: number;
   hesolSpeechReactions?: number;
+  overheardEvents?: number;
+  attentionGatedDrops?: number;
 }
 
 export interface RelationalCommState {
@@ -586,6 +656,7 @@ export interface BroadcastResult {
   lieRecord?: LieRecord;
   volumePlan?: AdaptiveVolumePlan;
   matchedNameListenerIds?: string[];
+  overheardCount?: number;
 }
 
 export interface NpcInfoTrace {
@@ -760,6 +831,8 @@ function defaultTelemetry(): CommunicationTelemetry {
     silenceRetries: 0,
     gestureFallbacks: 0,
     hesolSpeechReactions: 0,
+    overheardEvents: 0,
+    attentionGatedDrops: 0,
   };
 }
 
@@ -779,6 +852,8 @@ export function ensureRelationalCommState(state: WorldState): RelationalCommStat
     if (typeof existing.telemetry.silenceRetries !== 'number') existing.telemetry.silenceRetries = 0;
     if (typeof existing.telemetry.gestureFallbacks !== 'number') existing.telemetry.gestureFallbacks = 0;
     if (typeof existing.telemetry.hesolSpeechReactions !== 'number') existing.telemetry.hesolSpeechReactions = 0;
+    if (typeof existing.telemetry.overheardEvents !== 'number') existing.telemetry.overheardEvents = 0;
+    if (typeof existing.telemetry.attentionGatedDrops !== 'number') existing.telemetry.attentionGatedDrops = 0;
     if (!Array.isArray(existing.worldEvents)) existing.worldEvents = [];
     if (!Array.isArray(existing.reports)) existing.reports = [];
     if (!Array.isArray(existing.rumorChains)) existing.rumorChains = [];
@@ -807,6 +882,41 @@ export function ensureRelationalCommState(state: WorldState): RelationalCommStat
   };
   state.relationalComm = created as unknown as Record<string, unknown>;
   return created;
+}
+
+export interface SearchSpeechListenerContext {
+  state: WorldState;
+  speaker: Subject;
+  listener: Subject;
+  msg: SemanticMessage;
+  comprehensionStatus: ComprehensionStatus;
+  understoodRatio: number;
+  understood: boolean;
+  attended: boolean;
+  believeScore: number;
+  believed: boolean;
+  canSeeSpeaker: boolean;
+  rumorChainId?: string;
+}
+
+export type SearchSpeechListenerHook = (ctx: SearchSpeechListenerContext) => void;
+
+const searchSpeechListenerHooks: SearchSpeechListenerHook[] = [];
+
+export function registerSearchSpeechListener(hook: SearchSpeechListenerHook): void {
+  if (!searchSpeechListenerHooks.includes(hook)) {
+    searchSpeechListenerHooks.push(hook);
+  }
+}
+
+export type SocialDialogueListenerHook = (ctx: SearchSpeechListenerContext) => void;
+
+const socialDialogueListenerHooks: SocialDialogueListenerHook[] = [];
+
+export function registerSocialDialogueListener(hook: SocialDialogueListenerHook): void {
+  if (!socialDialogueListenerHooks.includes(hook)) {
+    socialDialogueListenerHooks.push(hook);
+  }
 }
 
 export function ensureActorCommState(rc: RelationalCommState, npc: Subject): ActorCommState {
@@ -863,20 +973,25 @@ export function ensureActorCommState(rc: RelationalCommState, npc: Subject): Act
   return actor;
 }
 
-export function getOrCreateCommRelation(actor: ActorCommState, targetId: string, tick: number): NpcCommRelation {
+export function getOrCreateCommRelation(
+  actor: ActorCommState,
+  targetId: string,
+  tick: number,
+  seedRel?: AsymmetricRelation,
+): NpcCommRelation {
   let rel = actor.relations[targetId];
   if (!rel) {
     rel = {
       targetId,
-      trust: 0.48,
-      respect: 0.48,
-      affection: 0.45,
-      fear: 0.08,
-      irritation: 0.05,
-      resentment: 0.04,
-      gratitude: 0.08,
-      obligation: 0,
-      perceivedReliability: 0.52,
+      trust: seedRel ? clamp01(seedRel.trust) : 0.48,
+      respect: seedRel?.respect !== undefined ? clamp01(seedRel.respect) : 0.48,
+      affection: seedRel?.affection !== undefined ? clamp01(seedRel.affection) : 0.45,
+      fear: seedRel?.fear !== undefined ? clamp01(seedRel.fear) : 0.08,
+      irritation: seedRel?.irritation !== undefined ? clamp01(seedRel.irritation) : 0.05,
+      resentment: seedRel?.resentment !== undefined ? clamp01(seedRel.resentment) : 0.04,
+      gratitude: seedRel?.gratitude !== undefined ? clamp01(seedRel.gratitude) : 0.08,
+      obligation: seedRel ? clamp11(seedRel.obligation) : 0,
+      perceivedReliability: seedRel ? clamp01(seedRel.reliance) : 0.52,
       perceivedCompetence: 0.5,
       sharedInterest: 0.35,
       sharedHistory: 0.05,
@@ -1111,6 +1226,7 @@ export function evaluateAcoustics(
     listener.pos,
     speaker.id,
     extraOpts?.acousticIndex,
+    listener.id,
   );
   const envNoise = ambientNoiseOverride ?? (weatherNoise + skirmishNearby);
   // Combine environmental noise + dynamic crowd speech noise non-linearly
@@ -1231,6 +1347,62 @@ export function realizeSemanticMessage(
       text = pick(['Прости меня, погорячился.', 'Виноват — не хотел обидеть.', 'Приношу извинения.']);
     } else if (msg.speechAct === 'joke') {
       text = pick(['Слыхал, как наш сторож сам себя испугался?', 'Без смеха тут и день не пройдёт!', 'Шутка дня: кто громче всех кричит, тот дальше всех бежит!']);
+    } else if (msg.speechAct === 'ask_location') {
+      text = `Подскажи, не знаешь ли, где найти «${c.searchTargetLabel ?? c.searchPlaceLabel ?? 'нужное место'}»?`;
+    } else if (msg.speechAct === 'ask_who_knows') {
+      text = `Кто здесь может знать, где находится «${c.searchTargetLabel ?? c.searchPlaceLabel ?? 'цель'}»?`;
+    } else if (msg.speechAct === 'ask_route') {
+      text = `Как пройти к «${c.searchPlaceLabel ?? c.searchTargetLabel ?? 'этому месту'}»?`;
+    } else if (msg.speechAct === 'request_guidance') {
+      text = `Не мог бы ты проводить меня до «${c.searchTargetLabel ?? c.searchPlaceLabel ?? 'того места'}»?`;
+    } else if (msg.speechAct === 'inform_location') {
+      text = c.searchObjectDestroyed
+        ? `Говорю тебе: в «${c.searchPlaceLabel ?? 'том месте'}» ${c.searchTargetLabel ?? 'источник'} разрушен.`
+        : `«${c.searchTargetLabel ?? 'Объект'}» можно найти у «${c.searchPlaceLabel ?? c.searchLandmarkHint ?? 'ориентира'}».`;
+    } else if (msg.speechAct === 'report_last_seen') {
+      text = `В последний раз ${c.searchTargetLabel ?? 'его'} видели возле «${c.searchPlaceLabel ?? c.searchLandmarkHint ?? 'окраины'}».`;
+    } else if (msg.speechAct === 'explain_route') {
+      text = `Иди ${c.searchDirectionHint ?? 'по дороге'} к «${c.searchLandmarkHint ?? c.searchPlaceLabel ?? 'ориентиру'}».`;
+    } else if (msg.speechAct === 'recommend_contact') {
+      text = `Сам не знаю точно, спроси у ${c.recommendedContactName ?? 'знающего человека'}.`;
+    } else if (msg.speechAct === 'accept_guidance' || msg.speechAct === 'offer_guidance') {
+      text = `Ладно, пойдём — я как раз иду в сторону «${c.searchTargetLabel ?? c.searchPlaceLabel ?? 'цели'}», держись рядом.`;
+    } else if (msg.speechAct === 'refuse_guidance') {
+      text = `Не могу сейчас провести: ${c.guidanceRefusalReason ?? 'своих дел хватает'}.`;
+    } else if (msg.speechAct === 'introduce_third_party') {
+      text = `Познакомься, это ${c.introducedName ?? 'мой знакомый'}${c.introducedFraming === 'flattering' ? ' — человек редкого ума и надёжности' : c.introducedFraming === 'hostile' ? ' — но будь с ним начеку' : ''}.`;
+    } else if (msg.speechAct === 'share_achievement' || msg.speechAct === 'boast') {
+      text = c.achievementIsSelf
+        ? `Знай: я сам ${c.achievementTitle ?? 'совершил большое дело'}!`
+        : `${c.achievementHeroName ?? 'Мой знакомый'} ${c.achievementTitle ?? 'совершил подвиг'}${c.associationClaim ? ` — ${c.associationClaim}` : ''}.`;
+    } else if (msg.speechAct === 'request_floor') {
+      text = 'Позвольте мне сказать слово.';
+    } else if (msg.speechAct === 'claim_floor') {
+      text = 'Теперь моя очередь говорить — выслушайте.';
+    } else if (msg.speechAct === 'hold_floor') {
+      text = 'Подожди, я ещё не закончил мысль!';
+    } else if (msg.speechAct === 'yield_floor') {
+      text = 'Хорошо, уступаю тебе слово — говори.';
+    } else if (msg.speechAct === 'interrupt') {
+      text = 'Постой-постой, перебью — это важнее!';
+    } else if (msg.speechAct === 'request_listening') {
+      text = 'Пожалуйста, выслушай меня внимательно.';
+    } else if (msg.speechAct === 'demand_silence') {
+      text = 'Тишина! Дайте же сказать!';
+    } else if (msg.speechAct === 'invite_response' || msg.speechAct === 'invite_turn') {
+      text = 'А ты что скажешь? Твой черёд.';
+    } else if (msg.speechAct === 'refuse_to_listen') {
+      text = 'Не желаю тебя слушать — разговор окончен.';
+    } else if (msg.speechAct === 'acknowledge_listening') {
+      text = 'Я тебя слышу, продолжай.';
+    } else if (msg.speechAct === 'address_group') {
+      text = 'Послушайте все, кто здесь рядом!';
+    } else if (msg.speechAct === 'address_person') {
+      text = `${c.calledName ? `${c.calledName}, ` : ''}обращаюсь именно к тебе.`;
+    } else if (msg.speechAct === 'ask_for_bandage') {
+      text = 'Я ранен и теряю кровь — помоги перевязать рану!';
+    } else if (msg.speechAct === 'accuse_assault') {
+      text = 'На меня напали! Кто видел это — подтвердите!';
     } else {
       text = `Сообщение (${msg.speechAct}).`;
     }
@@ -1405,7 +1577,7 @@ export interface EmitMessageInput {
   claimedFactKey?: string;
   claimedValue?: string;
   trueValue?: string;
-  tags: string[];
+  tags?: string[];
   components?: SemanticComponents;
   summaryRu: string;
   summaryEn?: string;
@@ -1551,6 +1723,10 @@ export function emitSemanticMessage(
     Boolean(input.expectResponse) ||
     msg.speechAct === 'ask' ||
     msg.speechAct === 'ask_name' ||
+    msg.speechAct === 'ask_location' ||
+    msg.speechAct === 'ask_who_knows' ||
+    msg.speechAct === 'ask_route' ||
+    msg.speechAct === 'request_guidance' ||
     msg.speechAct === 'call_out' ||
     msg.speechAct === 'invite' ||
     msg.speechAct === 'propose' ||
@@ -1677,6 +1853,7 @@ export function emitSemanticMessage(
 
   const reports: ReportedInformation[] = [];
   const matchedNameListenerIds: string[] = [];
+  const pendingSearchHooks: SearchSpeechListenerContext[] = [];
   let anyOverloadThisBroadcast = false;
 
   for (const listener of candidatePool) {
@@ -1708,8 +1885,9 @@ export function emitSemanticMessage(
     );
 
     // UCOL Attention Gating & Name-Call Matching (all matching listeners in AOE react!)
-    const rel = getOrCreateCommRelation(lActor, speaker.id, state.tick);
+    const rel = getOrCreateCommRelation(lActor, speaker.id, state.tick, listener.relations[speaker.id]);
     const relationSalience = clamp01((rel.trust + rel.affection + rel.fear + rel.resentment) * 0.45);
+    const expectingReply = lActor.pendingResponses.some((tr) => !tr.resolved && state.tick <= tr.deadlineTick);
     const attGate = evaluateAttentionGating(state, speaker, listener, {
       audibility: acoustics.audibility,
       urgency: msg.urgency,
@@ -1719,9 +1897,16 @@ export function emitSemanticMessage(
       relationSalience,
       crowdNoise: acoustics.crowdNoise ?? 0,
       competingSpeakers: acoustics.competingSpeakers ?? 0,
+      expectingReply,
     });
     if (attGate.nameMatched) {
       matchedNameListenerIds.push(listener.id);
+    }
+    if (!attGate.attended) {
+      rc.telemetry.attentionGatedDrops = (rc.telemetry.attentionGatedDrops ?? 0) + 1;
+    }
+    if (intendedTargetIds && intendedTargetIds.length > 0 && !intendedTargetIds.includes(listener.id)) {
+      rc.telemetry.overheardEvents = (rc.telemetry.overheardEvents ?? 0) + 1;
     }
 
     // If listener was distracted/unattended, degrade effective audibility into background noise unless urgent/named!
@@ -2111,7 +2296,11 @@ export function emitSemanticMessage(
         });
         hesolReactionKind = rx?.kind;
       } else if (spSpeech === 'joke' || spSpeech === 'tease') {
-        const hostileRel = rel.resentment > 0.35 || rel.irritation > 0.45;
+        const subjRel = listener.relations[speaker.id];
+        const effResent = Math.max(rel.resentment, subjRel?.resentment ?? 0);
+        const effIrrit = Math.max(rel.irritation, subjRel?.irritation ?? 0);
+        const effTrust = subjRel ? Math.min(rel.trust, subjRel.trust) : rel.trust;
+        const hostileRel = effResent > 0.35 || effIrrit > 0.45 || effTrust < 0.22;
         const rx = triggerEmotionalReaction(state, listener, {
           kind: hostileRel ? 'irritation' : 'amusement',
           intensity: baseInt * 0.85,
@@ -2239,6 +2428,68 @@ export function emitSemanticMessage(
     if (rc.reports.length > 360) rc.reports.splice(0, rc.reports.length - 360);
     lActor.receivedReports.push(report);
     if (lActor.receivedReports.length > 36) lActor.receivedReports.splice(0, lActor.receivedReports.length - 36);
+
+    if (
+      searchSpeechListenerHooks.length > 0 &&
+      (msg.category === 'search_navigation' ||
+        Boolean(msg.components.searchTargetLabel) ||
+        Boolean(msg.components.searchPlaceLabel) ||
+        Boolean(msg.components.searchObjectDestroyed) ||
+        msg.speechAct === 'share_rumor')
+    ) {
+      pendingSearchHooks.push({
+        state,
+        speaker,
+        listener,
+        msg,
+        comprehensionStatus: comp.status,
+        understoodRatio: comp.ratio,
+        understood: canProcessContent,
+        attended: attGate.attended,
+        believeScore,
+        believed,
+        canSeeSpeaker: acoustics.canSee,
+        rumorChainId: rumorChain?.id,
+      });
+    }
+    if (
+      socialDialogueListenerHooks.length > 0 &&
+      (msg.category === 'dialogue_floor' ||
+        msg.category === 'reputation_pride' ||
+        msg.category === 'social_acquaintance' ||
+        msg.speechAct === 'introduce_third_party' ||
+        msg.speechAct === 'share_achievement' ||
+        msg.speechAct === 'boast' ||
+        msg.speechAct === 'interrupt' ||
+        msg.speechAct === 'ask_for_bandage' ||
+        msg.speechAct === 'accuse_assault')
+    ) {
+      for (const hook of socialDialogueListenerHooks) {
+        hook({
+          state,
+          speaker,
+          listener,
+          msg,
+          comprehensionStatus: comp.status,
+          understoodRatio: comp.ratio,
+          understood: canProcessContent,
+          attended: attGate.attended,
+          believeScore,
+          believed,
+          canSeeSpeaker: acoustics.canSee,
+          rumorChainId: rumorChain?.id,
+        });
+      }
+    }
+  }
+
+  // Dispatch search/navigation listener hooks AFTER physical AOE broadcast completes (zero telepathy!)
+  if (pendingSearchHooks.length > 0 && searchSpeechListenerHooks.length > 0) {
+    for (const ctx of pendingSearchHooks) {
+      for (const hook of searchSpeechListenerHooks) {
+        hook(ctx);
+      }
+    }
   }
 
   if (anyOverloadThisBroadcast) {
@@ -2270,6 +2521,10 @@ export function emitSemanticMessage(
   rc.telemetry.cpuMsTotal += dtMs;
   rc.telemetry.lastTickCpuMs = dtMs;
 
+  const overheardCount = intendedTargetIds && intendedTargetIds.length > 0
+    ? reports.filter((r) => !intendedTargetIds.includes(r.toListenerId)).length
+    : 0;
+
   return {
     message: msg,
     realizedRu,
@@ -2279,6 +2534,7 @@ export function emitSemanticMessage(
     lieRecord,
     volumePlan,
     matchedNameListenerIds,
+    overheardCount,
   };
 }
 
@@ -2940,10 +3196,22 @@ export function performIntroductionAct(
       summaryEn = introducedName ? `Meet ${introducedName}.` : 'Meet our companion.';
       break;
     }
-    case 'give_nickname':
-      summaryRu = `Буду звать тебя «${opts?.nickname ?? 'Приятель'}»!`;
-      summaryEn = `I will call you "${opts?.nickname ?? 'Friend'}"!`;
+    case 'give_nickname': {
+      const nick = opts?.nickname ?? 'Приятель';
+      recordNameAcquisition(
+        spActor.knownPersons,
+        spActor.voiceHabits,
+        target.id,
+        nick,
+        'nickname',
+        1.0,
+        state.tick,
+        hashString(`${speaker.id}:${target.id}:${nick}`),
+      );
+      summaryRu = `Буду звать тебя «${nick}»!`;
+      summaryEn = `I will call you "${nick}"!`;
       break;
+    }
   }
 
   return emitSemanticMessage(state, speaker, {

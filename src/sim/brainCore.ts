@@ -392,11 +392,12 @@ export function pruneSubjectMemories(subject: Subject, currentTick: number): voi
 function memoryRetentionScore(m: MemoryTrace, currentTick: number): number {
   const age = Math.max(0, currentTick - (m.lastAccessedTick ?? m.tick));
   const recency = 1 / (1 + age / 140);
+  const protectedSpatialBonus = m.tags?.includes('protected_spatial') ? 0.65 : 0;
   const consolidatedBonus = m.consolidated ? 0.35 : 0;
   const reinforceBonus = Math.min(0.25, ((m.reinforcementCount ?? 1) - 1) * 0.08);
   const emotionSalienceBonus = Math.min(0.24, (m.emotionIntensity ?? Math.abs(m.emotionalCharge) * 0.5) * 0.24);
   const hopPenalty = Math.min(0.22, m.hopCount * 0.06);
-  return m.salience * 0.4 + m.confidence * 0.32 + recency * 0.22 + consolidatedBonus + reinforceBonus + emotionSalienceBonus - hopPenalty;
+  return m.salience * 0.4 + m.confidence * 0.32 + recency * 0.22 + protectedSpatialBonus + consolidatedBonus + reinforceBonus + emotionSalienceBonus - hopPenalty;
 }
 
 /**
@@ -647,6 +648,16 @@ export function requestNpcDirective(
     return { accepted: true, reason: 'legacy-no-rzx', effectiveAction: proposal.actionKind, proposal };
   }
 
+  // 0. Physical Consciousness Gate (Part III §4.3): unconscious NPC halts voluntary decision cycle!
+  if (subject.physiology?.consciousness === 'unconscious' && !proposal.isReflex) {
+    return {
+      accepted: false,
+      reason: 'unconscious: voluntary RZX decision cycle halted by physiology',
+      effectiveAction: subject.rzx.sharedIntent.actionKind,
+      proposal,
+    };
+  }
+
   const rzx = subject.rzx;
   const pfcEnabled = state.ablation?.rzxPfcEnabled !== false;
   const rightEnabled = state.ablation?.rzxRightChannelEnabled !== false;
@@ -767,6 +778,18 @@ export function approveAndCommitIntent(
   tick: number,
 ): SharedIntent {
   const prev = subject.rzx?.sharedIntent;
+  const isRevision = Boolean(prev && prev.goal && prev.goal !== proposal.goal);
+  const revisionHistory = [...(prev?.revisionHistory ?? [])];
+  if (isRevision && prev) {
+    revisionHistory.push({
+      tick,
+      prevGoal: prev.goal,
+      newGoal: proposal.goal,
+      reasonRu: proposal.reasonRu ?? proposal.motivationBasis,
+    });
+    if (revisionHistory.length > 10) revisionHistory.splice(0, revisionHistory.length - 10);
+  }
+  const sameTargetContinuation = Boolean(prev?.originalTargetId && prev.originalTargetId === proposal.targetId);
   const nextIntent: SharedIntent = {
     id: proposal.id,
     goal: proposal.goal,
@@ -790,6 +813,15 @@ export function approveAndCommitIntent(
     expectedOutcome: proposal.expectedOutcome,
     priority: proposal.priority,
     risk: proposal.risk,
+    lifecycleStatus: isRevision ? 'revised' : 'active',
+    originalMotive: sameTargetContinuation ? (prev?.originalMotive ?? proposal.motivationBasis) : proposal.motivationBasis,
+    originalTargetId: proposal.targetId ?? prev?.originalTargetId,
+    desiredOutcome: proposal.reasonRu ?? prev?.desiredOutcome ?? proposal.goal,
+    attemptCount: (sameTargetContinuation ? (prev?.attemptCount ?? 0) : 0) + 1,
+    violenceLevel: prev?.violenceLevel,
+    willingnessToUseWeapon: prev?.willingnessToUseWeapon,
+    competingMotivations: prev?.competingMotivations,
+    revisionHistory,
   };
 
   if (subject.rzx) {
@@ -836,6 +868,107 @@ export function approveAndCommitIntent(
   }
 
   return nextIntent;
+}
+
+/**
+ * Evaluate competing contextual motivations (hunger, thirst, pain/blood, fear, anger,
+ * attachment/help, duty, reputation/pride) without hardcoded global hierarchy tables (§3.3).
+ */
+export function evaluateCompetingMotivations(
+  state: WorldState,
+  subject: Subject,
+): Array<{ motive: string; weight: number; chosen: boolean }> {
+  const sp = subject.species ?? subject.biology?.species ?? 'human';
+  const isUndead = sp === 'undead';
+  const phys = subject.physiology;
+  const lim = subject.rzx?.limbic;
+  const pfc = subject.rzx?.prefrontal;
+
+  const hungerW = isUndead ? 0 : clamp01((1 - subject.energy) * 1.15);
+  const thirstW = isUndead ? 0 : clamp01((1 - subject.hydration) * 1.25);
+  const woundBloodW = isUndead
+    ? clamp01((1 - subject.integrity) * 0.65)
+    : clamp01((1 - subject.integrity) * 0.8 + (phys ? (1 - phys.bloodVolume) * 0.9 + phys.bleedRate * 0.85 : 0));
+  const fatigueW = isUndead ? 0 : clamp01(subject.fatigue * 0.9);
+  const fearW = clamp01((lim?.threat ?? 0) * 0.9 + (phys?.combatShock ?? 0) * 0.35);
+  const angerRevengeW = clamp01((subject.aggression ?? 0.3) * 0.65 + (lim?.arousal ?? 0) * 0.35 - (pfc?.inhibition ?? 0.4) * 0.25);
+  const socialDutyW = clamp01((lim?.opportunity ?? 0.3) * 0.45 + (subject.loyalty ?? 0.5) * 0.45);
+  const reputationW = clamp01((subject.influence ?? 0) * 0.08 + Math.max(0, lim?.valence ?? 0.25) * 0.45);
+
+  const list = [
+    { motive: 'hunger', weight: Number(hungerW.toFixed(3)), chosen: false },
+    { motive: 'thirst', weight: Number(thirstW.toFixed(3)), chosen: false },
+    { motive: 'wounds_blood', weight: Number(woundBloodW.toFixed(3)), chosen: false },
+    { motive: 'fatigue', weight: Number(fatigueW.toFixed(3)), chosen: false },
+    { motive: 'fear_safety', weight: Number(fearW.toFixed(3)), chosen: false },
+    { motive: 'anger_revenge', weight: Number(angerRevengeW.toFixed(3)), chosen: false },
+    { motive: 'social_duty', weight: Number(socialDutyW.toFixed(3)), chosen: false },
+    { motive: 'reputation_pride', weight: Number(reputationW.toFixed(3)), chosen: false },
+  ].sort((a, b) => b.weight - a.weight);
+
+  if (list.length > 0) list[0].chosen = true;
+  if (subject.rzx?.sharedIntent) {
+    subject.rzx.sharedIntent.competingMotivations = list;
+  }
+  void state;
+  return list;
+}
+
+/**
+ * Dynamically revise an active SharedIntent when circumstances change (§3.2).
+ */
+export function reviseSharedIntent(
+  state: WorldState,
+  subject: Subject,
+  newGoal: string,
+  reasonRu: string,
+  patch?: Partial<SharedIntent>,
+): void {
+  const si = subject.rzx?.sharedIntent;
+  if (!si) return;
+  const prevGoal = si.goal;
+  si.goal = newGoal;
+  si.lifecycleStatus = 'revised';
+  if (patch) Object.assign(si, patch);
+  si.revisionHistory = [
+    ...(si.revisionHistory ?? []).slice(-9),
+    { tick: state.tick, prevGoal, newGoal, reasonRu },
+  ];
+  if (state.integratedBehavior) {
+    state.integratedBehavior.telemetry.intentRevisionsTotal += 1;
+  }
+}
+
+export function suspendSharedIntent(subject: Subject, reasonRu: string): void {
+  const si = subject.rzx?.sharedIntent;
+  if (!si) return;
+  si.lifecycleStatus = 'suspended';
+  si.suspendedReason = reasonRu;
+}
+
+export function resumeSharedIntent(subject: Subject): void {
+  const si = subject.rzx?.sharedIntent;
+  if (!si) return;
+  if (si.lifecycleStatus === 'suspended' || si.lifecycleStatus === 'waiting') {
+    si.lifecycleStatus = 'active';
+    si.suspendedReason = undefined;
+  }
+}
+
+export function abandonSharedIntent(state: WorldState, subject: Subject, reasonRu: string): void {
+  const si = subject.rzx?.sharedIntent;
+  if (!si) return;
+  const prevGoal = si.goal;
+  si.lifecycleStatus = 'abandoned';
+  si.suspendedReason = reasonRu;
+  si.violenceLevel = 'none';
+  si.revisionHistory = [
+    ...(si.revisionHistory ?? []).slice(-9),
+    { tick: state.tick, prevGoal, newGoal: 'отказ от намерения', reasonRu },
+  ];
+  if (subject.rzx.activeExecutionPlan) {
+    subject.rzx.activeExecutionPlan.status = 'interrupted';
+  }
 }
 
 /**

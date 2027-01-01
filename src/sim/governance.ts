@@ -65,6 +65,11 @@ import {
   updateActiveExecutionTarget,
 } from './brainCore';
 import {
+  canGuardVisuallySeeSuspect,
+  ensureGuardInvestigationDossier,
+  ensureNpcSearchState,
+} from './intentSearch';
+import {
   applyCardPsychologicalBridge,
   computeBridgeCardNecessityDelta,
   computePeakAwareTokenScore,
@@ -2216,6 +2221,13 @@ export function stepGuardInstitution(state: WorldState): void {
         continue;
       }
       arrest.status = 'approaching';
+      const distInit = Math.hypot(suspect.pos.x - guard.pos.x, suspect.pos.z - guard.pos.z);
+      const canSeeInit = canGuardVisuallySeeSuspect(state, guard, suspect) || distInit <= 42;
+      if (state.ablation?.intentSearchEnabled !== false && !canSeeInit) {
+        // Suspect is out of sight -> start universal cognitive investigation (NO magic WorldState coordinates!)
+        ensureGuardInvestigationDossier(state, guard, arrest, suspect.name, suspect.observedTendency || suspect.silhouette);
+        continue;
+      }
       requestNpcDirective(state, guard, {
         proposerModule: 'governance',
         actionKind: 'patrol',
@@ -2236,7 +2248,7 @@ export function stepGuardInstitution(state: WorldState): void {
       continue;
     }
 
-    // Stage 3: guard physically walks to suspect (NO instant remote arrest!)
+    // Stage 3: guard physically walks to suspect (NO instant remote arrest; uses SearchDossier when out of sight!)
     if (arrest.status === 'approaching') {
       if (!guard || guard.detainedUntilTick) {
         arrest.status = 'refused';
@@ -2248,6 +2260,33 @@ export function stepGuardInstitution(state: WorldState): void {
       const dz = suspect.pos.z - guard.pos.z;
       const d = Math.hypot(dx, dz);
       const speedScale = clamp01(0.55 + guard.energy * 0.35 + guard.integrity * 0.2);
+
+      // If suspect is outside visual range AND beyond immediate hub sighting, rely strictly on guard's OWN SearchDossier!
+      if (state.ablation?.intentSearchEnabled !== false && d > 42 && !canGuardVisuallySeeSuspect(state, guard, suspect)) {
+        const gss = ensureNpcSearchState(guard);
+        const dossier =
+          gss.dossiers.find((dos) => dos.status === 'active' && dos.arrestId === arrest.id) ??
+          ensureGuardInvestigationDossier(state, guard, arrest, suspect.name, suspect.observedTendency || suspect.silhouette);
+        // Move ONLY toward guard's own subjectively hypothesized waypoint (NEVER global suspect.pos!)
+        if (dossier.activeWaypoint) {
+          const wdx = dossier.activeWaypoint.x - guard.pos.x;
+          const wdz = dossier.activeWaypoint.z - guard.pos.z;
+          const wd = Math.hypot(wdx, wdz);
+          if (wd > 4) {
+            const step = Math.min(wd, 4.8 * speedScale);
+            guard.pos.x += (wdx / wd) * step;
+            guard.pos.z += (wdz / wd) * step;
+            updateActiveExecutionTarget(guard, dossier.activeWaypoint, undefined, state.tick);
+          }
+        }
+        if (state.tick - arrest.startedTick > 180) {
+          arrest.status = 'escaped';
+          arrest.failureReason = 'стражник не смог разыскать подозреваемого по имеющимся сведениям';
+          arrest.resolvedTick = state.tick;
+        }
+        continue;
+      }
+
       if (d > 10) {
         const step = Math.min(d, 5.5 * speedScale);
         guard.pos.x += (dx / d) * step;

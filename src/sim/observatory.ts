@@ -382,6 +382,211 @@ export interface ObservatorySnapshot {
   }>;
   anomalies: AnomalyRecord[];
   calibration: CalibrationCandidate[];
+  intentSearch: {
+    activeDossiersCount: number;
+    searchesStarted: number;
+    searchesResolved: number;
+    searchesAbandoned: number;
+    inquiriesSent: number;
+    inquiriesAnswered: number;
+    inquiriesReaskedWithNewContext: number;
+    intermediaryChains: number;
+    guidanceRequests: number;
+    guidanceAccepted: number;
+    guidanceRefused: number;
+    guidanceDivergedAlternative: number;
+    deceptionsDetected: number;
+    misidentificationsOccurred: number;
+    misidentificationsCorrected: number;
+    rumorSearchInfluences: number;
+    guardInvestigationsStarted: number;
+    guardIndependentVersions: number;
+    staleMemoryChecks: number;
+    protectedMemoriesPreserved: number;
+    strategySwitches: number;
+    totalSpatialMemories: number;
+    totalProtectedSpatialSlots: number;
+    totalPersonMemories: number;
+    totalRoutes: number;
+    activeDossiers: Array<{
+      id: string;
+      npcId: string;
+      npcName: string;
+      originalIntentRu: string;
+      currentGoalRu: string;
+      triggerReasonRu: string;
+      category: string;
+      strategy: string;
+      stage: string;
+      priority: number;
+      motivationalSalience: number;
+      contextVersion: number;
+      openGaps: string[];
+      hypothesesCount: number;
+      contradictionsCount: number;
+      askedCount: number;
+      refusalsCount: number;
+      deceptionsCount: number;
+      evaluatedOptions: Array<{ strategy: string; score: number; reasonRu: string }>;
+      causalTrace: Array<{ tick: number; phase: string; summaryRu: string; chosenReasonRu?: string }>;
+    }>;
+    guidancePairs: Array<{
+      jointPlanId: string;
+      npcId: string;
+      npcName: string;
+      role: 'guide' | 'follower';
+      partnerId: string;
+      destinationLabel: string;
+      ownMotiveRu: string;
+      status: string;
+      statusReasonRu?: string;
+    }>;
+    recentEvents: Array<{
+      tick: number;
+      npcId: string;
+      npcName: string;
+      kind: string;
+      summaryRu: string;
+    }>;
+  };
+  integratedBehavior: {
+    telemetry: {
+      fallsTotal: number;
+      unconsciousTotal: number;
+      riseAttemptsTotal: number;
+      riseSuccessTotal: number;
+      bandagesCompleted: number;
+      directionalStrikesTotal: number;
+      directionalMissesTotal: number;
+      incidentalHitsTotal: number;
+      proneStrikesTotal: number;
+      multiAttackerSuppressions: number;
+      collisionSeparations: number;
+      weaponSearchesStarted: number;
+      intentRevisionsTotal: number;
+      introductionsTotal: number;
+      achievementsShared: number;
+      boastBacklashes: number;
+      truthWorsenedRelations: number;
+      lieTemporarilyImproved: number;
+      floorInterruptions: number;
+      floorYields: number;
+      groupAddresses: number;
+      refusalsToListen: number;
+      postCombatHealerSearches: number;
+      postCombatRevengeIntents: number;
+      witnessDivergences: number;
+    };
+    intents: Array<{
+      npcId: string;
+      npcName: string;
+      actionKind: string;
+      lifecycleStatus: string;
+      originalMotive: string;
+      originalTargetId?: string;
+      goal: string;
+      violenceLevel: string;
+      attemptCount: number;
+      competingCount: number;
+      revisionsCount: number;
+    }>;
+    physiology: {
+      avgBloodVolume: number;
+      bleedingCount: number;
+      weakenedCount: number;
+      criticalCount: number;
+      unconsciousCount: number;
+      proneCount: number;
+      bandagingCount: number;
+      samples: Array<{
+        npcId: string;
+        npcName: string;
+        bloodVolume: number;
+        bleedRate: number;
+        weaknessTier: string;
+        consciousness: string;
+        posture: string;
+        balance: number;
+        combatShock: number;
+        bandageQuality: number;
+      }>;
+    };
+    combatIncidents: Array<{
+      id: string;
+      tick: number;
+      attackerName: string;
+      defenderName: string;
+      hit: boolean;
+      missReason?: string;
+      weaponUsed: string;
+      damage: number;
+      armorMitigated: number;
+      bleedAdded: number;
+      causedFall: boolean;
+      defenderWasProne: boolean;
+      attackerCountOnTarget: number;
+      incidentalBystanderId?: string;
+      hitZone: string;
+    }>;
+    socialNetwork: {
+      totalKnownLinks: number;
+      totalMemoryEntries: number;
+      introductions: Array<{
+        id: string;
+        tick: number;
+        introducerName: string;
+        personAName: string;
+        personBName: string;
+        motive: string;
+        framing: string;
+        summaryRu: string;
+      }>;
+      topBrokers: Array<{
+        npcId: string;
+        npcName: string;
+        bridgeScore: number;
+        credibilityPenalty: number;
+        informalInfluence: number;
+        distinctGroupBridges: number;
+        introductionsMade: number;
+        active: boolean;
+      }>;
+    };
+    reputationPride: {
+      achievements: Array<{
+        id: string;
+        tick: number;
+        heroName: string;
+        tellerName: string;
+        titleRu: string;
+        isObjectiveTruth: boolean;
+        boastLevel: number;
+        prideCount: number;
+        envyCount: number;
+        boastBacklashCount: number;
+      }>;
+    };
+    dialogueFloor: {
+      activeChannels: Array<{
+        id: string;
+        activeSpeakerName: string;
+        startedTick: number;
+        waitingCount: number;
+        listenerCount: number;
+        interruptedCount: number;
+        isGroupAddress: boolean;
+      }>;
+      recentEvents: Array<{
+        tick: number;
+        speakerName: string;
+        kind: string;
+        targetName?: string;
+        heardCount: number;
+        understoodCount: number;
+        summaryRu: string;
+      }>;
+    };
+  };
   auditLatencyMs: number;
 }
 
@@ -1424,6 +1629,319 @@ export function buildObservatorySnapshot(
   const reasonsAvail = relevantLog.length > 0 ? round(safeDiv(relevantLog.filter((r) => Boolean(r.availabilityReason)).length * 100, relevantLog.length), 1) : 0;
   const causalPct = era ? round(safeDiv(era.transitions.length, Math.max(1, state.causalLog.length)) * 100, 1) : 0;
 
+  // === Intent-Oriented Search, Memory, Guidance & Causal Trace (strictly READ-ONLY!) ===
+  const sTel = state.searchTelemetry;
+  const activeDossiers: ObservatorySnapshot['intentSearch']['activeDossiers'] = [];
+  const guidancePairs: ObservatorySnapshot['intentSearch']['guidancePairs'] = [];
+  let totalSpatialMemories = 0;
+  let totalProtectedSpatialSlots = 0;
+  let totalPersonMemories = 0;
+  let totalRoutes = 0;
+
+  for (const s of filteredSubjects) {
+    const ssNpc = s.rzx?.searchState;
+    if (!ssNpc) continue;
+    totalSpatialMemories += ssNpc.spatialMemory?.length ?? 0;
+    totalProtectedSpatialSlots += (ssNpc.spatialMemory ?? []).filter((m) => m.protectedSlot).length;
+    totalPersonMemories += Object.keys(ssNpc.personMemory ?? {}).length;
+    totalRoutes += ssNpc.routes?.length ?? 0;
+
+    for (const d of ssNpc.dossiers ?? []) {
+      if (d.status !== 'active' && activeDossiers.length >= 24) continue;
+      if (activeDossiers.length < 32) {
+        activeDossiers.push({
+          id: d.id,
+          npcId: s.id,
+          npcName: s.name,
+          originalIntentRu: d.originalIntentRu,
+          currentGoalRu: d.currentGoalRu,
+          triggerReasonRu: d.triggerReasonRu,
+          category: d.category,
+          strategy: d.strategy,
+          stage: d.stage,
+          priority: round(d.priority, 2),
+          motivationalSalience: round(d.motivationalSalience, 2),
+          contextVersion: d.contextVersion,
+          openGaps: (d.gaps ?? []).filter((g) => !g.resolved).map((g) => g.descriptionRu).slice(0, 4),
+          hypothesesCount: d.hypotheses?.length ?? 0,
+          contradictionsCount: (d.hypotheses ?? []).filter((h) => h.verifiedStatus === 'contradicted').length,
+          askedCount: d.askedHistory?.length ?? 0,
+          refusalsCount: d.refusalIds?.length ?? 0,
+          deceptionsCount: d.deceptionsDetected?.length ?? 0,
+          evaluatedOptions: (d.lastEvaluatedOptions ?? []).slice(0, 4),
+          causalTrace: (d.causalTrace ?? []).slice(-6).map((st) => ({
+            tick: st.tick,
+            phase: st.phase,
+            summaryRu: st.summaryRu,
+            chosenReasonRu: st.chosenReasonRu,
+          })),
+        });
+      }
+    }
+
+    if (ssNpc.guidance && guidancePairs.length < 24) {
+      guidancePairs.push({
+        jointPlanId: ssNpc.guidance.jointPlanId,
+        npcId: s.id,
+        npcName: s.name,
+        role: ssNpc.guidance.role,
+        partnerId: ssNpc.guidance.partnerId,
+        destinationLabel: ssNpc.guidance.destinationLabel,
+        ownMotiveRu: ssNpc.guidance.ownMotiveRu,
+        status: ssNpc.guidance.status,
+        statusReasonRu: ssNpc.guidance.statusReasonRu,
+      });
+    }
+  }
+
+  const intentSearch: ObservatorySnapshot['intentSearch'] = {
+    activeDossiersCount: filteredSubjects.reduce(
+      (acc, s) => acc + (s.rzx?.searchState?.dossiers ?? []).filter((d) => d.status === 'active').length,
+      0,
+    ),
+    searchesStarted: sTel?.searchesStarted ?? 0,
+    searchesResolved: sTel?.searchesResolved ?? 0,
+    searchesAbandoned: sTel?.searchesAbandoned ?? 0,
+    inquiriesSent: sTel?.inquiriesSent ?? 0,
+    inquiriesAnswered: sTel?.inquiriesAnswered ?? 0,
+    inquiriesReaskedWithNewContext: sTel?.inquiriesReaskedWithNewContext ?? 0,
+    intermediaryChains: sTel?.intermediaryChains ?? 0,
+    guidanceRequests: sTel?.guidanceRequests ?? 0,
+    guidanceAccepted: sTel?.guidanceAccepted ?? 0,
+    guidanceRefused: sTel?.guidanceRefused ?? 0,
+    guidanceDivergedAlternative: sTel?.guidanceDivergedAlternative ?? 0,
+    deceptionsDetected: sTel?.deceptionsDetected ?? 0,
+    misidentificationsOccurred: sTel?.misidentificationsOccurred ?? 0,
+    misidentificationsCorrected: sTel?.misidentificationsCorrected ?? 0,
+    rumorSearchInfluences: sTel?.rumorSearchInfluences ?? 0,
+    guardInvestigationsStarted: sTel?.guardInvestigationsStarted ?? 0,
+    guardIndependentVersions: sTel?.guardIndependentVersions ?? 0,
+    staleMemoryChecks: sTel?.staleMemoryChecks ?? 0,
+    protectedMemoriesPreserved: sTel?.protectedMemoriesPreserved ?? 0,
+    strategySwitches: sTel?.strategySwitches ?? 0,
+    totalSpatialMemories,
+    totalProtectedSpatialSlots,
+    totalPersonMemories,
+    totalRoutes,
+    activeDossiers,
+    guidancePairs,
+    recentEvents: (sTel?.recentEvents ?? []).slice(-24).reverse().map((ev) => ({
+      tick: ev.tick,
+      npcId: ev.npcId,
+      npcName: ev.npcName,
+      kind: ev.kind,
+      summaryRu: ev.summaryRu,
+    })),
+  };
+
+  // Strictly read-only snapshot of Integrated Cognition, Physiology, Combat, Social Network, Pride & Dialogue
+  const ib = state.integratedBehavior;
+  const ibTel = ib?.telemetry;
+  const subjNameMap = new Map<string, string>();
+  for (const s of state.subjects) subjNameMap.set(s.id, s.name);
+
+  let bloodSum = 0;
+  let bloodCnt = 0;
+  let bleedingCount = 0;
+  let weakenedCount = 0;
+  let criticalCount = 0;
+  let unconsciousCount = 0;
+  let proneCount = 0;
+  let bandagingCount = 0;
+  const physSamples: ObservatorySnapshot['integratedBehavior']['physiology']['samples'] = [];
+  const intentSamples: ObservatorySnapshot['integratedBehavior']['intents'] = [];
+
+  for (const s of alive) {
+    const p = s.physiology;
+    const sp = s.species ?? s.biology?.species ?? 'human';
+    const isUndead = sp === 'undead';
+    if (p) {
+      if (!isUndead) {
+        bloodSum += p.bloodVolume;
+        bloodCnt += 1;
+      }
+      if (p.bleedRate > 0.02) bleedingCount += 1;
+      if (p.weaknessTier === 'weakened') weakenedCount += 1;
+      if (p.weaknessTier === 'critical' || p.weaknessTier === 'collapsed') criticalCount += 1;
+      if (p.consciousness === 'unconscious') unconsciousCount += 1;
+      if (p.posture === 'prone' || p.posture === 'trying_to_rise' || p.posture === 'incapacitated') proneCount += 1;
+      if (p.bandagingProgress > 0 && p.bandagingProgress < 1) bandagingCount += 1;
+      if (
+        physSamples.length < 24 &&
+        (p.bleedRate > 0.01 ||
+          (!isUndead && p.bloodVolume < 0.95) ||
+          p.posture !== 'standing' ||
+          p.consciousness !== 'alert' ||
+          p.weaknessTier !== 'normal' ||
+          (!isUndead && physSamples.length < 8))
+      ) {
+        physSamples.push({
+          npcId: s.id,
+          npcName: isUndead ? `${s.name} (нежить)` : s.name,
+          bloodVolume: isUndead ? -1 : round(p.bloodVolume, 3),
+          bleedRate: round(p.bleedRate, 3),
+          weaknessTier: p.weaknessTier,
+          consciousness: p.consciousness,
+          posture: p.posture,
+          balance: round(p.balance, 2),
+          combatShock: round(p.combatShock, 2),
+          bandageQuality: round(p.bandageQuality, 2),
+        });
+      }
+    }
+    const si = s.rzx?.sharedIntent;
+    if (si && intentSamples.length < 28) {
+      intentSamples.push({
+        npcId: s.id,
+        npcName: s.name,
+        actionKind: si.actionKind,
+        lifecycleStatus: si.lifecycleStatus ?? 'active',
+        originalMotive: si.originalMotive ?? si.goal ?? '—',
+        originalTargetId: si.originalTargetId,
+        goal: si.goal,
+        violenceLevel: si.violenceLevel ?? 'none',
+        attemptCount: si.attemptCount ?? 0,
+        competingCount: si.competingMotivations?.length ?? 0,
+        revisionsCount: si.revisionHistory?.length ?? 0,
+      });
+    }
+  }
+
+  let totalKnownLinks = 0;
+  let totalMemoryEntries = 0;
+  if (ib) {
+    for (const k of Object.keys(ib.knownLinksByNpc)) {
+      totalKnownLinks += ib.knownLinksByNpc[k]?.length ?? 0;
+    }
+    for (const k of Object.keys(ib.socialMemoryByNpc)) {
+      totalMemoryEntries += ib.socialMemoryByNpc[k]?.length ?? 0;
+    }
+  }
+
+  const topBrokers = ib
+    ? Object.values(ib.brokerageByNpc)
+        .filter((b) => b.bridgeScore > 0 || b.introductionsMade > 0 || b.informalInfluence > 0.05)
+        .sort((a, b) => b.informalInfluence - a.informalInfluence)
+        .slice(0, 16)
+        .map((b) => ({
+          npcId: b.npcId,
+          npcName: subjNameMap.get(b.npcId) ?? b.npcName,
+          bridgeScore: round(b.bridgeScore, 3),
+          credibilityPenalty: round(b.credibilityPenalty, 3),
+          informalInfluence: round(b.informalInfluence, 3),
+          distinctGroupBridges: b.distinctGroupBridges,
+          introductionsMade: b.introductionsMade,
+          active: b.active,
+        }))
+    : [];
+
+  const integratedBehavior: ObservatorySnapshot['integratedBehavior'] = {
+    telemetry: {
+      fallsTotal: ibTel?.fallsTotal ?? 0,
+      unconsciousTotal: ibTel?.unconsciousTotal ?? 0,
+      riseAttemptsTotal: ibTel?.riseAttemptsTotal ?? 0,
+      riseSuccessTotal: ibTel?.riseSuccessTotal ?? 0,
+      bandagesCompleted: ibTel?.bandagesCompleted ?? 0,
+      directionalStrikesTotal: ibTel?.directionalStrikesTotal ?? 0,
+      directionalMissesTotal: ibTel?.directionalMissesTotal ?? 0,
+      incidentalHitsTotal: ibTel?.incidentalHitsTotal ?? 0,
+      proneStrikesTotal: ibTel?.proneStrikesTotal ?? 0,
+      multiAttackerSuppressions: ibTel?.multiAttackerSuppressions ?? 0,
+      collisionSeparations: ibTel?.collisionSeparations ?? 0,
+      weaponSearchesStarted: ibTel?.weaponSearchesStarted ?? 0,
+      intentRevisionsTotal: ibTel?.intentRevisionsTotal ?? 0,
+      introductionsTotal: ibTel?.introductionsTotal ?? 0,
+      achievementsShared: ibTel?.achievementsShared ?? 0,
+      boastBacklashes: ibTel?.boastBacklashes ?? 0,
+      truthWorsenedRelations: ibTel?.truthWorsenedRelations ?? 0,
+      lieTemporarilyImproved: ibTel?.lieTemporarilyImproved ?? 0,
+      floorInterruptions: ibTel?.floorInterruptions ?? 0,
+      floorYields: ibTel?.floorYields ?? 0,
+      groupAddresses: ibTel?.groupAddresses ?? 0,
+      refusalsToListen: ibTel?.refusalsToListen ?? 0,
+      postCombatHealerSearches: ibTel?.postCombatHealerSearches ?? 0,
+      postCombatRevengeIntents: ibTel?.postCombatRevengeIntents ?? 0,
+      witnessDivergences: ibTel?.witnessDivergences ?? 0,
+    },
+    intents: intentSamples,
+    physiology: {
+      avgBloodVolume: bloodCnt > 0 ? round(bloodSum / bloodCnt, 3) : 1,
+      bleedingCount,
+      weakenedCount,
+      criticalCount,
+      unconsciousCount,
+      proneCount,
+      bandagingCount,
+      samples: physSamples,
+    },
+    combatIncidents: (ib?.combatIncidents ?? []).slice(-20).reverse().map((ci) => ({
+      id: ci.id,
+      tick: ci.tick,
+      attackerName: subjNameMap.get(ci.attackerId) ?? ci.attackerName,
+      defenderName: subjNameMap.get(ci.defenderId) ?? ci.defenderName,
+      hit: ci.hit,
+      missReason: ci.missReason,
+      weaponUsed: ci.weaponUsed,
+      damage: round(ci.damage, 3),
+      armorMitigated: round(ci.armorMitigated, 2),
+      bleedAdded: round(ci.bleedAdded, 3),
+      causedFall: ci.causedFall,
+      defenderWasProne: ci.defenderWasProne,
+      attackerCountOnTarget: ci.attackerCountOnTarget,
+      incidentalBystanderId: ci.incidentalBystanderId,
+      hitZone: ci.hitZone,
+    })),
+    socialNetwork: {
+      totalKnownLinks,
+      totalMemoryEntries,
+      introductions: (ib?.introductions ?? []).slice(-18).reverse().map((intro) => ({
+        id: intro.id,
+        tick: intro.tick,
+        introducerName: subjNameMap.get(intro.introducerId) ?? intro.introducerName,
+        personAName: subjNameMap.get(intro.personAId) ?? intro.personAName,
+        personBName: subjNameMap.get(intro.personBId) ?? intro.personBName,
+        motive: intro.motive,
+        framing: intro.framing,
+        summaryRu: intro.summaryRu,
+      })),
+      topBrokers,
+    },
+    reputationPride: {
+      achievements: (ib?.achievementStories ?? []).slice(-18).reverse().map((a) => ({
+        id: a.id,
+        tick: a.tick,
+        heroName: subjNameMap.get(a.heroId) ?? a.heroName,
+        tellerName: subjNameMap.get(a.tellerId) ?? a.tellerName,
+        titleRu: a.titleRu,
+        isObjectiveTruth: a.isObjectiveTruth,
+        boastLevel: round(a.boastLevel, 2),
+        prideCount: a.listenerReactions.filter((r) => r.prideDelta > 0).length,
+        envyCount: a.listenerReactions.filter((r) => r.envyDelta > 0).length,
+        boastBacklashCount: a.listenerReactions.filter((r) => r.bragIrritation > 0.25).length,
+      })),
+    },
+    dialogueFloor: {
+      activeChannels: (ib?.dialogueChannels ?? []).slice(-12).map((ch) => ({
+        id: ch.id,
+        activeSpeakerName: subjNameMap.get(ch.activeSpeakerId) ?? ch.activeSpeakerName,
+        startedTick: ch.startedTick,
+        waitingCount: ch.requesters.length,
+        listenerCount: ch.listeners.length,
+        interruptedCount: ch.interruptedByIds.length,
+        isGroupAddress: ch.isGroupAddress,
+      })),
+      recentEvents: (ib?.dialogueEvents ?? []).slice(-20).reverse().map((ev) => ({
+        tick: ev.tick,
+        speakerName: subjNameMap.get(ev.speakerId) ?? ev.speakerName,
+        kind: ev.kind,
+        targetName: ev.targetId ? subjNameMap.get(ev.targetId) ?? ev.targetId : undefined,
+        heardCount: ev.heardCount,
+        understoodCount: ev.understoodCount,
+        summaryRu: ev.summaryRu,
+      })),
+    },
+  };
+
   return {
     id: `snap-${Date.now()}-${state.tick}`,
     runId,
@@ -1500,6 +2018,8 @@ export function buildObservatorySnapshot(
     timeline: timeline.slice(0, filter.profile === 'DEEP' ? 120 : 60),
     anomalies,
     calibration,
+    intentSearch,
+    integratedBehavior,
     auditLatencyMs: round(nowMs() - t0, 2),
   };
 }

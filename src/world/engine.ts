@@ -1587,6 +1587,48 @@ export function mountWorldEngine(
         if (rig.armL) rig.armL.rotation.x = -0.38 - talkPulse * 0.18;
       }
 
+      // Integrated physiology & directional combat 3D posture sync (prone / unconscious / rising / bandaging / strike)
+      const phys = subj.physiology;
+      if (phys) {
+        if (phys.consciousness === 'unconscious' || phys.posture === 'incapacitated') {
+          rig.group.rotation.x = -Math.PI / 2.05;
+          rig.group.rotation.z = 0.22;
+          rig.group.position.y = y + 0.16;
+          rig.legL.rotation.x = 0.08;
+          rig.legR.rotation.x = -0.06;
+          rig.armR.rotation.x = -0.18;
+          if (rig.armL) rig.armL.rotation.x = 0.16;
+        } else if (phys.posture === 'prone') {
+          rig.group.rotation.x = -Math.PI / 2.18;
+          rig.group.rotation.z = 0.1;
+          rig.group.position.y = y + 0.2;
+          rig.armR.rotation.x = -0.55;
+          if (rig.armL) rig.armL.rotation.x = -0.42;
+        } else if (phys.posture === 'trying_to_rise') {
+          const risePulse = Math.sin(animTime * 7.2 + subj.gaitPhase) * 0.12;
+          rig.group.rotation.x = -0.78 + risePulse;
+          rig.group.position.y = y - 0.12;
+          rig.legL.rotation.x = -0.72;
+          rig.legR.rotation.x = -0.45;
+          rig.armR.rotation.x = -1.1;
+          if (rig.armL) rig.armL.rotation.x = -1.0;
+        } else if (phys.bandagingProgress > 0 && phys.bandagingProgress < 1) {
+          const wrapPulse = Math.sin(animTime * 8.0 + subj.gaitPhase);
+          rig.group.position.y = y - 0.14;
+          rig.group.rotation.x = 0.32;
+          rig.armR.rotation.x = -1.02 + wrapPulse * 0.22;
+          if (rig.armL) rig.armL.rotation.x = -0.94 - wrapPulse * 0.22;
+        } else if (phys.lastStrikeTick !== undefined && w.tick - phys.lastStrikeTick <= 2) {
+          const swingPulse = Math.sin(animTime * 16.0 + subj.gaitPhase);
+          rig.group.rotation.x = 0.28;
+          rig.armR.rotation.x = -1.72 + swingPulse * 0.45;
+          if (rig.armL) rig.armL.rotation.x = -0.62;
+        } else if (phys.weaknessTier === 'critical' || phys.weaknessTier === 'weakened') {
+          rig.group.rotation.x += phys.weaknessTier === 'critical' ? 0.24 : 0.12;
+          rig.group.rotation.z = 0.11 + Math.sin(subj.gaitPhase * 0.7) * 0.04;
+        }
+      }
+
       // Active RZX card activation animation pose (LOD: full motion within 180m of camera)
       const camDist = Math.hypot(subj.pos.x - w.player.pos.x, subj.pos.z - w.player.pos.z);
       if (camDist <= 180) {
